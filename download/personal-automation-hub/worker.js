@@ -15841,6 +15841,12 @@ async function handleRunCommand(env, chatId, arg, identity) {
     `RUN STARTED\n\n"${plan.title}" is executing now${enqueued ? "" : " (queue unavailable — the scheduler picks it up on the next tick)"}. /runs shows the progress.`);
 }
 
+
+// =====================================================================
+// TEST EXPORTS — used only by the local test suite (local-tests/).
+// The Cloudflare deployment imports only the default export.
+// =====================================================================
+
 // ---------------------------------------------------------------------
 // V8 registry merge: Google tools (native OAuth, approval-gated by
 // risk) + integration tools + keyless weather. Registered tools only —
@@ -15872,10 +15878,6 @@ for (const [name, def] of Object.entries(INTEGRATION_TOOL_DEFS)) {
   };
 }
 
-// =====================================================================
-// TEST EXPORTS — used only by the local test suite (local-tests/).
-// The Cloudflare deployment imports only the default export.
-// =====================================================================
 export const TEST_EXPORTS = {
   detectIntent,
   isValidTimezone,
