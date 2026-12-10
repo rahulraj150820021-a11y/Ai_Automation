@@ -313,6 +313,16 @@ async function healthCheck(env) {
         ? "configured"
         : "not set (any dashboard user can manage keys — see SECURITY.md)",
 
+      // v8 integrations
+      googleOauth: (await env.DB.prepare(
+        "SELECT COUNT(*) AS c FROM google_oauth_accounts WHERE status = 'connected'"
+      ).first().catch(() => ({ c: 0 }))).c > 0
+        ? "connected (native Google Workspace active)"
+        : (env.GOOGLE_OAUTH_CLIENT_ID ? "configured, no account connected" : "not configured"),
+      integrations: (await env.DB.prepare(
+        "SELECT COUNT(*) AS c FROM integrations WHERE status = 'connected'"
+      ).first().catch(() => ({ c: 0 }))).c,
+
       // v7 production hardening
       emergencyStop: (await getEmergencyStop(env)).active
         ? "ACTIVE — all AI work and automations are paused (/resume_all to release)"
