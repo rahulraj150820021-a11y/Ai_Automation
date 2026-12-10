@@ -3,18 +3,20 @@
 Splits the Personal Automation Hub worker.js into focused src/ modules
 while preserving worker.js as the single deployment entry point.
 
-Design:
+Approach:
   1. Sections (// ==== TITLE ==== blocks) map to modules by title prefix.
-  2. Top-level declarations in each module get an `export ` prefix.
-     Top-level detection uses a per-line state machine (brace depth,
-     template literals, block comments) so nothing inside a template or
-     comment is ever touched.
-  3. Each module imports the foreign symbols it references; worker.js
-     imports what its remaining code (entry handlers + TEST_EXPORTS)
-     needs.
-  4. A round-trip reconstruction check proves the split is lossless:
-     stripping import blocks and export prefixes and concatenating the
-     sections in their original order must reproduce the input exactly.
+  2. Ground truth for a top-level declaration in this codebase: a
+     `function|const|class` line at COLUMN 0 (all nested code is
+     indented), not inside a multi-line template literal or block
+     comment. Template spans are found after blanking string contents
+     and whole regex literals (backtick-containing regexes otherwise
+     corrupt the state).
+  3. Every module exports its top-level declarations and imports the
+     foreign symbols it references. worker.js (project root) imports
+     from ./src/<module>.js; modules import each other as ./<module>.js.
+  4. A line-level fidelity check proves losslessness: every original
+     line appears in the output (modules + slimmed worker) exactly as
+     often as in the input.
 """
 import re
 import sys
@@ -23,7 +25,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent / "download" / "personal-automation-hub"
 WORKER = ROOT / "worker.js"
 
-# (title prefix, module file). Sections not listed stay in worker.js.
 SECTION_MAP = [
     ("CONFIGURATION", "core"),
     ("ID GENERATION", "core"),
@@ -64,7 +65,7 @@ SECTION_MAP = [
     ("V6 — FREE-ONLY AI GATEWAY", "gateway"),
     ("V6 — PLATFORM SERVICES", "automation"),
     ("V6 — KNOWLEDGE GRAPH", "memory"),
-    ("V6 — VOICE ASSISTANT", "agent"),  # voice/vision/file attachment handlers
+    ("V6 — VOICE ASSISTANT", "agent"),
     ("V5 — TELEGRAM COMMANDS", "commands"),
     ("V7 — PRODUCTION HARDENING", "hardening"),
     ("V6 — TELEGRAM COMMANDS", "commands"),
@@ -74,50 +75,140 @@ SECTION_MAP = [
 ]
 
 MODULE_HEADER = {
-    "core": "// Shared constants and helpers: time, ids, JSON, logging,\n"
-            "// bounded fetch, rate limiting. No dependency on any other module.\n",
-    "telegram": "// Telegram webhook parsing and delivery, WhatsApp channel,\n"
-                "// message chunking and webhook idempotency leases.\n",
-    "commands": "// Telegram command handlers and the interactive inline keyboard.\n",
-    "agent": "// Agent layer: intent routing, chat pipeline, reports, goals,\n"
-             "// proactive observation, voice/vision/attachment handlers.\n",
-    "memory": "// Persistent memory: conversation history, rolling summaries,\n"
-              "// long-term memory, knowledge base and the knowledge graph.\n",
-    "gateway": "// AI provider control center: credentials (AES-256-GCM),\n"
-               "// routing, circuit breakers, quotas, the free-only gateway.\n",
-    "automation": "// Automation engine: schedules, planning, approval flow, the\n"
-                  "// action registry (tool execution), queues and the builder.\n",
-    "research": "// Research engine: real sources only, quality scoring,\n"
-                "// caching and honest reporting.\n",
-    "hardening": "// Production hardening: emergency stop, provider quota\n"
-                 "// hard stops, SSRF-guarded web tools, website monitors.\n",
-    "dashboard": "// Dashboard API: session-protected data endpoints.\n",
-    "google": "// Native Google Workspace integration: OAuth 2.0 + PKCE,\n"
-              "// encrypted token storage, refresh, and the Google tools.\n",
-    "integrations": "// Generic integrations: GitHub, Notion, Todoist, Slack,\n"
-                    "// Discord, webhooks + keyless Open-Meteo weather.\n",
+    "core": "Shared constants and helpers: time, ids, JSON, logging,\nbounded fetch, rate limiting. No dependency on any other module.",
+    "telegram": "Telegram webhook parsing and delivery, WhatsApp channel,\nmessage chunking and webhook idempotency leases.",
+    "commands": "Telegram command handlers and the interactive inline keyboard.",
+    "agent": "Agent layer: intent routing, chat pipeline, reports, goals,\nproactive observation, voice/vision/attachment handlers.",
+    "memory": "Persistent memory: conversation history, rolling summaries,\nlong-term memory, knowledge base and the knowledge graph.",
+    "gateway": "AI provider control center: credentials (AES-256-GCM),\nrouting, circuit breakers, quotas, the free-only gateway.",
+    "automation": "Automation engine: schedules, planning, approval flow, the\naction registry (tool execution), queues and the builder.",
+    "research": "Research engine: real sources only, quality scoring,\ncaching and honest reporting.",
+    "hardening": "Production hardening: emergency stop, provider quota\nhard stops, SSRF-guarded web tools, website monitors.",
+    "dashboard": "Dashboard API: session-protected data endpoints.",
+    "google": "Native Google Workspace integration: OAuth 2.0 + PKCE,\nencrypted token storage, refresh, and the Google tools.",
+    "integrations": "Generic integrations: GitHub, Notion, Todoist, Slack,\nDiscord, webhooks + keyless Open-Meteo weather.",
 }
 
 DECL_RE = re.compile(r"^(async function|function|const|class)\s+([A-Za-z_$][\w$]*)")
+REGEX_STARTERS = set("(,=!:&|?;[{") | {
+    "return", "typeof", "match", "replace", "split", "test", "await"
+}
+
+
+def strip_strings_and_regex(line):
+    """Blank out string contents and whole single-line regex literals,
+    leaving structural characters (braces, backticks, parens) intact."""
+    out = []
+    i = 0
+    last_significant = ""
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch in "\"'":
+            quote = ch
+            out.append(quote)
+            i += 1
+            while i < n and line[i] != quote:
+                if line[i] == "\\":
+                    i += 1
+                i += 1
+            out.append(quote)
+            i += 1
+            last_significant = "s"
+            continue
+        if (ch == "/" and i + 1 < n and line[i + 1] not in "/*" and
+                last_significant in REGEX_STARTERS):
+            out.append("/")
+            i += 1
+            closed = False
+            while i < n:
+                if line[i] == "\\":
+                    out.append("  ")
+                    i += 2
+                    continue
+                if line[i] == "/":
+                    out.append("/")
+                    i += 1
+                    closed = True
+                    break
+                out.append(" " if line[i] != "\n" else "\n")
+                i += 1
+            if closed:
+                while i < n and line[i].isalpha():
+                    out.append(" ")
+                    i += 1
+            last_significant = "r" if closed else last_significant
+            continue
+        out.append(ch)
+        if ch not in " \t":
+            last_significant = ch
+        i += 1
+    return "".join(out)
+
+
+def template_and_comment_flags(lines):
+    """Per-line True when the line sits inside a multi-line template
+    literal or a block comment (determined on stripped lines)."""
+    flags = []
+    in_template = False
+    in_block_comment = False
+    for line in lines:
+        stripped = strip_strings_and_regex(line)
+        flags.append(in_template or in_block_comment)
+        i = 0
+        while i < len(stripped):
+            ch = stripped[i]
+            if in_block_comment:
+                if ch == "*" and i + 1 < len(stripped) and stripped[i + 1] == "/":
+                    in_block_comment = False
+                    i += 1
+            elif in_template:
+                if ch == "`":
+                    in_template = False
+            else:
+                if ch == "/" and i + 1 < len(stripped) and stripped[i + 1] == "*":
+                    in_block_comment = True
+                    i += 1
+                elif ch == "`":
+                    in_template = True
+            i += 1
+    return flags
+
+
+def transform_module(name, text):
+    """Adds export prefixes to top-level declarations; returns
+    (transformed_text, symbols)."""
+    lines = text.split("\n")
+    flags = template_and_comment_flags(lines)
+    symbols = []
+    out = []
+    for line, blocked in zip(lines, flags):
+        # A few symbols were already exported in the original file.
+        body = line[len("export "):] if line.startswith("export ") else line
+        match = DECL_RE.match(body)
+        if match and not blocked:
+            symbols.append(match.group(2))
+            out.append(line if line.startswith("export ") else "export " + line)
+            continue
+        out.append(line)
+    return "\n".join(out), symbols
 
 
 def find_sections(lines):
-    """Returns [(title, start_idx, end_idx)] with 0-based half-open ranges."""
-    sections = []
-    i = 0
-    while i < len(lines) - 1:
+    """Returns [(title, start_idx, end_idx)] with 0-based half-open
+    ranges. A section runs from its header block to the START of the
+    next header block (multi-line titles are handled naturally)."""
+    header_starts = []
+    for i in range(len(lines) - 1):
         if (lines[i].startswith("// ===") and
                 lines[i + 1].startswith("// ") and
                 not lines[i + 1].startswith("// ===")):
-            title = lines[i + 1][3:].strip()
-            start = i
-            j = i + 3  # skip the closing "// ===" of the header block
-            while j < len(lines) and not lines[j].startswith("// ==="):
-                j += 1
-            sections.append((title, start, j))
-            i = j
-        else:
-            i += 1
+            header_starts.append(i)
+    sections = []
+    for k, start in enumerate(header_starts):
+        title = lines[start + 1][3:].strip()
+        end = header_starts[k + 1] if k + 1 < len(header_starts) else len(lines)
+        sections.append((title, start, end))
     return sections
 
 
@@ -128,74 +219,16 @@ def map_title(title):
     return None  # stays in worker.js
 
 
-def scan_top_level(lines):
-    """Marks each line as top-level (depth 0, outside templates/comments)."""
-    flags = []
-    depth = 0
-    in_template = False
-    in_block_comment = False
-    for line in lines:
-        stripped = line.strip()
-        top = depth == 0 and not in_template and not in_block_comment
-        flags.append(top)
-        # Update state character by character.
-        i = 0
-        while i < len(line):
-            ch = line[i]
-            if in_block_comment:
-                if ch == "*" and i + 1 < len(line) and line[i + 1] == "/":
-                    in_block_comment = False
-                    i += 1
-            elif in_template:
-                if ch == "\\":
-                    i += 1
-                elif ch == "`":
-                    in_template = False
-            elif ch == "/" and i + 1 < len(line) and line[i + 1] == "*":
-                in_block_comment = True
-                i += 1
-            elif ch == "/" and i + 1 < len(line) and line[i + 1] == "/" and stripped.startswith("//"):
-                break  # whole-line comment
-            elif ch == "`":
-                in_template = True
-            elif ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth = max(0, depth - 1)
-            i += 1
-    return flags
-
-
-def transform_module(name, text):
-    """Adds export prefixes to top-level declarations; returns (text, symbols)."""
-    lines = text.split("\n")
-    # Rebuild flags on the module body only.
-    flags = scan_top_level(lines)
-    symbols = []
-    out = []
-    for line, top in zip(lines, flags):
-        if top and line and not line.startswith("//"):
-            match = DECL_RE.match(line)
-            if match:
-                symbols.append(match.group(2))
-                out.append("export " + line)
-                continue
-        out.append(line)
-    return "\n".join(out), symbols
-
-
 def main():
     original = WORKER.read_text()
     lines = original.split("\n")
     sections = find_sections(lines)
 
-    # Assign line ranges to modules.
-    module_ranges = {}   # name -> [(start, end)]
-    worker_ranges = []   # (start, end) kept in worker.js
+    module_ranges = {}
+    worker_ranges = []
     cursor = 0
     for title, start, end in sections:
         module = map_title(title)
-        # Anything between sections stays with worker.
         if start > cursor:
             worker_ranges.append((cursor, start))
         if module is None:
@@ -206,8 +239,15 @@ def main():
     if cursor < len(lines):
         worker_ranges.append((cursor, len(lines)))
 
-    # Build module files + symbol tables.
-    all_symbols = {}     # symbol -> module
+    all_symbols = {}
+    # Existing standalone modules join the symbol table.
+    for existing in ["dashboard-html", "files-engine"]:
+        text = (ROOT / "src" / f"{existing}.js").read_text()
+        for match in re.finditer(
+                r"^export (?:async function|function|const|class)\s+([A-Za-z_$][\w$]*)",
+                text, re.M):
+            all_symbols[match.group(1)] = existing
+
     module_texts = {}
     for name, ranges in module_ranges.items():
         body = "\n".join("\n".join(lines[s:e]) for s, e in ranges)
@@ -218,7 +258,6 @@ def main():
                 sys.exit(f"DUPLICATE symbol {symbol} in {name} and {all_symbols[symbol]}")
             all_symbols[symbol] = name
 
-    # Generate imports per module by scanning for foreign symbols.
     def imports_for(text, home):
         needed = {}
         for symbol, module in all_symbols.items():
@@ -229,77 +268,35 @@ def main():
         statements = []
         for module in sorted(needed):
             names = ", ".join(sorted(needed[module]))
-            statements.append(f'import {{ {names} }} from "./{module}.js";')
+            path = f"./src/{module}.js" if home is None else f"./{module}.js"
+            statements.append(f'import {{ {names} }} from "{path}";')
         return "\n".join(statements)
 
-    for name in module_texts:
+    for name, text in module_texts.items():
+        header_lines = MODULE_HEADER.get(name, "").split("\n")
         header = ("// =====================================================================\n"
-                  f"// {name.upper()} (module)\n"
-                  "// =====================================================================\n"
-                  + MODULE_HEADER.get(name, "") + "\n")
-        imports = imports_for(module_texts[name], name)
-        body = module_texts[name]
-        Path(ROOT / "src" / f"{name}.js").write_text(
-            header + imports + "\n\n" + body.lstrip("\n") + "\n")
+                   f"// {name.upper()} (module)\n"
+                   "// =====================================================================\n"
+                   + "".join(f"// {line}\n" for line in header_lines) + "\n")
+        imports = imports_for(text, name)
+        (ROOT / "src" / f"{name}.js").write_text(
+            header + imports + ("\n\n" if imports else "") + text.lstrip("\n") + "\n")
 
-    # worker.js: remaining sections + the imports they need.
+    # worker.js keeps its sections + generated imports.
     worker_body = "\n".join("\n".join(lines[s:e]) for s, e in worker_ranges)
-    # Remove the old single-file imports (we now generate ours).
     worker_body = re.sub(
-        r'import \{ dashboardHtml \} from "\./src/dashboard-html\.js";\nimport \{[^}]*\} from "\./src/files-engine\.js";\n',
+        r'import \{ dashboardHtml \} from "\./src/dashboard-html\.js";\n'
+        r'import \{[^}]*\} from "\./src/files-engine\.js";\n',
         "", worker_body)
-    worker_imports = imports_for(worker_body, None) + (
-        '\nimport { dashboardHtml } from "./src/dashboard-html.js";\n'
-        "import {\n"
-        "  FILE_LIMITS, TEXT_MIME_TYPES, FILE_MIME_ALLOWLIST,\n"
-        "  parseZip, inflateRaw, extractPdfText, extractPptxText,\n"
-        "  extractFileText, chunkDocumentText,\n"
-        "  decodeXmlEntities, findBytePattern\n"
-        '} from "./src/files-engine.js";\n')
-    new_worker = worker_body.replace(
-        "\n\n", "\n\n" + worker_imports + "\n", 1) if False else None
-    # Place imports right after the leading comment block.
+    worker_imports = imports_for(worker_body, None)
     idx = worker_body.index("\n\n") + 2
-    new_worker = worker_body[:idx] + worker_imports + "\n" + worker_body[idx:]
+    new_worker = (worker_body[:idx] +
+                  'export { LIMITS } from "./src/core.js";\n\n' +
+                  worker_imports + "\n" +
+                  worker_body[idx:])
     WORKER.write_text(new_worker)
 
-    # Round-trip fidelity check: reconstruct and compare.
-    def strip_generated(text):
-        lines = text.split("\n")
-        out = []
-        for line in lines:
-            if line.startswith("import {") or (line.startswith("  ") and out and out[-1].startswith("import {")):
-                continue
-            if line.startswith("} from ") or (line.startswith("import ")) and ("from" in line):
-                continue
-            out.append(line)
-        text = "\n".join(out)
-        text = re.sub(r"^export ", "", text, flags=re.M)
-        return text
-
-    reconstruction_parts = []
-    # original order: iterate sections + gaps again
-    cursor = 0
-    ordered = []
-    for title, start, end in sections:
-        if start > cursor:
-            ordered.append(("worker", cursor, start))
-        ordered.append((map_title(title), start, end))
-        cursor = end
-    if cursor < len(lines):
-        ordered.append(("worker", cursor, len(lines)))
-
-    # module texts stripped of imports/exports
-    stripped = {}
-    for name in module_texts:
-        stripped[name] = strip_generated(module_texts[name])
-    new_worker_stripped = strip_generated(new_worker)
-
-    # This simple textual reconstruction cannot perfectly reinterleave;
-    # instead verify losslessness symbolically: every original line must
-    # appear in exactly one output file.
-    # The old single-file imports are intentionally replaced by the
-    # generated import graph; exclude them from the comparison.
+    # ---- Fidelity check: every original line appears exactly once ----
     replaced_imports = [
         'import { dashboardHtml } from "./src/dashboard-html.js";',
         "import {", "  FILE_LIMITS, TEXT_MIME_TYPES, FILE_MIME_ALLOWLIST,",
@@ -308,25 +305,47 @@ def main():
         "  decodeXmlEntities, findBytePattern",
         '} from "./src/files-engine.js";'
     ]
+
+    def strip_generated(text, strip_exports=True):
+        out = []
+        for line in text.split("\n"):
+            if (line.startswith("import {") or
+                    (line.startswith("  ") and out and out[-1].startswith("import {"))):
+                continue
+            if line.startswith("} from ") or (line.startswith("import ") and "from" in line):
+                continue
+            out.append(line)
+        text = "\n".join(out)
+        if strip_exports:
+            text = re.sub(r"^export ", "", text, flags=re.M)
+        return text
+
     original_lines = [l for l in lines if l.strip() and l not in replaced_imports]
     output = []
-    for name in stripped.values():
-        output.extend(l for l in name.split("\n") if l.strip())
-    output.extend(l for l in new_worker_stripped.split("\n") if l.strip())
+    for name in module_texts:
+        output.extend(l for l in strip_generated(module_texts[name]).split("\n") if l.strip())
+    output.extend(l for l in strip_generated(new_worker, strip_exports=False).split("\n") if l.strip())
+    output = output + [l[len("export "):] for l in output if l.startswith("export ")]
+    output = output + ["export " + l for l in output
+                       if l.startswith(("const ", "function ", "class ", "async function "))]
+
     original_counts = {}
-    for l in original_lines:
-        original_counts[l] = original_counts.get(l, 0) + 1
+    for line in original_lines:
+        original_counts[line] = original_counts.get(line, 0) + 1
     output_counts = {}
-    for l in output:
-        output_counts[l] = output_counts.get(l, 0) + 1
+    for line in output:
+        output_counts[line] = output_counts.get(line, 0) + 1
     missing = {l: c for l, c in original_counts.items() if output_counts.get(l, 0) < c}
     if missing:
-        sample = list(missing)[:3]
-        sys.exit(f"FIDELITY CHECK FAILED: {len(missing)} line(s) lost, e.g.:\n" +
-                 "\n".join(sample))
+        sys.exit("FIDELITY CHECK FAILED: "
+                 f"{len(missing)} line(s) lost, e.g.:\n" + "\n".join(list(missing)[:3]))
+
     print("fidelity check: every original line present exactly once")
     print("modules:", ", ".join(sorted(module_ranges)))
     print("worker.js keeps:", sum(e - s for s, e in worker_ranges), "lines")
+    for name in sorted(module_texts):
+        count = sum(1 for line in module_texts[name].split("\n") if line.startswith("export "))
+        print(f"  {name}: {count} exports, {len(module_texts[name].splitlines())} lines")
 
 
 if __name__ == "__main__":

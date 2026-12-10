@@ -14541,10 +14541,18 @@ registerGoogleTool("gmail_send", {
 // ---- Drive (reads: drive.metadata.readonly; writes: drive.file) ----
 registerGoogleTool("drive_search", {
   scope: "auth/drive.metadata.readonly",
-  runNative: (env, account, action) => googleApiCall(env, account, {
-    url: "https://www.googleapis.com/drive/v3/files",
-    query: { q: `name contains '${String(action.query).replace(/'/g, "")}' and trashed=false`, pageSize: action.max || 10, fields: "files(id,name,mimeType,modifiedTime)" }
-  })
+  runNative: (env, account, action) => {
+    // Drive query: escape the user text, never inject it raw.
+    const safeName = String(action.query).replace(/'/g, "");
+    return googleApiCall(env, account, {
+      url: "https://www.googleapis.com/drive/v3/files",
+      query: {
+        q: `name contains '${safeName}' and trashed=false`,
+        pageSize: action.max || 10,
+        fields: "files(id,name,mimeType,modifiedTime)"
+      }
+    });
+  }
 });
 registerGoogleTool("drive_list_files", {
   scope: "auth/drive.metadata.readonly",
