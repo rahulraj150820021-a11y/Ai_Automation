@@ -95,83 +95,100 @@ REGEX_STARTERS = set("(,=!:&|?;[{") | {
 }
 
 
-def strip_strings_and_regex(line):
-    """Blank out string contents and whole single-line regex literals,
-    leaving structural characters (braces, backticks, parens) intact."""
-    out = []
-    i = 0
-    last_significant = ""
-    n = len(line)
-    while i < n:
-        ch = line[i]
-        if ch in "\"'":
-            quote = ch
-            out.append(quote)
-            i += 1
-            while i < n and line[i] != quote:
-                if line[i] == "\\":
-                    i += 1
-                i += 1
-            out.append(quote)
-            i += 1
-            last_significant = "s"
-            continue
-        if (ch == "/" and i + 1 < n and line[i + 1] not in "/*" and
-                last_significant in REGEX_STARTERS):
-            out.append("/")
-            i += 1
-            closed = False
-            while i < n:
-                if line[i] == "\\":
-                    out.append("  ")
-                    i += 2
-                    continue
-                if line[i] == "/":
-                    out.append("/")
-                    i += 1
-                    closed = True
-                    break
-                out.append(" " if line[i] != "\n" else "\n")
-                i += 1
-            if closed:
-                while i < n and line[i].isalpha():
-                    out.append(" ")
-                    i += 1
-            last_significant = "r" if closed else last_significant
-            continue
-        out.append(ch)
-        if ch not in " \t":
-            last_significant = ch
-        i += 1
-    return "".join(out)
-
-
-def template_and_comment_flags(lines):
-    """Per-line True when the line sits inside a multi-line template
-    literal or a block comment (determined on stripped lines)."""
+def lex_top_level(lines):
+    """Character-level mini-lexer. One flag per line: True when the line
+    STARTS at top level (code state, brace depth 0, not inside a ${...}).
+    Handles apostrophes in template text, quotes/regexes inside ${...},
+    regex character classes, and division-vs-regex via word tracking."""
     flags = []
-    in_template = False
-    in_block_comment = False
+    state = "code"   # code | string | template | block_comment | line_comment | regex
+    quote = ""
+    brace_depth = 0
+    template_stack = []
+    regex_in_class = False
+    last_significant = ""
+    pending_word = ""
+
     for line in lines:
-        stripped = strip_strings_and_regex(line)
-        flags.append(in_template or in_block_comment)
+        flags.append(state == "code" and brace_depth == 0 and not template_stack)
         i = 0
-        while i < len(stripped):
-            ch = stripped[i]
-            if in_block_comment:
-                if ch == "*" and i + 1 < len(stripped) and stripped[i + 1] == "/":
-                    in_block_comment = False
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            nxt = line[i + 1] if i + 1 < n else ""
+            if state == "line_comment":
+                break
+            elif state == "block_comment":
+                if ch == "*" and nxt == "/":
+                    state = "code"
                     i += 1
-            elif in_template:
-                if ch == "`":
-                    in_template = False
-            else:
-                if ch == "/" and i + 1 < len(stripped) and stripped[i + 1] == "*":
-                    in_block_comment = True
+            elif state == "string":
+                if ch == "\\":
+                    i += 1
+                elif ch == quote:
+                    state = "code"
+            elif state == "template":
+                if ch == "\\":
                     i += 1
                 elif ch == "`":
-                    in_template = True
+                    state = "code"
+                elif ch == "$" and nxt == "{":
+                    template_stack.append(brace_depth)
+                    brace_depth += 1
+                    state = "code"
+                    last_significant = "{"
+                    pending_word = ""
+                    i += 1
+            elif state == "regex":
+                if ch == "\\":
+                    i += 1
+                elif ch == "[":
+                    regex_in_class = True
+                elif ch == "]":
+                    regex_in_class = False
+                elif ch == "/" and not regex_in_class:
+                    state = "code"
+                    last_significant = "r"
+                    pending_word = ""
+            elif state == "code":
+                if ch.isalpha() or ch == "_" or ch == "$":
+                    pending_word += ch
+                else:
+                    if pending_word:
+                        last_significant = (pending_word
+                                            if pending_word in REGEX_STARTERS else "w")
+                        pending_word = ""
+                    if ch == "/" and nxt == "/":
+                        state = "line_comment"
+                        i += 1
+                    elif ch == "/" and nxt == "*":
+                        state = "block_comment"
+                        i += 1
+                    elif ch in "\"'":
+                        state = "string"
+                        quote = ch
+                    elif ch == "`":
+                        state = "template"
+                    elif ch == "/" and last_significant in REGEX_STARTERS:
+                        state = "regex"
+                        regex_in_class = nxt == "["
+                    elif ch == "{":
+                        brace_depth += 1
+                    elif ch == "}":
+                        if template_stack and brace_depth == template_stack[-1] + 1:
+                            template_stack.pop()
+                            brace_depth -= 1
+                            state = "template"
+                        else:
+                            brace_depth = max(0, brace_depth - 1)
+                    if state == "code" and ch not in " \t" and not ch.isalnum():
+                        last_significant = ch
             i += 1
+        if state == "line_comment":
+            state = "code"
+        if pending_word:
+            last_significant = pending_word if pending_word in REGEX_STARTERS else "w"
+            pending_word = ""
     return flags
 
 
@@ -179,14 +196,13 @@ def transform_module(name, text):
     """Adds export prefixes to top-level declarations; returns
     (transformed_text, symbols)."""
     lines = text.split("\n")
-    flags = template_and_comment_flags(lines)
+    flags = lex_top_level(lines)
     symbols = []
     out = []
-    for line, blocked in zip(lines, flags):
-        # A few symbols were already exported in the original file.
+    for line, top in zip(lines, flags):
         body = line[len("export "):] if line.startswith("export ") else line
         match = DECL_RE.match(body)
-        if match and not blocked:
+        if match and top:
             symbols.append(match.group(2))
             out.append(line if line.startswith("export ") else "export " + line)
             continue

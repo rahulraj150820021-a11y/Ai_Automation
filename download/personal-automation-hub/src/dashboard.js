@@ -1,0 +1,1479 @@
+// =====================================================================
+// DASHBOARD (module)
+// =====================================================================
+// Dashboard API: session-protected data endpoints.
+
+import { getVoiceSettings, isTtsConfigured, setVoiceSettings } from "./agent.js";
+import { ACTION_REGISTRY, AGENTS, TIME_PATTERN, approvePlanByOwner, backupRestorePreview, describeAction, describeSchedule, getToolCatalog, isAdapterEnabled, isValidTimezone, listSkills, loadOwnedPlan, normalizeScheduleFromTrigger, planEventStatement, planEventStatementSafe, recordPlanVersion, rejectPlanByOwner, restoreBackup, safeJsonParse, setScheduleStatusByPlan, setSkillEnabled, setToolEnabled, validatePlanDraft } from "./automation.js";
+import { buildAgentActivity } from "./commands.js";
+import { LIMITS, checkRateLimit, generateId, logError, nowIso, randomHex } from "./core.js";
+import { dashboardHtml } from "./dashboard-html.js";
+import { ALERT_CATEGORIES, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listProviders, loadCredential, monitoringSummary, parseOperatorIds, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, renameCredential, resolveTranscriptionModel, resolveVisionModel, setCredentialStatus, setNotificationPref, testAllEnabledCredentials, testCredential, updateRoutingConfig } from "./gateway.js";
+import { GOOGLE_OAUTH_SCOPES, disconnectGoogleAccount, googleConnectionHealth, listGoogleAccounts, startGoogleOAuth } from "./google.js";
+import { PROVIDER_QUOTA, getEmergencyStop, setEmergencyStop } from "./hardening.js";
+import { INTEGRATION_KINDS, addIntegration, checkIntegrationHealth, deleteIntegration, listIntegrations } from "./integrations.js";
+import { analyticsSummary, searchKnowledgeGraph } from "./memory.js";
+import { isWhatsAppEnabled, sendChannelMessage } from "./telegram.js";
+
+// =====================================================================
+// WEB DASHBOARD (Phase 13)
+// =====================================================================
+
+export async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text)
+  );
+  return Array.from(new Uint8Array(digest), byte =>
+    byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function createDashboardSession(env, identity) {
+  // 64 hex characters = 256 bits of entropy; only the SHA-256 hash is
+  // stored, never the token itself.
+  const token = randomHex(64);
+  const tokenHash = await sha256Hex(token);
+  const now = nowIso();
+  const expiresAt = new Date(
+    Date.now() + LIMITS.DASHBOARD_SESSION_DAYS * 86400000
+  ).toISOString();
+
+  // One active session per user: older sessions are replaced.
+  await env.DB.batch([
+    env.DB.prepare(
+      "DELETE FROM dashboard_sessions WHERE platform = ? AND platform_user_id = ?"
+    ).bind(identity.platform, identity.platformUserId),
+    env.DB.prepare(
+      `INSERT INTO dashboard_sessions
+         (token_hash, platform, platform_user_id, created_at, expires_at, last_used_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).bind(tokenHash, identity.platform, identity.platformUserId, now, expiresAt, now)
+  ]);
+
+  return token;
+}
+
+export async function verifyDashboardToken(env, token) {
+  if (typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) return null;
+  const tokenHash = await sha256Hex(token);
+
+  const session = await env.DB.prepare(
+    "SELECT * FROM dashboard_sessions WHERE token_hash = ?"
+  ).bind(tokenHash).first();
+
+  if (!session) return null;
+  if (Date.parse(session.expires_at) < Date.now()) {
+    await env.DB.prepare("DELETE FROM dashboard_sessions WHERE token_hash = ?")
+      .bind(tokenHash).run().catch(() => {});
+    return null;
+  }
+
+  env.DB.prepare("UPDATE dashboard_sessions SET last_used_at = ? WHERE token_hash = ?")
+    .bind(nowIso(), tokenHash)
+    .run()
+    .catch(() => {});
+
+  return { platform: session.platform, platformUserId: session.platform_user_id };
+}
+
+export async function handleDashboardCommand(env, chatId, identity, origin) {
+  let token;
+  try {
+    token = await createDashboardSession(env, identity);
+  } catch (error) {
+    logError("dashboard.session", error);
+    return sendChannelMessage(
+      env, identity, chatId,
+      "The dashboard is temporarily unavailable (session could not be created). Please try again later."
+    );
+  }
+
+  if (!origin) {
+    return sendChannelMessage(
+      env, identity, chatId,
+      "DASHBOARD\n\nI could not determine the public worker URL for the dashboard link.\n\nOpen it directly at: <worker URL>/dashboard — a session token is required, which is generated from the chat webhook."
+    );
+  }
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    "DASHBOARD\n\n" +
+    `Your personal dashboard link (valid ${LIMITS.DASHBOARD_SESSION_DAYS} days):\n\n` +
+    `${origin}/dashboard?t=${token}\n\n` +
+    "Anyone with this link can see your data — keep it private. Generate a new one anytime with /dashboard (it invalidates the old link)."
+  );
+}
+
+export const DASHBOARD_COOKIE = "hub_session";
+export const DASHBOARD_COOKIE_TTL_MS = 12 * 3600000; // short-lived access
+
+/**
+ * Authenticates a dashboard request.
+ *
+ * Two supported credentials, in order:
+ *  1. The short-lived HttpOnly session cookie (set by exchanging a
+ *     link token; the browser never exposes it to JavaScript).
+ *  2. The long-lived link token (?t=…) from /dashboard — kept for
+ *     API compatibility and as the bootstrap step.
+ *
+ * Returns { identity, via } where via is "cookie", "link" or null.
+ */
+export async function authenticateDashboard(request, env) {
+  const cookie = request.headers.get("Cookie") || "";
+  const cookieMatch = cookie.match(new RegExp(`${DASHBOARD_COOKIE}=([0-9a-f]{64})`));
+  if (cookieMatch) {
+    const identity = await verifyDashboardToken(env, cookieMatch[1]).catch(() => null);
+    if (identity) return { identity, via: "cookie" };
+  }
+
+  const url = new URL(request.url);
+  const linkToken = url.searchParams.get("t") || "";
+  if (linkToken) {
+    const identity = await verifyDashboardToken(env, linkToken).catch(() => null);
+    if (identity) return { identity, via: "link" };
+  }
+  return { identity: null, via: null };
+}
+
+/** Bounded login-abuse protection for the dashboard endpoints. */
+export async function dashboardAuthRateLimited(env, request) {
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  try {
+    return !(await checkRateLimit(env, `dash-auth:${ip}`));
+  } catch {
+    return false;
+  }
+}
+
+export async function handleDashboardRequest(request, env, ctx) {
+  const url = new URL(request.url);
+
+  if (url.pathname === "/dashboard" || url.pathname === "/dashboard/") {
+    const { identity: authenticated, via } = await authenticateDashboard(request, env);
+    let identity = authenticated;
+    const headers = {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer"
+    };
+
+    // Link-token bootstrap: a page load authenticated by the long-lived
+    // link token exchanges it for a short-lived HttpOnly cookie. The
+    // link keeps working for API calls, but the browser uses the cookie
+    // from here on.
+    const linkToken = url.searchParams.get("t") || "";
+    if (linkToken && via === "link") {
+      if (await dashboardAuthRateLimited(env, request)) {
+        return new Response("Too Many Requests", { status: 429 });
+      }
+
+      const cookieValue = randomHex(64);
+      const cookieHash = await sha256Hex(cookieValue);
+      const now = nowIso();
+      await env.DB.prepare(
+        `INSERT INTO dashboard_sessions
+           (token_hash, platform, platform_user_id, created_at, expires_at, last_used_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).bind(
+        cookieHash,
+        identity.platform,
+        identity.platformUserId,
+        now,
+        new Date(Date.now() + DASHBOARD_COOKIE_TTL_MS).toISOString(),
+        now
+      ).run().catch(() => {});
+
+      headers["Set-Cookie"] =
+        `${DASHBOARD_COOKIE}=${cookieValue}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200`;
+      await recordSecurityEvent(env, "dashboard_login", { method: "link_token_exchange" });
+    } else if (linkToken && via === null) {
+      if (await dashboardAuthRateLimited(env, request)) {
+        return new Response("Too Many Requests", { status: 429 });
+      }
+      await recordSecurityEvent(env, "dashboard_auth_failed", { method: "link_token", path: "/dashboard" });
+    }
+
+    return new Response(dashboardHtml(Boolean(identity)), { status: 200, headers });
+  }
+
+  if (!url.pathname.startsWith("/dashboard/api/")) {
+    return new Response("Not Found", { status: 404 });
+  }
+
+  if (await dashboardAuthRateLimited(env, request)) {
+    return Response.json(dashboardApiError("rate_limited",
+      "Too many attempts — please wait a moment."), { status: 429 });
+  }
+
+  const { identity } = await authenticateDashboard(request, env);
+  if (!identity) {
+    await recordSecurityEvent(env, "dashboard_auth_failed", {
+      path: url.pathname,
+      method: request.method
+    });
+    return Response.json(dashboardApiError("unauthorized",
+      "Session expired or invalid — generate a new link with /dashboard in chat."), { status: 401 });
+  }
+
+  const path = url.pathname.slice("/dashboard/api/".length);
+
+  // Backup download is a GET with a query parameter.
+  if (request.method === "GET" && path === "backups/download") {
+    const backupId = url.searchParams.get("id") || "";
+    const backup = await env.DB.prepare(
+      "SELECT data_json, checksum, verified, status FROM backups WHERE id = ?"
+    ).bind(backupId).first();
+
+    if (!backup) {
+      return Response.json(dashboardApiError("not_found", "Backup not found."), { status: 404 });
+    }
+    return new Response(backup.data_json, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Disposition": `attachment; filename="personal-automation-hub-backup-${backupId}.json"`,
+        "X-Backup-Verified": backup.verified === 1 ? "true" : "false"
+      }
+    });
+  }
+
+  if (request.method === "POST") {
+    // CSRF defense: same-origin (when an Origin is present) plus a
+    // custom header a cross-site form cannot set.
+    const origin = request.headers.get("Origin");
+    if (origin && origin !== `${url.protocol}//${url.host}`) {
+      return Response.json(dashboardApiError("csrf",
+        "Cross-origin request refused."), { status: 403 });
+    }
+    if (request.headers.get("X-Hub-CSRF") !== "1") {
+      return Response.json(dashboardApiError("csrf",
+        "Missing CSRF header (X-Hub-CSRF: 1)."), { status: 403 });
+    }
+
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return Response.json(dashboardApiError("invalid_payload",
+        "The request body must be a JSON object."), { status: 400 });
+    }
+
+    try {
+      const result = await handleDashboardPost(env, identity, path, body, url.origin);
+      return Response.json(dashboardPostEnvelope(result), { status: result.status });
+    } catch (error) {
+      logError("dashboard.post", error, { path });
+      return Response.json(dashboardApiError("internal_error",
+        "The operation failed — nothing was changed."), { status: 500 });
+    }
+  }
+
+  if (request.method !== "GET") {
+    return Response.json(dashboardApiError("method_not_allowed",
+      "This endpoint only supports GET and POST."), {
+      status: 405,
+      headers: { Allow: "GET, POST" }
+    });
+  }
+
+  try {
+    const data = await dashboardApiSection(env, identity, path, url);
+    return Response.json(
+      { ok: true, data, error: null },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+  } catch (error) {
+    logError("dashboard.api", error, { path });
+    return Response.json(dashboardApiError("internal_error",
+      "This section is currently unavailable."), { status: 500 });
+  }
+}
+
+/** v6 response envelope: { ok, data, error: { code, message } }. */
+export function dashboardApiError(code, message) {
+  return { ok: false, data: null, error: { code, message } };
+}
+
+/** Normalizes a POST handler result into the v6 envelope. */
+export function dashboardPostEnvelope(result) {
+  if (result.body?.ok === false && typeof result.body.error === "string") {
+    const codeByStatus = { 400: "invalid_request", 403: "forbidden", 404: "not_found", 500: "internal_error" };
+    return {
+      ok: false,
+      data: null,
+      error: { code: codeByStatus[result.status] || "error", message: result.body.error }
+    };
+  }
+  return { ...result.body, error: result.body?.error ?? null };
+}
+
+
+
+/**
+ * POST endpoints. Sensitive operations (key management, routing,
+ * providers, backups) additionally require operator status.
+ */
+export async function handleDashboardPost(env, identity, path, body, origin) {
+  const requireOperator = () => {
+    if (!isOperator(env, identity)) {
+      return {
+        status: 403,
+        body: { ok: false, error: "Only configured operators may manage AI provider credentials (AI_OPERATOR_USER_IDS)." }
+      };
+    }
+    return null;
+  };
+
+  switch (path) {
+    case "action": {
+      if (typeof body.action !== "string" || typeof body.planId !== "string") {
+        return { status: 400, body: { ok: false, error: "invalid payload" } };
+      }
+      const result = await applyDashboardAction(env, identity, body.action, body.planId);
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    // ---------------- AI key management ----------------
+    case "ai/keys": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const result = await addCredential(env, {
+        providerId: body.providerId,
+        name: body.name,
+        apiKey: body.apiKey,
+        defaultModel: body.defaultModel,
+        priority: body.priority,
+        enabled: body.enabled
+      }, "dashboard");
+
+      if (!result.ok) return { status: 400, body: result };
+
+      let testResult = null;
+      if (body.testNow === true) {
+        testResult = await testCredential(env, result.credentialId, "dashboard");
+      }
+
+      const created = await loadCredential(env, result.credentialId);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          credential: created ? credentialPublicView(created) : null,
+          test: testResult
+            ? { result: testResult.result, label: testResult.label }
+            : "not tested",
+          message: `Key stored (encrypted). ${testResult ? `Test: ${testResult.label}.` : "It was not tested yet — use Test."}`
+        }
+      };
+    }
+
+    case "ai/keys/test": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      if (body.all === true) {
+        if (body.confirm !== true) {
+          return {
+            status: 400,
+            body: { ok: false, error: "Testing all keys sends one cheap request per enabled key. Send { all: true, confirm: true } to proceed." }
+          };
+        }
+        const results = await testAllEnabledCredentials(env, "dashboard");
+        return { status: 200, body: { ok: true, results } };
+      }
+
+      if (typeof body.credentialId !== "string") {
+        return { status: 400, body: { ok: false, error: "credentialId required" } };
+      }
+      const result = await testCredential(env, body.credentialId, "dashboard");
+      if (!result.ok) return { status: 400, body: result };
+      return { status: 200, body: { ok: true, result: result.result, label: result.label } };
+    }
+
+    case "ai/keys/update": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      if (typeof body.credentialId !== "string") {
+        return { status: 400, body: { ok: false, error: "credentialId required" } };
+      }
+      const result = await renameCredential(env, body.credentialId, {
+        name: body.name,
+        priority: body.priority,
+        defaultModel: body.defaultModel
+      }, "dashboard");
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    case "ai/keys/status": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const allowed = ["enable", "disable", "quarantine", "unquarantine"];
+      if (typeof body.credentialId !== "string" || !allowed.includes(body.status)) {
+        return { status: 400, body: { ok: false, error: "credentialId and a valid status action required" } };
+      }
+      if (body.status === "disable" && body.confirm !== true) {
+        return {
+          status: 400,
+          body: { ok: false, error: "Disabling removes this key from automatic selection. Send confirm: true." }
+        };
+      }
+      const result = await setCredentialStatus(env, body.credentialId, body.status, "dashboard");
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    case "ai/keys/delete": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      if (typeof body.credentialId !== "string") {
+        return { status: 400, body: { ok: false, error: "credentialId required" } };
+      }
+      if (body.confirm !== true) {
+        return {
+          status: 400,
+          body: { ok: false, error: "Deletion is permanent. Send { confirm: true } to delete the key." }
+        };
+      }
+      const result = await deleteCredential(env, body.credentialId, "dashboard");
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    case "ai/routing": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const config = await updateRoutingConfig(env, {
+        autoRotationEnabled: typeof body.autoRotationEnabled === "boolean"
+          ? body.autoRotationEnabled
+          : undefined,
+        strategy: body.strategy,
+        dailySoftTokenLimit: body.dailySoftTokenLimit,
+        dailyHardTokenLimit: body.dailyHardTokenLimit
+      });
+      return { status: 200, body: { ok: true, config } };
+    }
+
+    case "ai/providers": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
+      if (!/^[\w -]{2,40}$/.test(name) || !/^https:\/\/[^\s]+$/i.test(baseUrl) || baseUrl.length > 300) {
+        return { status: 400, body: { ok: false, error: "A name (2-40 chars) and an https base URL are required." } };
+      }
+
+      const providerId = `custom-${slugify(name)}`;
+      if (await getProviderById(env, providerId)) {
+        return { status: 400, body: { ok: false, error: "A provider with this name already exists." } };
+      }
+
+      await env.DB.prepare(
+        `INSERT INTO ai_providers (id, display_name, base_url, status, created_at)
+         VALUES (?, ?, ?, 'unknown', ?)`
+      ).bind(providerId, name, baseUrl.replace(/\/$/, ""), nowIso()).run();
+      envCacheDelete(env, "ai:providers");
+      await credentialAudit(env, "dashboard", "provider_added", null, providerId, { name });
+
+      return { status: 200, body: { ok: true, providerId } };
+    }
+
+    // ---------------- Automation builder (Phase 21) ----------------
+    case "automations/create": {
+      const validation = await validatePlanDraft({
+        title: body.title,
+        description: body.description,
+        trigger: body.trigger,
+        actions: body.actions,
+        riskLevel: body.riskLevel,
+        notifyOnSuccess: body.notifyOnSuccess
+      }, env, null);
+
+      if (!validation.ok) {
+        return { status: 400, body: { ok: false, error: validation.errors.join(" ") } };
+      }
+
+      const plan = validation.plan;
+      const planId = generateId("pln");
+      const now = nowIso();
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO automation_plans
+             (id, platform, platform_user_id, chat_id, title, description,
+              trigger_type, trigger_config_json, actions_json,
+              required_integrations_json, missing_info_json, risk_level,
+              status, approval_token, approval_expires_at, notify_on_success,
+              created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'schedule', ?, ?, '[]', '[]', ?, 'awaiting_approval', NULL, NULL, ?, ?, ?)`
+        ).bind(
+          planId, identity.platform, identity.platformUserId, identity.platformUserId,
+          plan.title, plan.description,
+          JSON.stringify(plan.trigger), JSON.stringify(plan.actions),
+          plan.riskLevel, plan.notifyOnSuccess ? 1 : 0, now, now
+        ),
+        planEventStatement(env, planId, "created", { by: "dashboard_builder", riskLevel: plan.riskLevel })
+      ]);
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          planId,
+          message: `Plan "${plan.title}" created and is awaiting your approval (Approve in the Plans section). Nothing runs until then.`
+        }
+      };
+    }
+
+    case "automations/update": {
+      if (typeof body.planId !== "string") {
+        return { status: 400, body: { ok: false, error: "planId required" } };
+      }
+      const plan = await loadOwnedPlan(env, identity, body.planId);
+      if (!plan) return { status: 404, body: { ok: false, error: "Plan not found or not yours." } };
+
+      const nextTitle = typeof body.title === "string" && body.title.trim()
+        ? body.title.trim().slice(0, 80)
+        : plan.title;
+      const nextDescription = typeof body.description === "string"
+        ? body.description.trim().slice(0, 500)
+        : plan.description;
+
+      // Schedule edit (for approved plans: recompute the next run).
+      let triggerConfig = safeJsonParse(plan.trigger_config_json, {});
+      if (body.trigger && typeof body.trigger === "object") {
+        const schedule = normalizeScheduleFromTrigger({
+          ...triggerConfig,
+          ...body.trigger,
+          timezone: body.trigger.timezone || triggerConfig.timezone
+        });
+        if (!schedule) {
+          return { status: 400, body: { ok: false, error: "The new schedule is invalid (kind/time/timezone checked server-side)." } };
+        }
+        triggerConfig = {
+          kind: schedule.kind,
+          timezone: schedule.timezone,
+          time: schedule.config.time,
+          runAt: schedule.config.runAt,
+          days: schedule.config.days,
+          day: schedule.config.day
+        };
+      }
+
+      const actions = Array.isArray(body.actions)
+        ? JSON.stringify(body.actions)
+        : plan.actions_json;
+
+      // If actions were replaced, validate them against the registry.
+      if (Array.isArray(body.actions)) {
+        const validation = await validatePlanDraft({
+          title: nextTitle,
+          trigger: triggerConfig,
+          actions: body.actions,
+          riskLevel: plan.risk_level
+        }, env, null);
+        if (!validation.ok) {
+          return { status: 400, body: { ok: false, error: validation.errors.join(" ") } };
+        }
+      }
+
+      // SECURITY: editing an APPROVED plan invalidates the approval —
+      // the old approval was for different actions. The plan returns to
+      // awaiting_approval and its schedules are removed; re-approval
+      // re-creates them. (Approval tokens are one-shot per state.)
+      let message = `Plan "${nextTitle}" updated.`;
+      if (plan.status === "approved") {
+        await env.DB.prepare(
+          `UPDATE automation_plans
+           SET title = ?, description = ?, trigger_config_json = ?, actions_json = ?,
+               status = 'awaiting_approval', approval_token = NULL, updated_at = ?
+           WHERE id = ?`
+        ).bind(nextTitle, nextDescription, JSON.stringify(triggerConfig), actions, nowIso(), plan.id).run();
+        await env.DB.prepare(
+          "DELETE FROM automation_runtime_schedules WHERE plan_id = ?"
+        ).bind(plan.id).run().catch(() => {});
+        await recordPlanVersion(env, plan, "dashboard_edit_approval_invalidated");
+        await planEventStatementSafe(env, plan.id, "approval_invalidated_by_edit", {
+          by: "dashboard_builder",
+          note: "approved plan edited — approval reset, schedules removed"
+        });
+        await recordSecurityEvent(env, "plan_approval_invalidated", {
+          planId: plan.id,
+          reason: "plan edited after approval"
+        });
+        message = `Plan "${nextTitle}" updated. Because it was already approved, the edit RESET the approval — approve it again before it can run.`;
+      } else {
+        await env.DB.prepare(
+          `UPDATE automation_plans
+           SET title = ?, description = ?, trigger_config_json = ?, actions_json = ?, updated_at = ?
+           WHERE id = ?`
+        ).bind(nextTitle, nextDescription, JSON.stringify(triggerConfig), actions, nowIso(), plan.id).run();
+        // Version history (Phase 21): archive the pre-edit state.
+        await recordPlanVersion(env, plan, "dashboard_edit");
+        await planEventStatementSafe(env, plan.id, "plan_edited", { by: "dashboard_builder" });
+      }
+
+      return { status: 200, body: { ok: true, message } };
+    }
+
+    case "automations/duplicate": {
+      if (typeof body.planId !== "string") {
+        return { status: 400, body: { ok: false, error: "planId required" } };
+      }
+      const plan = await loadOwnedPlan(env, identity, body.planId);
+      if (!plan) return { status: 404, body: { ok: false, error: "Plan not found or not yours." } };
+
+      const planId = generateId("pln");
+      const now = nowIso();
+      await env.DB.prepare(
+        `INSERT INTO automation_plans
+           (id, platform, platform_user_id, chat_id, title, description,
+            trigger_type, trigger_config_json, actions_json,
+            required_integrations_json, missing_info_json, risk_level,
+            status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'schedule', ?, ?, '[]', '[]', ?, 'awaiting_approval', ?, ?)`
+      ).bind(
+        planId, plan.platform, plan.platform_user_id, plan.chat_id,
+        `${plan.title} (copy)`, plan.description,
+        plan.trigger_config_json, plan.actions_json, plan.risk_level, now, now
+      ).run();
+      await planEventStatementSafe(env, planId, "created", { by: "dashboard_duplicate", copiedFrom: plan.id });
+
+      return { status: 200, body: { ok: true, planId, message: "Duplicated as a new plan awaiting approval." } };
+    }
+
+    // ---------------- Research (async) ----------------
+    case "research/start": {
+      const topic = typeof body.topic === "string" ? body.topic.trim().slice(0, 200) : "";
+      if (!topic) return { status: 400, body: { ok: false, error: "topic required" } };
+      if (!env.JOB_QUEUE?.send) {
+        return { status: 503, body: { ok: false, error: "The background queue is not configured; async research is unavailable." } };
+      }
+
+      await env.JOB_QUEUE.send({
+        type: "research",
+        platform: identity.platform,
+        platformUserId: identity.platformUserId,
+        chatId: identity.platformUserId,
+        topic
+      });
+      return {
+        status: 200,
+        body: { ok: true, message: `Research on "${topic}" queued. The report will be delivered to your chat when it is ready.` }
+      };
+    }
+
+    // ---------------- Alerts and preferences ----------------
+    case "alerts/preferences": {
+      if (!ALERT_CATEGORIES.includes(body.category) || typeof body.enabled !== "boolean") {
+        return { status: 400, body: { ok: false, error: "Valid category and enabled flag required." } };
+      }
+      await setNotificationPref(env, identity, body.category, body.enabled);
+      return { status: 200, body: { ok: true } };
+    }
+
+    // ---------------- Security center ----------------
+    case "security/revoke-sessions": {
+      const currentCookie = null; // revocation is identity-wide
+      await env.DB.prepare(
+        "DELETE FROM dashboard_sessions WHERE platform = ? AND platform_user_id = ?"
+      ).bind(identity.platform, identity.platformUserId).run();
+      await recordSecurityEvent(env, "sessions_revoked", {
+        platform: identity.platform,
+        platformUserId: identity.platformUserId
+      });
+      return {
+        status: 200,
+        body: { ok: true, message: "All dashboard sessions revoked. Generate a new link with /dashboard in chat." }
+      };
+    }
+
+    // ---------------- Backup ----------------
+    case "backup/run": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const result = await createBackup(env);
+      if (!result.ok) {
+        return { status: 500, body: { ok: false, error: "Backup verification failed; nothing was marked as successful." } };
+      }
+      return { status: 200, body: { ok: true, ...result } };
+    }
+
+    // ---------------- Settings ----------------
+    case "settings": {
+      const updates = body.updates && typeof body.updates === "object" ? body.updates : null;
+      if (!updates) return { status: 400, body: { ok: false, error: "updates object required" } };
+
+      const errors = [];
+      const validators = {
+        morning_briefing_time: value => TIME_PATTERN.test(value) ? null : "HH:MM required.",
+        evening_summary_time: value => TIME_PATTERN.test(value) ? null : "HH:MM required.",
+        timezone: value => isValidTimezone(value) ? null : "Invalid IANA timezone.",
+        proactive_agent: value => ["on", "off"].includes(value) ? null : "on/off required."
+      };
+
+      for (const [key, value] of Object.entries(updates)) {
+        const validator = validators[key];
+        if (!validator || typeof value !== "string") {
+          errors.push(`Unknown or invalid setting: ${key}`);
+          continue;
+        }
+        const error = validator(value);
+        if (error) { errors.push(`${key}: ${error}`); continue; }
+        await env.DB.prepare(
+          `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+        ).bind(key, value, nowIso()).run();
+      }
+
+      if (errors.length) return { status: 400, body: { ok: false, error: errors.join(" ") } };
+      return { status: 200, body: { ok: true } };
+    }
+
+    // ---------------- v6 endpoints ----------------
+    case "voice/settings": {
+      const updates = body.updates && typeof body.updates === "object" ? body.updates : body;
+      const current = await getVoiceSettings(env, identity);
+      const next = {
+        voiceReplies: typeof updates.voiceReplies === "boolean"
+          ? updates.voiceReplies
+          : current.voiceReplies,
+        language: typeof updates.language === "string" && /^[a-z]{2}(-[a-z]{2})?$|^auto$/i.test(updates.language)
+          ? updates.language.toLowerCase()
+          : current.language,
+        speed: Number.isFinite(Number(updates.speed)) && Number(updates.speed) >= 0.5 && Number(updates.speed) <= 2
+          ? Number(updates.speed)
+          : current.speed
+      };
+      await setVoiceSettings(env, identity, next);
+      return { status: 200, body: { ok: true, data: next } };
+    }
+
+    case "skills/toggle": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      if (typeof body.name !== "string" || typeof body.enabled !== "boolean") {
+        return { status: 400, body: { ok: false, error: "name and enabled are required." } };
+      }
+      const result = await setSkillEnabled(env, body.name, body.enabled);
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    case "backups/preview": {
+      if (typeof body.backupId !== "string") {
+        return { status: 400, body: { ok: false, error: "backupId is required." } };
+      }
+      const preview = await backupRestorePreview(env, body.backupId);
+      return { status: preview.ok ? 200 : 404, body: preview };
+    }
+
+    case "backups/restore": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      if (typeof body.backupId !== "string") {
+        return { status: 400, body: { ok: false, error: "backupId is required." } };
+      }
+      if (body.confirm !== true) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            error: "Restoring changes your data. Open the preview first, then send { backupId, confirm: true }."
+          }
+        };
+      }
+      const result = await restoreBackup(env, body.backupId, `dashboard:${identity.platformUserId}`);
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    // ---------------- v7 endpoints ----------------
+    case "tools/toggle": {
+      const denied = requireOperator();
+      if (denied) return denied;
+      if (typeof body.toolType !== "string" || typeof body.enabled !== "boolean") {
+        return { status: 400, body: { ok: false, error: "toolType and enabled are required." } };
+      }
+      const result = await setToolEnabled(env, body.toolType, body.enabled);
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    case "emergency/stop": {
+      const denied = requireOperator();
+      if (denied) return denied;
+      const emergency = await getEmergencyStop(env);
+      if (emergency.active) {
+        return { status: 400, body: { ok: false, error: "The emergency stop is already active." } };
+      }
+      const reason = String(body.reason || "").slice(0, 200) || "engaged from dashboard";
+      await setEmergencyStop(env, { active: true, reason, by: `dashboard:${identity.platformUserId}` });
+      await recordSecurityEvent(env, "emergency_stop_engaged", { reason, by: identity.platformUserId });
+      await raiseAlert(env, "emergency_stop", "critical",
+        `EMERGENCY STOP engaged: ${reason}. All AI requests, scheduled automations and queued work are paused.`,
+        {}, "emergency-stop-engaged");
+      await envCacheDelete(env, "schedules:due");
+      return { status: 200, body: { ok: true, message: "Emergency stop engaged. AI, schedules and queued work are paused." } };
+    }
+
+    case "emergency/resume": {
+      const denied = requireOperator();
+      if (denied) return denied;
+      const emergency = await getEmergencyStop(env);
+      if (!emergency.active) {
+        return { status: 400, body: { ok: false, error: "The emergency stop is not active." } };
+      }
+      const reason = String(body.reason || "").slice(0, 200) || "resumed from dashboard";
+      await setEmergencyStop(env, { active: false, reason, by: `dashboard:${identity.platformUserId}` });
+      await recordSecurityEvent(env, "emergency_stop_released", { reason, by: identity.platformUserId });
+      await raiseAlert(env, "emergency_stop_released", "warning",
+        `Emergency stop released: ${reason}. Operations resume on the next scheduler tick.`,
+        {}, "emergency-stop-released");
+      await envCacheDelete(env, "schedules:due");
+      return { status: 200, body: { ok: true, message: "Emergency stop released. Operations resume automatically." } };
+    }
+
+    case "google/connect": {
+      const consent = await startGoogleOAuth(env, identity, origin || `${new URL(url).origin}`);
+      return { status: consent.ok ? 200 : 400, body: consent };
+    }
+    case "google/disconnect": {
+      if (typeof body.accountId !== "string") {
+        return { status: 400, body: { ok: false, error: "accountId required" } };
+      }
+      const result = await disconnectGoogleAccount(env, identity, body.accountId);
+      return { status: result.ok ? 200 : 404, body: result };
+    }
+    case "google/health": {
+      const results = await googleConnectionHealth(env, identity);
+      return { status: 200, body: { ok: true, results } };
+    }
+    case "integrations/add": {
+      if (typeof body.kind !== "string") {
+        return { status: 400, body: { ok: false, error: "kind required" } };
+      }
+      const result = await addIntegration(env, identity, {
+        kind: body.kind,
+        name: body.name,
+        credentials: body.credentials && typeof body.credentials === "object" ? body.credentials : {}
+      });
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+    case "integrations/delete": {
+      if (typeof body.integrationId !== "string") {
+        return { status: 400, body: { ok: false, error: "integrationId required" } };
+      }
+      const result = await deleteIntegration(env, identity, body.integrationId);
+      return { status: result.ok ? 200 : 404, body: result };
+    }
+    case "integrations/health": {
+      if (typeof body.integrationId !== "string") {
+        return { status: 400, body: { ok: false, error: "integrationId required" } };
+      }
+      const result = await checkIntegrationHealth(env, identity, body.integrationId);
+      return { status: result.ok ? 200 : 404, body: result };
+    }
+    case "tool/test": {
+      // Only low-risk read tools can be tested directly; anything that
+      // writes goes through the plan-approval flow, never a test button.
+      if (typeof body.toolType !== "string") {
+        return { status: 400, body: { ok: false, error: "toolType required" } };
+      }
+      const registry = ACTION_REGISTRY[body.toolType];
+      if (!registry) {
+        return { status: 404, body: { ok: false, error: `Unknown tool "${body.toolType}".` } };
+      }
+      if (registry.risk !== "low") {
+        return { status: 400, body: { ok: false, error: "Only read-only (low-risk) tools can be tested directly — write tools go through an approved plan." } };
+      }
+      const validation = registry.validate(body.args && typeof body.args === "object" ? body.args : {});
+      if (!validation.ok) {
+        return { status: 400, body: { ok: false, error: validation.error } };
+      }
+      const result = await registry.run(env, null, validation.action, { identity, previousSteps: [] });
+      await recordSystemEvent(env, "info", "tool.test",
+        `Tool tested: ${body.toolType}`, { by: identity.platformUserId });
+      return { status: 200, body: { ok: true, result } };
+    }
+
+    case "ai/quota": {
+      const denied = requireOperator();
+      if (denied) return denied;
+      if (typeof body.providerId !== "string") {
+        return { status: 400, body: { ok: false, error: "providerId is required." } };
+      }
+      const dailyRequestLimit = Number.isInteger(body.dailyRequestLimit) && body.dailyRequestLimit >= 0
+        ? (body.dailyRequestLimit === 0 ? null : body.dailyRequestLimit) : undefined;
+      const dailyTokenLimit = Number.isInteger(body.dailyTokenLimit) && body.dailyTokenLimit >= 0
+        ? (body.dailyTokenLimit === 0 ? null : body.dailyTokenLimit) : undefined;
+      if (dailyRequestLimit === undefined || dailyTokenLimit === undefined) {
+        return { status: 400, body: { ok: false, error: "dailyRequestLimit and dailyTokenLimit must be non-negative integers (0 clears the limit)." } };
+      }
+      await env.DB.prepare(
+        `UPDATE ai_providers
+         SET daily_request_limit = ?, daily_token_limit = ?,
+             quota_state = 'ok', quota_resets_at = NULL
+         WHERE id = ?`
+      ).bind(dailyRequestLimit, dailyTokenLimit, body.providerId).run();
+      await credentialAudit(env, "dashboard", "quota_updated", null, body.providerId, {
+        dailyRequestLimit, dailyTokenLimit
+      });
+      return { status: 200, body: { ok: true, message: `Quota updated for ${body.providerId} (requests: ${dailyRequestLimit ?? "unlimited"}, tokens: ${dailyTokenLimit ?? "unlimited"}).` } };
+    }
+
+    default:
+      return { status: 404, body: { ok: false, error: "unknown endpoint" } };
+  }
+}
+
+export function slugify(text) {
+  return String(text).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+}
+
+export async function applyDashboardAction(env, identity, action, planId) {
+  switch (action) {
+    case "approve": {
+      const result = await approvePlanByOwner(env, identity, planId);
+      return { ok: result.ok, message: result.message };
+    }
+    case "reject": {
+      const result = await rejectPlanByOwner(env, identity, planId);
+      return { ok: result.ok, message: result.message };
+    }
+    case "pause": {
+      const plan = await loadOwnedPlan(env, identity, planId);
+      if (!plan) return { ok: false, message: "Plan not found." };
+      const result = await setScheduleStatusByPlan(env, identity, plan, "paused", "schedule_paused");
+      return { ok: result.ok, message: result.message };
+    }
+    case "resume": {
+      const plan = await loadOwnedPlan(env, identity, planId);
+      if (!plan) return { ok: false, message: "Plan not found." };
+      const result = await setScheduleStatusByPlan(env, identity, plan, "active", "schedule_resumed");
+      return { ok: result.ok, message: result.message };
+    }
+    case "cancel": {
+      const plan = await loadOwnedPlan(env, identity, planId);
+      if (!plan) return { ok: false, message: "Plan not found." };
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE automation_plans SET status = 'cancelled', updated_at = ? WHERE id = ?"
+        ).bind(nowIso(), plan.id),
+        env.DB.prepare(
+          "UPDATE automation_runtime_schedules SET status = 'cancelled', updated_at = ? WHERE plan_id = ?"
+        ).bind(nowIso(), plan.id),
+        planEventStatement(env, plan.id, "cancelled", { by: "dashboard" })
+      ]);
+      return { ok: true, message: `Plan "${plan.title}" cancelled.` };
+    }
+    default:
+      return { ok: false, message: "Unknown action." };
+  }
+}
+
+export async function dashboardApiSection(env, identity, section, url) {
+  switch (section) {
+    case "overview":
+      return dashboardOverview(env, identity);
+    case "plans": {
+      const rows = await env.DB.prepare(
+        `SELECT id, title, description, status, risk_level, created_at, updated_at,
+                trigger_config_json, actions_json
+         FROM automation_plans WHERE platform = ? AND platform_user_id = ?
+         ORDER BY updated_at DESC LIMIT 50`
+      ).bind(identity.platform, identity.platformUserId).all();
+      return (rows.results || []).map(row => ({
+        id: row.id,
+        title: row.title,
+        description: row.description,
+        status: row.status,
+        riskLevel: row.risk_level,
+        trigger: describeSchedule({
+          kind: safeJsonParse(row.trigger_config_json, {}).kind,
+          config: safeJsonParse(row.trigger_config_json, {}),
+          timezone: safeJsonParse(row.trigger_config_json, {}).timezone || "?"
+        }),
+        actions: safeJsonParse(row.actions_json, []).map(describeAction),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+      }));
+    }
+    case "schedules": {
+      const rows = await env.DB.prepare(
+        `SELECT s.id, s.schedule_kind, s.timezone, s.next_run_at, s.status, p.title
+         FROM automation_runtime_schedules s
+         JOIN automation_plans p ON p.id = s.plan_id
+         WHERE s.platform = ? AND s.platform_user_id = ?
+         ORDER BY s.next_run_at ASC LIMIT 50`
+      ).bind(identity.platform, identity.platformUserId).all();
+      return rows.results || [];
+    }
+    case "runs": {
+      // Pagination: ?page=1.. (25 per page), optional status filter.
+      const page = Math.max(1, Number(url?.searchParams?.get("page")) || 1);
+      const filter = url?.searchParams?.get("filter") || "";
+      const filterClause = ["failed", "succeeded", "queued", "running", "cancelled"]
+        .includes(filter) ? "AND status = ?" : "";
+      const filterParams = filterClause ? [filter] : [];
+
+      const rows = await env.DB.prepare(
+        `SELECT id, plan_id, status, attempt_count, max_attempts, created_at,
+                completed_at, last_error
+         FROM automation_execution_runs
+         WHERE platform = ? AND platform_user_id = ? ${filterClause}
+         ORDER BY created_at DESC LIMIT 25 OFFSET ?`
+      ).bind(
+        identity.platform, identity.platformUserId,
+        ...filterParams,
+        (page - 1) * 25
+      ).all();
+      return rows.results || [];
+    }
+    case "memory": {
+      const rows = await env.DB.prepare(
+        `SELECT category, memory_key, memory_value, updated_at
+         FROM user_memory WHERE platform = ? AND platform_user_id = ? AND active = 1
+         ORDER BY updated_at DESC LIMIT 100`
+      ).bind(identity.platform, identity.platformUserId).all();
+      return rows.results || [];
+    }
+    case "goals":
+    case "tasks": {
+      const table = section === "goals" ? "goals" : "tasks";
+      const rows = await env.DB.prepare(
+        `SELECT * FROM ${table} WHERE platform = ? AND platform_user_id = ?
+         ORDER BY updated_at DESC LIMIT 100`
+      ).bind(identity.platform, identity.platformUserId).all();
+      return rows.results || [];
+    }
+    case "knowledge": {
+      const rows = await env.DB.prepare(
+        `SELECT id, title, source_type, updated_at FROM knowledge_documents
+         WHERE platform = ? AND platform_user_id = ? AND active = 1
+         ORDER BY updated_at DESC LIMIT 100`
+      ).bind(identity.platform, identity.platformUserId).all();
+      return rows.results || [];
+    }
+    case "research": {
+      const rows = await env.DB.prepare(
+        `SELECT id, topic, status, created_at FROM research_reports
+         WHERE platform = ? AND platform_user_id = ?
+         ORDER BY created_at DESC LIMIT 50`
+      ).bind(identity.platform, identity.platformUserId).all();
+      return rows.results || [];
+    }
+    case "usage":
+      return buildUsageSummary(env);
+    case "tools":
+      return getToolCatalog(env);
+    case "monitors":
+      return (await env.DB.prepare(
+        `SELECT id, url, last_checked_at, last_changed_at, active, created_at
+         FROM website_monitors
+         WHERE platform = ? AND platform_user_id = ? AND active = 1
+         ORDER BY created_at DESC LIMIT ${PROVIDER_QUOTA.MAX_MONITORS_PER_USER}`
+      ).bind(identity.platform, identity.platformUserId).all()).results || [];
+    case "emergency": {
+      const emergency = await getEmergencyStop(env);
+      return { emergency, canControl: isOperator(env, identity) };
+    }
+    case "oauth": {
+      const accounts = await listGoogleAccounts(env, identity);
+      return {
+        configured: Boolean(env.GOOGLE_OAUTH_CLIENT_ID),
+        redirectUri: env.GOOGLE_OAUTH_REDIRECT_URI ||
+          `${new URL(url).origin}/dashboard/oauth/google/callback`,
+        scopes: GOOGLE_OAUTH_SCOPES,
+        accounts: accounts.map(account => ({
+          id: account.id,
+          email: account.email,
+          displayName: account.display_name,
+          status: account.status,
+          primary: account.is_primary === 1,
+          scopes: account.scopes.split(" ").filter(Boolean),
+          connectedAt: account.connected_at,
+          lastHealthCheckAt: account.last_health_check_at,
+          lastHealthOk: account.last_health_ok
+        }))
+      };
+    }
+    case "integrations": {
+      return {
+        kinds: Object.entries(INTEGRATION_KINDS).map(([kind, spec]) => ({
+          kind,
+          label: spec.label,
+          credentialFields: spec.credentialFields.map(field => ({
+            key: field.key, label: field.label, required: field.required
+          }))
+        })),
+        integrations: await listIntegrations(env, identity)
+      };
+    }
+    case "agent-activity":
+      return buildAgentActivity(env, identity);
+    case "ai/keys": {
+      const rows = await env.DB.prepare(
+        `SELECT * FROM ai_api_credentials ORDER BY priority ASC, created_at ASC LIMIT 100`
+      ).all();
+      return (rows.results || []).map(credentialPublicView);
+    }
+    case "ai/routing": {
+      const config = await getRoutingConfig(env);
+      const preview = await previewNextCredential(env);
+      return {
+        ...config,
+        nextEligibleKey: preview
+          ? { name: preview.name, providerId: preview.provider_id, maskedHint: preview.masked_hint, priority: preview.priority }
+          : null,
+        legacySecretActive: Boolean(env.GROQ_API_KEY)
+      };
+    }
+    case "ai/health": {
+      const dayStart = new Date();
+      dayStart.setUTCHours(0, 0, 0, 0);
+
+      const [providers, keys, metrics, failovers] = await Promise.all([
+        listProviders(env),
+        env.DB.prepare(
+          `SELECT id, provider_id, name, masked_hint, status, enabled, priority,
+                  last_used_at, last_tested_at, last_error, request_count,
+                  error_count, avg_latency_ms, rate_limit_reset_at
+           FROM ai_api_credentials ORDER BY priority ASC`
+        ).all(),
+        env.DB.prepare(
+          `SELECT
+             COUNT(*) AS requestsToday,
+             COALESCE(SUM(prompt_tokens), 0) AS promptTokensToday,
+             COALESCE(SUM(completion_tokens), 0) AS completionTokensToday,
+             SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END) AS failuresToday,
+             AVG(latency_ms) AS avgLatencyMs
+           FROM ai_usage_events WHERE created_at >= ?`
+        ).bind(dayStart.toISOString()).first(),
+        env.DB.prepare(
+          `SELECT COUNT(*) AS failoversToday FROM ai_provider_failovers
+           WHERE created_at >= ?`
+        ).bind(dayStart.toISOString()).first()
+      ]);
+
+      const credentials = keys.results || [];
+      return {
+        providers: providers.map(provider => ({
+          ...provider,
+          keyCount: credentials.filter(credential => credential.provider_id === provider.id).length,
+          healthyKeys: credentials.filter(credential =>
+            credential.provider_id === provider.id && credential.status === "valid" && credential.enabled === 1
+          ).length
+        })),
+        keys: credentials.map(credential => ({
+          id: credential.id,
+          providerId: credential.provider_id,
+          name: credential.name,
+          maskedHint: credential.masked_hint,
+          status: credential.status,
+          enabled: credential.enabled === 1,
+          priority: credential.priority,
+          lastUsedAt: credential.last_used_at,
+          lastTestedAt: credential.last_tested_at,
+          lastError: credential.last_error,
+          requestCount: credential.request_count,
+          errorCount: credential.error_count,
+          avgLatencyMs: credential.avg_latency_ms,
+          rateLimitedUntil: credential.rate_limit_reset_at
+        })),
+        metrics: {
+          totalKeys: credentials.length,
+          enabledKeys: credentials.filter(credential => credential.enabled === 1).length,
+          healthyKeys: credentials.filter(credential => credential.status === "valid").length,
+          invalidKeys: credentials.filter(credential => credential.status === "invalid").length,
+          quarantinedKeys: credentials.filter(credential => credential.status === "quarantined").length,
+          untestedKeys: credentials.filter(credential => credential.status === "untested").length,
+          requestsToday: metrics?.requestsToday ?? 0,
+          // Provider-reported token counts only; never invented.
+          promptTokensToday: metrics?.promptTokensToday ?? 0,
+          completionTokensToday: metrics?.completionTokensToday ?? 0,
+          failuresToday: metrics?.failuresToday ?? 0,
+          avgLatencyMs: metrics?.avgLatencyMs ?? null,
+          failoversToday: failovers?.failoversToday ?? 0
+        }
+      };
+    }
+    case "ai/models": {
+      const rows = await env.DB.prepare(
+        `SELECT provider_id, model, seen_at FROM ai_model_catalog
+         ORDER BY provider_id, model LIMIT 300`
+      ).all();
+      const catalog = {};
+      for (const row of rows.results || []) {
+        if (!catalog[row.provider_id]) catalog[row.provider_id] = [];
+        catalog[row.provider_id].push({ model: row.model, seenAt: row.seen_at });
+      }
+      return { catalog, note: "Models are recorded from provider responses during key tests — never invented." };
+    }
+    case "alerts": {
+      const rows = await env.DB.prepare(
+        `SELECT id, created_at, kind, severity, message, delivered_at
+         FROM alerts ORDER BY created_at DESC LIMIT 50`
+      ).all();
+      return rows.results || [];
+    }
+    case "alerts/preferences": {
+      const rows = await env.DB.prepare(
+        `SELECT category, enabled FROM notification_preferences
+         WHERE platform = ? AND platform_user_id = ?`
+      ).bind(identity.platform, identity.platformUserId).all();
+      const saved = Object.fromEntries(
+        (rows.results || []).map(row => [row.category, row.enabled === 1])
+      );
+      return ALERT_CATEGORIES.map(category => ({
+        category,
+        enabled: saved[category] !== undefined ? saved[category] : true
+      }));
+    }
+    case "security/overview": {
+      const emergencyStop = await getEmergencyStop(env);
+      const [sessions, securityEvents, audit] = await Promise.all([
+        env.DB.prepare(
+          `SELECT token_hash, platform, platform_user_id, created_at, expires_at, last_used_at
+           FROM dashboard_sessions ORDER BY last_used_at DESC LIMIT 20`
+        ).all(),
+        env.DB.prepare(
+          `SELECT id, created_at, kind, details_json FROM security_events
+           ORDER BY created_at DESC LIMIT 30`
+        ).all(),
+        env.DB.prepare(
+          `SELECT id, created_at, actor, action, credential_id, provider_id, details_json
+           FROM ai_provider_audit ORDER BY created_at DESC LIMIT 50`
+        ).all()
+      ]);
+
+      const configChecks = [
+        { name: "Telegram webhook secret", status: env.TELEGRAM_WEBHOOK_SECRET ? "configured" : "missing" },
+        { name: "Groq legacy secret (GROQ_API_KEY)", status: env.GROQ_API_KEY ? "configured (fallback credential)" : "missing" },
+        { name: "Credential encryption (AI_CREDENTIAL_ENCRYPTION_KEY)", status: isEncryptionConfigured(env) ? "configured" : "not configured (dashboard key storage disabled)" },
+        { name: "Operator restriction (AI_OPERATOR_USER_IDS)", status: parseOperatorIds(env).length ? "configured" : "not set (any dashboard user can manage keys)" },
+        { name: "Queue consumer (JOB_QUEUE)", status: env.JOB_QUEUE?.send ? "configured" : "missing" },
+        { name: "WhatsApp channel", status: isWhatsAppEnabled(env) ? "configured" : "disabled" },
+        { name: "Google adapter actions", status: isAdapterEnabled(env) ? "enabled" : "disabled" }
+      ];
+
+      return {
+        sessions: (sessions.results || []).map(session => ({
+          // Only a short prefix of the hash; the full value is a
+          // credential and is never displayed.
+          id: String(session.token_hash).slice(0, 12) + "…",
+          platform: session.platform,
+          platformUserId: session.platform_user_id,
+          createdAt: session.created_at,
+          expiresAt: session.expires_at,
+          lastUsedAt: session.last_used_at
+        })),
+        securityEvents: securityEvents.results || [],
+        credentialAudit: (audit.results || []).map(row => ({
+          id: row.id,
+          createdAt: row.created_at,
+          actor: row.actor,
+          action: row.action,
+          credentialId: row.credential_id,
+          providerId: row.provider_id,
+          details: safeJsonParse(row.details_json, {})
+        })),
+        emergencyStop,
+        configChecks
+      };
+    }
+    case "backups":
+      return listBackups(env);
+    case "monitoring/summary":
+      return monitoringSummary(env);
+    case "monitoring/events": {
+      const level = url?.searchParams?.get("level") || "";
+      const limit = url?.searchParams?.get("limit") || 30;
+      return recentSystemEvents(env, limit, level);
+    }
+    case "settings": {
+      const rows = await env.DB.prepare("SELECT key, value, updated_at FROM settings").all();
+      return rows.results || [];
+    }
+    case "files": {
+      const rows = await env.DB.prepare(
+        `SELECT id, file_name, title, mime_type, size_bytes, status,
+                extracted_chars, chunk_count, error, created_at
+         FROM uploaded_files
+         WHERE platform = ? AND platform_user_id = ?
+         ORDER BY created_at DESC LIMIT 50`
+      ).bind(identity.platform, identity.platformUserId).all();
+      return rows.results || [];
+    }
+    case "graph": {
+      const query = url?.searchParams?.get("query") || "";
+      const [stats] = await Promise.all([
+        env.DB.prepare(
+          `SELECT
+             (SELECT COUNT(*) FROM knowledge_entities WHERE platform = ? AND platform_user_id = ?) AS entities,
+             (SELECT COUNT(*) FROM knowledge_relationships WHERE platform = ? AND platform_user_id = ?) AS relationships`
+        ).bind(identity.platform, identity.platformUserId, identity.platform, identity.platformUserId)
+          .first()
+      ]);
+      const search = query ? await searchKnowledgeGraph(env, identity, query) : { results: [] };
+      return {
+        stats: { entities: stats?.entities ?? 0, relationships: stats?.relationships ?? 0 },
+        searchResults: search.results || []
+      };
+    }
+    case "skills":
+      return listSkills(env);
+    case "agents":
+      return AGENTS;
+    case "analytics":
+      return analyticsSummary(env, identity);
+    case "voice/settings": {
+      const settings = await getVoiceSettings(env, identity);
+      return {
+        ...settings,
+        ttsConfigured: isTtsConfigured(env),
+        transcriptionModel: resolveTranscriptionModel(env),
+        visionModel: resolveVisionModel(env)
+      };
+    }
+    case "images": {
+      // Image analyses are not stored (privacy) — this section shows
+      // the honest configuration + recorded usage, never sample data.
+      const usage = await env.DB.prepare(
+        `SELECT COUNT(*) AS calls, AVG(latency_ms) AS avgLatency
+         FROM ai_usage_events WHERE purpose = 'vision'`
+      ).first().catch(() => ({}));
+      return {
+        visionModel: resolveVisionModel(env),
+        visionConfigured: Boolean(resolveVisionModel(env)),
+        configuredNote: resolveVisionModel(env)
+          ? "Photos are analyzed with the configured vision-capable model only."
+          : "No vision model configured (GROQ_VISION_MODEL) — images are refused honestly, never sent to text-only models.",
+        calls: usage?.calls ?? 0,
+        avgLatencyMs: usage?.avgLatency ? Math.round(Number(usage.avgLatency)) : null
+      };
+    }
+    default:
+      throw new Error("unknown section");
+  }
+}
+
+export async function dashboardOverview(env, identity) {
+  const row = await env.DB.prepare(
+    `SELECT
+       (SELECT COUNT(*) FROM automation_plans
+         WHERE platform = ? AND platform_user_id = ? AND status = 'approved') AS activePlans,
+       (SELECT COUNT(*) FROM automation_plans
+         WHERE platform = ? AND platform_user_id = ? AND status = 'awaiting_approval') AS pendingPlans,
+       (SELECT COUNT(*) FROM automation_runtime_schedules
+         WHERE platform = ? AND platform_user_id = ? AND status = 'active') AS activeSchedules,
+       (SELECT COUNT(*) FROM automation_execution_runs
+         WHERE platform = ? AND platform_user_id = ? AND status = 'succeeded') AS succeededRuns,
+       (SELECT COUNT(*) FROM automation_execution_runs
+         WHERE platform = ? AND platform_user_id = ? AND status = 'failed') AS failedRuns,
+       (SELECT COUNT(*) FROM user_memory
+         WHERE platform = ? AND platform_user_id = ? AND active = 1) AS memories,
+       (SELECT COUNT(*) FROM tasks
+         WHERE platform = ? AND platform_user_id = ? AND status = 'open') AS openTasks,
+       (SELECT COUNT(*) FROM goals
+         WHERE platform = ? AND platform_user_id = ? AND status = 'active') AS activeGoals,
+       (SELECT COUNT(*) FROM knowledge_documents
+         WHERE platform = ? AND platform_user_id = ? AND active = 1) AS knowledgeDocs`
+  ).bind(
+    identity.platform, identity.platformUserId,
+    identity.platform, identity.platformUserId,
+    identity.platform, identity.platformUserId,
+    identity.platform, identity.platformUserId,
+    identity.platform, identity.platformUserId,
+    identity.platform, identity.platformUserId,
+    identity.platform, identity.platformUserId,
+    identity.platform, identity.platformUserId,
+    identity.platform, identity.platformUserId
+  ).first();
+
+  const next = await env.DB.prepare(
+    `SELECT p.title, s.next_run_at FROM automation_runtime_schedules s
+     JOIN automation_plans p ON p.id = s.plan_id
+     WHERE s.platform = ? AND s.platform_user_id = ? AND s.status = 'active'
+     ORDER BY s.next_run_at ASC LIMIT 1`
+  ).bind(identity.platform, identity.platformUserId).first();
+
+  return {
+    ...(row || {}),
+    nextRun: next ? { title: next.title, at: next.next_run_at } : null
+  };
+}
+
+
+// =====================================================================
+// USAGE METRICS (Phase 15)
+// =====================================================================
+
+export async function buildUsageSummary(env) {
+  const dailyUsage = await env.DB.prepare(
+    `SELECT substr(created_at, 1, 10) AS day, purpose, model,
+            SUM(prompt_tokens) AS prompt_tokens,
+            SUM(completion_tokens) AS completion_tokens,
+            SUM(total_tokens) AS total_tokens,
+            COUNT(*) AS calls
+     FROM ai_usage
+     WHERE created_at > ?
+     GROUP BY day, purpose, model
+     ORDER BY day DESC, total_tokens DESC
+     LIMIT 100`
+  ).bind(new Date(Date.now() - 7 * 86400000).toISOString()).all();
+
+  const executionStats = await env.DB.prepare(
+    `SELECT
+       COUNT(*) AS total,
+       SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
+       SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+       SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running,
+       AVG(CASE WHEN completed_at IS NOT NULL
+         THEN (julianday(completed_at) - julianday(created_at)) * 86400000 END) AS avgDurationMs,
+       SUM(CASE WHEN attempt_count > 1 THEN 1 ELSE 0 END) AS retried
+     FROM automation_execution_runs
+     WHERE created_at > ?`
+  ).bind(new Date(Date.now() - 7 * 86400000).toISOString()).first();
+
+  return {
+    dailyUsage: dailyUsage.results || [],
+    executionStats: executionStats || {},
+    // Cost estimation requires the CURRENT provider pricing, which is
+    // not verified here; only measured token counts are reported.
+    costNote:
+      "Token counts are measured from the provider's usage fields. " +
+      "Cost estimates are intentionally omitted: pricing must be checked " +
+      "against the current Groq pricing page, and this system does not " +
+      "present unverified numbers as facts."
+  };
+}
+
+export async function handleUsageCommand(env, chatId, identity) {
+  const summary = await buildUsageSummary(env);
+  const usage = summary.dailyUsage.slice(0, 8);
+
+  const usageLines = usage.length
+    ? usage.map(entry =>
+        `${entry.day} — ${entry.purpose}: ${entry.total_tokens} tokens (${entry.calls} calls)`
+      )
+    : ["No AI usage recorded in the last 7 days."];
+
+  const stats = summary.executionStats;
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    "USAGE (LAST 7 DAYS)\n\nAI usage:\n\n" +
+    usageLines.join("\n") +
+    "\n\nExecutions:\n\n" +
+    `Total: ${stats.total ?? 0} — succeeded: ${stats.succeeded ?? 0}, failed: ${stats.failed ?? 0}, running: ${stats.running ?? 0}\n` +
+    `Retried runs: ${stats.retried ?? 0}\n` +
+    (stats.avgDurationMs
+      ? `Average duration: ${Math.round(Number(stats.avgDurationMs) / 1000)}s\n`
+      : "") +
+    "\nToken counts are measured from provider responses. Cost figures are " +
+    "deliberately not shown: verify current Groq pricing before estimating costs."
+  );
+}
+
