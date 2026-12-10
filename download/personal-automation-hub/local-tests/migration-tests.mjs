@@ -20,6 +20,7 @@ const MIGRATION = readFileSync(join(HERE, "..", "schema-upgrades.sql"), "utf8");
 const MIGRATION_V4 = readFileSync(join(HERE, "..", "schema-upgrades-v4.sql"), "utf8");
 const MIGRATION_V5 = readFileSync(join(HERE, "..", "schema-upgrades-v5.sql"), "utf8");
 const MIGRATION_V6 = readFileSync(join(HERE, "..", "schema-upgrades-v6.sql"), "utf8");
+const MIGRATION_V7 = readFileSync(join(HERE, "..", "schema-upgrades-v7.sql"), "utf8");
 
 let passed = 0;
 let failed = 0;
@@ -587,6 +588,72 @@ if (v6RerunError && !/duplicate column/i.test(String(v6RerunError?.message))) {
 // The seed must not overwrite the enabled flag on re-... (verified via count above).
 const skillsAfterRerun = await db.prepare("SELECT COUNT(*) AS c FROM skills").first();
 check("skill seed idempotent on re-run", skillsAfterRerun.c === 5, String(skillsAfterRerun.c));
+
+
+// ---------------------------------------------------------------------
+console.log("\n=== Migration: v7 production hardening ===");
+
+db.exec(MIGRATION_V7);
+
+const v7Tables = ["website_monitors"];
+for (const table of v7Tables) {
+  const found = await db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
+  ).bind(table).first();
+  check(`${table} created`, Boolean(found));
+}
+
+const quotaRow = await db.prepare(
+  "SELECT daily_request_limit, daily_token_limit, quota_state, quota_resets_at FROM ai_providers WHERE id = 'groq'"
+).first();
+check(
+  "provider quota columns added with safe defaults",
+  quotaRow?.quota_state === "ok" &&
+    quotaRow.daily_request_limit === null &&
+    quotaRow.daily_token_limit === null,
+  JSON.stringify(quotaRow)
+);
+
+const researchCols = await db.prepare(
+  "SELECT mode, models_output_json FROM research_reports LIMIT 1"
+).all();
+check("research_reports mode columns added", researchCols !== undefined);
+
+const fileCols = await db.prepare(
+  "SELECT content_hash FROM uploaded_files LIMIT 1"
+).all();
+check("uploaded_files content_hash column added", fileCols !== undefined);
+
+// Monitor uniqueness: the same URL per user cannot be registered twice.
+await db.prepare(
+  `INSERT INTO website_monitors (id, platform, platform_user_id, url, content_hash, active, created_at)
+   VALUES ('wm-1', 'telegram', '9501', 'https://example.com/page', 'hash-1', 1, ?)`
+).bind(now).run();
+let duplicateMonitorRejected = false;
+try {
+  await db.prepare(
+    `INSERT INTO website_monitors (id, platform, platform_user_id, url, content_hash, active, created_at)
+     VALUES ('wm-2', 'telegram', '9501', 'https://example.com/page', 'hash-2', 1, ?)`
+  ).bind(now).run();
+} catch {
+  duplicateMonitorRejected = true;
+}
+check("duplicate website monitor rejected", duplicateMonitorRejected);
+
+let v7RerunError = null;
+try {
+  db.exec(MIGRATION_V7);
+} catch (error) {
+  v7RerunError = error;
+}
+check(
+  "v7 re-run fails only on the documented ALTER statements",
+  v7RerunError === null || /duplicate column/i.test(String(v7RerunError?.message)),
+  String(v7RerunError?.message)
+);
+if (v7RerunError && !/duplicate column/i.test(String(v7RerunError?.message))) {
+  throw v7RerunError;
+}
 
 console.log("\n=== Migration: re-run behavior ===");
 

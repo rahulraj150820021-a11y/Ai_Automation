@@ -1420,15 +1420,33 @@ async function testAutomationBuilder() {
   });
   check("schedule edit accepted", edited.body.ok === true, JSON.stringify(edited.body).slice(0, 80));
 
+  // v7 security fix: editing an APPROVED plan invalidates the approval.
+  // The plan returns to awaiting_approval and its schedules are removed
+  // (the old approval was for different actions).
+  const planAfterEdit = await db.prepare(
+    "SELECT status, version FROM automation_plans WHERE id = ?"
+  ).bind(planRow.id).first();
   const scheduleAfter = await db.prepare(
     "SELECT * FROM automation_runtime_schedules WHERE plan_id = ?"
   ).bind(planRow.id).first();
   check(
-    "schedule updated and next run recomputed",
-    scheduleAfter.schedule_kind === "weekly" &&
-      Date.parse(scheduleAfter.next_run_at) > Date.now(),
-    JSON.stringify({ kind: scheduleAfter.schedule_kind, next: scheduleAfter.next_run_at })
+    "editing an approved plan resets it to awaiting approval",
+    planAfterEdit.status === "awaiting_approval",
+    JSON.stringify(planAfterEdit)
   );
+  check(
+    "schedules removed until re-approval (nothing runs unapproved)",
+    scheduleAfter === null,
+    JSON.stringify(scheduleAfter)
+  );
+  const invalidation = await db.prepare(
+    "SELECT COUNT(*) AS c FROM automation_plan_events WHERE plan_id = ? AND event_type = 'approval_invalidated_by_edit'"
+  ).bind(planRow.id).first();
+  check("approval-invalidation event recorded", invalidation.c === 1);
+  const securityEvent = await db.prepare(
+    "SELECT COUNT(*) AS c FROM security_events WHERE kind = 'plan_approval_invalidated'"
+  ).first();
+  check("approval-invalidation security event recorded", securityEvent.c >= 1);
 
   // Duplicate.
   const duplicated = await apiPost(env, "automations/duplicate", token, { planId: planRow.id });

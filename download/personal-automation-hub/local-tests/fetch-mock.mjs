@@ -172,6 +172,26 @@ export function installFetchMock() {
           return resolve(jsonResponse({ messages: [{ id: "wamid.out.1" }] }));
         }
 
+        // Web pages for the extract/monitor tests.
+        if (href.startsWith("https://web.example.com/")) {
+          state.webCalls = state.webCalls || [];
+          state.webCalls.push({ url: href, headers: options.headers || {} });
+          if (href.includes("/redirect-ok")) {
+            return resolve(new Response(null, {
+              status: 302, headers: { Location: "https://web.example.com/page" }
+            }));
+          }
+          if (href.includes("/redirect-evil")) {
+            return resolve(new Response(null, {
+              status: 302, headers: { Location: "http://127.0.0.1/admin" }
+            }));
+          }
+          return resolve(new Response(
+            "<html><body><h1>Example page</h1><p>Automation hub release notes: version seven shipped today.</p></body></html>",
+            { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } }
+          ));
+        }
+
         // Self-hosted TTS endpoint used by the voice tests.
         if (href.startsWith("https://tts.example.com/")) {
           state.ttsCalls.push({

@@ -101,6 +101,10 @@ stateless apart from D1 and queues.
 | transcription failed | /logs scope voice.transcription | check Groq free-tier limits; text is the fallback |
 | file "no_text" | scanned PDF | OCR is not configured; the hub never fakes extraction |
 | images refused | GROQ_VISION_MODEL unset | configure a verified vision model (PROVIDERS.md) |
+| "EMERGENCY STOP ACTIVE" | /resume_all (operators) | release after inspecting /logs |
+| provider paused (quota) | /ai_status | auto-resumes at UTC reset, or raise the limit in the dashboard |
+| tool refused in plan/run | /tools | re-enable in the dashboard Tools section |
+| plan awaiting approval after edit | Plans section | by design: edits invalidate approvals |
 | WhatsApp 404 | secrets not set | all three `WHATSAPP_*` values required (DEPLOYMENT.md) |
 | everything slow | D1-backed rate limiting adds one write per message | expected; verify with `wrangler tail` |
 

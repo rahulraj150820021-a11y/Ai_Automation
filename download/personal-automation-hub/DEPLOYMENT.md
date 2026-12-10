@@ -1,4 +1,4 @@
-# Personal Automation Hub — Deployment Guide (v6)
+# Personal Automation Hub — Deployment Guide (v7)
 
 The v5 upgrade adds the **AI Provider Control Center** (dashboard-managed,
 encrypted API keys with automatic health-aware rotation), a 20-section
@@ -37,11 +37,13 @@ If `ai_api_credentials` or other v5 tables already exist from another
 attempt, compare their columns against DATABASE.md before applying
 anything — do not force the migration over a conflicting schema.
 
-## B. Apply the migrations (v5 then v6)
+## B. Apply the migrations (v5 → v6 → v7)
 
 ```bash
 npx wrangler d1 execute <DB_NAME> --remote --file=schema-upgrades-v5.sql
 npx wrangler d1 execute <DB_NAME> --remote --file=schema-upgrades-v6.sql
+npx wrangler d1 execute <DB_NAME> --remote --file=schema-upgrades-v7.sql
+# PowerShell: npx wrangler --% d1 execute <DB_NAME> --remote --file=schema-upgrades-v7.sql
 
 # Verify:
 npx wrangler d1 execute <DB_NAME> --remote \
@@ -64,6 +66,9 @@ and touches no v1–v4 data.
 | `GROQ_VISION_MODEL` | var | image analysis | required for vision (refused honestly without) |
 | `VOICE_TTS_BASE_URL` / `VOICE_TTS_SHARED_SECRET` | var/secret | spoken replies | your self-hosted Kokoro/Indic-TTS (VOICE.md) |
 | `FREE_ONLY_STRICT` | var | gateway | default strict; `false` opts out (not recommended) |
+| `PROVIDER_QUOTA_SAFETY_MARGIN` | var | quota stops | default 0.9 (stop at 90% of a provider's daily limit) |
+| `AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS` | secret | key rotation | previous encryption key during rotation |
+| `GROQ_STT_MODEL` / `GROQ_VISION_MODEL` | var | voice/vision | see CONFIGURATION.md |
 
 ```bash
 npx wrangler secret put AI_CREDENTIAL_ENCRYPTION_KEY   # paste 32+ random chars
@@ -140,8 +145,16 @@ curl -s https://personal-automation-hub.rahulraj150820021.workers.dev/health | p
 9. Files: send a DOCX/PDF → extraction summary; /files; /file <id> <question>.
 10. Images: /image → configuration status; with GROQ_VISION_MODEL set,
     send a photo with a caption.
-11. Backup: create + download; preview a restore; confirm a restore and
-    verify plans return awaiting approval.
+11. Emergency stop: /emergency_stop (operator) → chat must answer with
+    the stop message; scheduled automations must not dispatch; then
+    /resume_all restores everything. The dashboard Security Center has
+    the same buttons.
+12. Quota stops: set a small daily limit on a provider (dashboard AI
+    section), exceed it, verify the pause + alert + auto-resume.
+13. Web tools: /extract <https url> returns the page text; /monitor a
+    page, edit it, verify the change alert.
+14. Tools: /tools lists the registry; disable one and verify plans with
+    it are refused.
 9. `wrangler tail` during the above: watch `router.*`, `ai.*` events.
 
 <!-- v4 deployment guide superseded by the v5 section above; v4 steps still apply to a v4 baseline. -->

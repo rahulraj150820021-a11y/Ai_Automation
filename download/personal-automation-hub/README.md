@@ -5,10 +5,13 @@ Queues and Cron Triggers. You talk to it in natural language on
 Telegram (WhatsApp optional); it remembers, plans, asks for approval,
 executes on schedule and reports honestly. Since v5 it manages its own
 AI providers (dashboard-managed, AES-256-GCM-encrypted API keys with
-health-aware rotation); since v6 it is a free-only personal AI OS:
-voice (Whisper STT + self-hosted TTS), file and image intelligence,
-knowledge graph, skills, agents, analytics, restore-capable backups
-and a 26-section dashboard — all on free infrastructure.
+health-aware rotation); since v6 a free-only personal AI OS (voice, file and image intelligence,
+knowledge graph, skills, agents, analytics, restore-capable backups),
+and since v7 production-hardened: provider **quota hard stops** before
+any free allowance is exceeded, a global **emergency stop**, SSRF-guarded
+**web tools** with **website change monitoring**, **multi-model
+consensus research**, a **tool registry**, and **approval invalidation**
+on plan edits — a 28-section dashboard, still ₹0.
 
 ## What it does
 
@@ -90,7 +93,7 @@ finish the deck --due 2026-12-20 18:00".
 ## Local tests
 
 ```bash
-npm test          # 141 + 150 + 127 + 82 + 74 = 574 checks
+npm test          # 141 + 150 + 130 + 82 + 69 + 80 = 652 checks
 npm run check
 npm run benchmark  # local performance numbers
 ```

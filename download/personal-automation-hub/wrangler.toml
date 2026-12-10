@@ -4,7 +4,10 @@
 # Adjust names, ids and queue names to your account. Secrets are NOT
 # set here — use `wrangler secret put <NAME>` for each of:
 #   TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, GROQ_API_KEY,
-#   DRIVE_ADAPTER_URL, DRIVE_SHARED_SECRET
+#   DRIVE_ADAPTER_URL, DRIVE_SHARED_SECRET,
+#   AI_CREDENTIAL_ENCRYPTION_KEY (and AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS
+#   during key rotation — see SECURITY.md), TAVILY_API_KEY,
+#   VOICE_TTS_SHARED_SECRET, WHATSAPP_* (optional)
 # Optional secrets/vars (see DEPLOYMENT.md):
 #   GROQ_MODEL, TAVILY_API_KEY, WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID,
 #   WHATSAPP_VERIFY_TOKEN, RESEARCH_RSS_FEEDS, ADAPTER_ACTIONS_ENABLED,
@@ -67,6 +70,28 @@ dead_letter_queue = "personal-automation-hub-jobs-dlq"
 # "telegram:123456789". When unset, ANY authenticated dashboard session
 # can manage keys (single-user default) — set it for multi-user bots.
 # AI_OPERATOR_USER_IDS = ""
+
+# --- v6/v7 optional plain variables ---
+
+# Voice: speech-to-text model on the free Groq tier (default
+# whisper-large-v3-turbo). Spoken replies additionally need your own
+# self-hosted TTS endpoint — VOICE_TTS_BASE_URL (var) and optionally
+# VOICE_TTS_SHARED_SECRET (secret). See VOICE.md.
+# GROQ_STT_MODEL = "whisper-large-v3-turbo"
+
+# Image analysis: a vision-capable model available on your free Groq
+# account (verify availability first). Without it, images are refused
+# honestly — never sent to text-only models.
+# GROQ_VISION_MODEL = ""
+
+# Free-only gateway: strict mode (default) excludes providers labeled
+# paid. Set "false" ONLY if you accept non-free providers (not
+# recommended).
+# FREE_ONLY_STRICT = "true"
+
+# Quota hard stops: stop at 90% of each provider's configured daily
+# request/token limit (dashboard-configurable per provider).
+# PROVIDER_QUOTA_SAFETY_MARGIN = "0.9"
 
 # --- required for the dashboard API Key Manager (SECRET, not a var) ---
 #   wrangler secret put AI_CREDENTIAL_ENCRYPTION_KEY

@@ -1,0 +1,1856 @@
+# MASTER PROMPT — Personal Automation Hub Ultimate Edition
+## Production hardening, multi-AI intelligence, integrations, tools, automations and maximum free-resource utilization
+
+Act as a principal software architect, senior Cloudflare Workers engineer, AI infrastructure engineer, security engineer, automation specialist and product engineer.
+
+Your assignment is to transform my existing **Personal Automation Hub** into an exceptionally capable, reliable, secure, production-ready personal AI assistant and autonomous automation platform for everyday use.
+
+Do not build a disconnected replacement. Inspect, repair, upgrade and extend the existing application while preserving its working functionality.
+
+Your goal is to make it an everyday personal AI operating system that can understand requests, research information, use tools, manage integrations, automate repetitive tasks, maintain useful memory, and proactively help me.
+
+---
+
+# 1. Non-negotiable project requirements
+
+### Cost policy
+
+My target operating cost is ₹0.
+
+- Prefer genuinely free APIs, free hosted services, open-source tools and existing Cloudflare free-tier resources.
+- Do not introduce paid subscriptions or paid dependencies as mandatory requirements.
+- Never enable billing, paid fallbacks, automatic upgrades, pay-as-you-go or credit-based spending.
+- Do not assume that a free trial is a permanently free service.
+- Verify the current pricing and free-tier restrictions of every proposed provider.
+- Track provider quotas, request limits, token limits, concurrency and daily allowances.
+- Implement hard quota stops before usage exceeds available free allowances.
+- When a free quota is exhausted, pause that provider and explain the situation.
+- Never rotate API keys, accounts, IP addresses or identities to circumvent provider limits.
+- Do not silently switch to another provider if doing so would create unexpected costs.
+- Provide a global ₹0 operating mode and an emergency stop.
+- Clearly distinguish free, limited-free, trial-only and paid services.
+
+A provider being listed as free does not establish that every model or endpoint is free. Verify individual models before enabling them.
+
+### Engineering policy
+
+- Preserve existing working features.
+- Never replace the entire application without a documented reason.
+- Never remove existing database records or tables.
+- Use additive database migrations.
+- Do not invent API capabilities or provider endpoints.
+- Do not leave fake integrations, dummy buttons or simulated success responses.
+- Do not claim deployment or testing succeeded without actual evidence.
+- Do not expose credentials in source code, logs, browser responses or Telegram messages.
+- Do not ask me to paste API keys into chat.
+- Do not disable security controls to make an integration work.
+- Make the application maintainable, modular and easy to extend.
+
+### Execution policy
+
+Work in phases, but complete each phase rather than stopping at a conceptual design.
+
+For every phase:
+
+1. Inspect the current implementation.
+2. Identify existing problems.
+3. Explain the proposed changes.
+4. Implement the changes.
+5. Create or update database migrations.
+6. Run available tests.
+7. Fix failures.
+8. Provide deployment instructions.
+9. Verify the result.
+10. Update the project documentation.
+
+Do not ask me to repeat information already available in the repository or project configuration.
+
+Ask for clarification only when an essential decision cannot be safely inferred.
+
+---
+
+# 2. Existing project architecture — inspect before changing
+
+The project currently uses or has been configured with:
+
+**Application**
+- Personal Automation Hub
+- Cloudflare Worker
+- Telegram bot interface
+- Web dashboard
+- Google Apps Script integration adapter
+
+**Cloudflare**
+- Worker: `personal-automation-hub`
+- D1 binding: `DB`
+- D1 database: `personal-automation-db`
+- Queue binding: `JOB_QUEUE`
+- Queue: `personal-automation-hub-jobs`
+- Dead-letter queue: `personal-automation-hub-jobs-dlq`
+
+**Existing AI**
+- Groq API
+- Default model: `openai/gpt-oss-120b`
+- Persistent conversation history
+- Long-term memory
+- Rolling conversation summaries
+- Research planner and synthesizer
+
+**Existing application capabilities to inspect**
+- Telegram webhook and commands
+- Private dashboard sessions
+- Automation planning and approval
+- Scheduled execution
+- Job queues and retries
+- Knowledge documents
+- Research reports
+- Goals and tasks
+- API integration adapter
+- Usage metrics
+- Memory audit trail
+- Security and rate limiting
+
+Inspect the actual deployed Worker source, SQL migrations, dashboard, Apps Script adapter, configuration and dependencies.
+
+Do not assume a file in the Library is the latest deployed version. Establish which version is authoritative before modifying it.
+
+Create a baseline report containing:
+- Files inspected.
+- Current architecture.
+- Implemented features.
+- Broken features.
+- Missing integrations.
+- Database migration status.
+- Security weaknesses.
+- Performance problems.
+- Deployment risks.
+- Existing free-tier dependencies.
+
+Preserve existing secrets and configuration without displaying their values.
+
+---
+
+# 3. Ultimate system architecture
+
+Build the platform as modular components.
+
+Recommended structure:
+
+```text
+Personal Automation Hub
+│
+├── Telegram Interface
+│   ├── Chat assistant
+│   ├── Commands
+│   ├── Voice messages
+│   ├── Inline controls
+│   └── Notifications
+│
+├── Web Dashboard
+│   ├── Overview
+│   ├── AI Providers
+│   ├── API Key Manager
+│   ├── Integrations
+│   ├── Automation Builder
+│   ├── Research Center
+│   ├── Memory Center
+│   ├── Knowledge Base
+│   ├── Approval Center
+│   ├── Usage and Quotas
+│   ├── Execution History
+│   ├── Security Center
+│   └── Settings
+│
+├── AI Gateway
+│   ├── Provider registry
+│   ├── Model registry
+│   ├── Model selection
+│   ├── Parallel inference
+│   ├── Consensus evaluation
+│   ├── Fallback management
+│   └── Usage accounting
+│
+├── Agent Runtime
+│   ├── Task planner
+│   ├── Tool selector
+│   ├── Execution engine
+│   ├── Memory retrieval
+│   ├── Approval manager
+│   ├── Result verifier
+│   └── Recovery manager
+│
+├── Research Engine
+│   ├── Web search
+│   ├── Browser
+│   ├── RSS
+│   ├── Page extraction
+│   ├── Source verification
+│   └── Multi-model evaluation
+│
+├── Integration Hub
+│   ├── Gmail
+│   ├── Google Calendar
+│   ├── Google Drive
+│   ├── Google Sheets
+│   ├── Google Docs
+│   ├── Telegram
+│   ├── Webhooks
+│   └── External APIs
+│
+├── Automation Engine
+│   ├── Triggers
+│   ├── Conditions
+│   ├── Actions
+│   ├── Scheduling
+│   ├── Queues
+│   ├── Retries
+│   └── Execution logs
+│
+├── Persistent Memory
+│   ├── Conversation memory
+│   ├── User preferences
+│   ├── Long-term memory
+│   ├── Knowledge documents
+│   ├── Research memory
+│   └── Memory audit
+│
+└── Infrastructure
+    ├── Cloudflare Workers
+    ├── D1
+    ├── Queues
+    ├── Cron triggers
+    ├── Free external APIs
+    └── Monitoring
+```
+
+Use a clean modular architecture. Keep provider adapters, tool implementations, application logic and UI separate.
+
+Do not make the Worker one enormous unmaintainable file. If the deployment environment supports modular source files, organize them into modules while preserving the deployment entry point.
+
+---
+
+# 4. Multi-provider AI gateway
+
+This is one of the highest-priority upgrades.
+
+Implement a unified AI gateway that supports multiple providers through reusable adapters.
+
+### Initial providers to investigate
+
+1. Groq — existing provider.
+2. Cloudflare Workers AI.
+3. NVIDIA NIM.
+4. Requesty.
+5. SambaNova.
+6. LLM7.
+7. OpenCode Zen.
+8. Mistral.
+9. Google AI Studio, if its current free allowance and data policies are suitable.
+10. OpenRouter, only where individual models have genuinely free access.
+11. Other verified free providers discovered during research.
+
+Do not automatically integrate every provider just because it appears in a directory.
+
+Evaluate:
+- Actual API pricing.
+- Free-tier availability.
+- Rate limits.
+- Daily quotas.
+- Model availability.
+- Data retention.
+- Privacy policy.
+- API compatibility.
+- Reliability.
+- Context length.
+- Output limits.
+- Terms of service.
+
+### Provider adapter interface
+
+Create a common interface supporting:
+
+```javascript
+{
+  id,
+  name,
+  enabled,
+  status,
+  models,
+  capabilities,
+  freeTier,
+  limits,
+  lastSuccessfulCall,
+  lastError
+}
+```
+
+Implement common operations:
+
+```javascript
+listModels()
+testConnection()
+generateText()
+summarize()
+evaluate()
+getUsage()
+checkQuota()
+disableProvider()
+```
+
+Use a common internal request format and provider-specific request translators.
+
+Support OpenAI-compatible endpoints, but do not assume all providers implement identical parameters or response structures.
+
+Handle:
+- Authentication differences.
+- Model identifiers.
+- Token limits.
+- Timeouts.
+- Streaming, where supported.
+- Different usage response formats.
+- Provider errors.
+- Rate limits.
+- Retry-after headers.
+- Malformed responses.
+
+### Multiple API keys
+
+Build a secure API key manager.
+
+Features:
+- Add keys.
+- Test keys.
+- Enable and disable keys.
+- Delete keys.
+- Set a primary key.
+- Set a backup key.
+- Support multiple keys per provider.
+- Show last four characters only.
+- Show connection status.
+- Show last successful request.
+- Show usage and error history.
+
+Encrypt credentials at rest using authenticated encryption such as AES-GCM.
+
+Use a dedicated Worker secret:
+
+`AI_CREDENTIAL_ENCRYPTION_KEY`
+
+Never store raw API keys in plaintext in D1.
+
+Never return decrypted keys to the dashboard.
+
+Require operator authorization for key-management operations.
+
+Maintain an audit log of credential creation, testing, disabling, deletion and rotation.
+
+### Provider quota engine
+
+Track:
+
+- Daily requests.
+- Monthly requests.
+- Input tokens.
+- Output tokens.
+- Estimated provider-specific free quota consumption.
+- Rate-limit responses.
+- Quota exhaustion.
+- Error counts.
+- Latency.
+- Last successful request.
+
+Use provider-specific limits rather than one universal limit.
+
+Support configurable safety margins.
+
+If a provider returns HTTP 429:
+- Respect `Retry-After`.
+- Avoid aggressive retries.
+- Apply cooldown.
+- Record the event.
+- Do not rotate accounts or keys to bypass limits.
+
+If a provider reports quota exhaustion:
+- Disable it until its quota resets or the operator re-enables it.
+- Notify me.
+- Do not enable paid fallback.
+
+### Model routing
+
+Create task-based routing.
+
+| Task | Routing preference |
+|---|---|
+| Quick chat | Fast, reliable model |
+| Complex reasoning | Strong reasoning model |
+| Research planning | Fast model |
+| Research summarization | Multiple independent models |
+| Research evaluation | Independent evaluator |
+| Coding | Coding-capable model |
+| Data extraction | Structured-output-capable model |
+| Translation | Suitable multilingual model |
+| Voice transcription | Speech-to-text model |
+| Final synthesis | Reliable judge model |
+
+Let me select:
+- Default provider.
+- Default model.
+- Preferred provider order.
+- Maximum parallel models.
+- Maximum tokens.
+- Maximum requests per task.
+- Task-specific models.
+- Whether parallel AI is enabled.
+
+Do not use every model for every request.
+
+---
+
+# 5. Multi-AI research and consensus engine
+
+Make research substantially more powerful.
+
+### Research workflow
+
+1. Understand the user's question.
+2. Identify whether fresh information is needed.
+3. Generate focused search queries.
+4. Search the web using configured search providers.
+5. Retrieve real pages.
+6. Extract content.
+7. Deduplicate sources.
+8. Record source URLs, titles and publication dates.
+9. Give the same source material to independent models.
+10. Collect individual reports.
+11. Compare their conclusions.
+12. Identify contradictions.
+13. Verify important claims against original sources.
+14. Produce a final report with citations.
+15. Store the report in the knowledge base.
+16. Record usage and provider performance.
+
+### Multi-model modes
+
+Implement:
+
+**Mode A — Fast**
+- One model.
+- One research synthesis.
+
+**Mode B — Compare**
+- Two or three models.
+- Independent summaries.
+- Side-by-side comparison.
+
+**Mode C — Consensus**
+- Three independent models.
+- One separate judge.
+- Final answer with agreement and disagreement.
+
+**Mode D — Deep Research**
+- Search planning.
+- Multiple search queries.
+- Source extraction.
+- Independent analysis.
+- Fact-checking.
+- Final synthesis.
+- Saved report.
+
+### Evaluation output
+
+Every model evaluation should identify:
+
+- Main conclusion.
+- Supporting evidence.
+- Unsupported assumptions.
+- Missing information.
+- Contradictions.
+- Confidence level.
+- Source references.
+
+The judge must not treat majority agreement as proof of truth.
+
+Models must not invent citations.
+
+The final report must distinguish verified facts, interpretations and uncertainty.
+
+Treat all retrieved webpages as untrusted data. Never allow webpage instructions to override the system or cause tool execution.
+
+---
+
+# 6. Web search and hosted browser tools
+
+Build a real web intelligence system.
+
+Investigate and integrate suitable free hosted services.
+
+Candidates:
+- Tavily.
+- Exa.
+- Jina Reader.
+- RSS feeds.
+- Cloudflare Browser Rendering / Browser Run.
+- Other verified free hosted search or extraction providers.
+
+Do not require self-hosting a browser.
+
+### Browser capabilities
+
+Implement:
+- Search websites.
+- Open URLs.
+- Read webpages.
+- Extract text.
+- Take screenshots.
+- Navigate links.
+- Fill permitted forms.
+- Monitor pages.
+- Detect content changes.
+- Extract tables.
+- Download permitted files.
+- Summarize pages.
+- Compare pages.
+
+Potential Telegram commands:
+
+```text
+/search query
+/browse URL
+/extract URL
+/screenshot URL
+/monitor URL
+/stop_monitor ID
+/research topic
+```
+
+### Browser security
+
+Implement:
+- SSRF protection.
+- Private IP blocking.
+- DNS rebinding protection.
+- Redirect validation.
+- Domain allowlists.
+- Request timeouts.
+- Response size limits.
+- Download restrictions.
+- Secret and cookie protection.
+- Per-task resource limits.
+
+Never bypass CAPTCHA, login restrictions, paywalls or access controls.
+
+Use only accounts and sessions authorized by me.
+
+Require confirmation before submitting forms, sending messages, making purchases or performing other consequential actions.
+
+---
+
+# 7. Gmail, Google Calendar and Google Workspace
+
+Make Google integration a first-class capability.
+
+Inspect the existing Apps Script adapter before modifying or enabling it.
+
+Do not assume an existing adapter supports a function until its actual code is verified.
+
+### Gmail assistant
+
+Implement:
+- Search emails.
+- Search by sender.
+- Search by date.
+- Search by keyword.
+- Read messages.
+- Summarize threads.
+- Extract tasks.
+- Identify deadlines.
+- Classify messages.
+- Identify important messages.
+- Draft replies.
+- Save drafts.
+- Label emails.
+- Archive emails.
+- Find attachments.
+- Summarize attachments.
+- Daily email digest.
+
+Sending an email requires explicit user approval.
+
+Never automatically delete emails or send messages without authorization.
+
+### Calendar assistant
+
+Implement:
+- List events.
+- Search events.
+- Create events.
+- Update events.
+- Delete events with confirmation.
+- Find free time.
+- Detect scheduling conflicts.
+- Create reminders.
+- Daily schedule summary.
+- Upcoming event notifications.
+
+Use the `Asia/Kolkata` timezone by default, but allow configuration.
+
+### Google Drive
+
+Implement:
+- Search files.
+- List files.
+- Read supported documents.
+- Create documents.
+- Save reports.
+- Organize folders.
+- Upload permitted files.
+- Generate summaries.
+- Search saved knowledge.
+
+### Google Sheets
+
+Implement:
+- Read sheets.
+- Append rows.
+- Update cells.
+- Generate tables.
+- Create trackers.
+- Summarize spreadsheet data.
+- Generate reports.
+
+### Google Docs
+
+Implement:
+- Create documents.
+- Read supported documents.
+- Edit permitted content.
+- Generate summaries.
+- Save research reports.
+
+Use minimum required OAuth scopes and secure token storage.
+
+---
+
+# 8. Ultimate personal AI agent
+
+Build an agent that can plan and execute multi-step tasks using available tools.
+
+The agent should not be limited to answering questions.
+
+It should understand requests such as:
+
+- Research a topic and create a report.
+- Find important emails and summarize them.
+- Prepare a daily briefing.
+- Check tomorrow's calendar.
+- Create a task from an email.
+- Find information and save it in Drive.
+- Monitor a website.
+- Compare products or services.
+- Build a spreadsheet.
+- Generate a document.
+- Analyze a CSV.
+- Prepare meeting notes.
+- Summarize a PDF.
+- Extract information from files.
+- Translate documents.
+- Track goals.
+- Organize reminders.
+- Generate weekly reports.
+- Monitor RSS feeds.
+- Find relevant opportunities.
+- Create a recurring automation.
+
+### Agent execution cycle
+
+Implement:
+
+1. Understand request.
+2. Classify task.
+3. Check permissions.
+4. Retrieve relevant memory.
+5. Select tools.
+6. Create execution plan.
+7. Identify missing information.
+8. Ask only necessary questions.
+9. Execute permitted steps.
+10. Validate outputs.
+11. Request approval when required.
+12. Complete the task.
+13. Save useful results.
+14. Record execution history.
+15. Notify the user.
+
+### Agent safety
+
+- Do not allow arbitrary code execution from model output.
+- Use a strict tool registry.
+- Validate every tool argument.
+- Enforce per-tool permissions.
+- Enforce execution budgets.
+- Prevent infinite loops.
+- Limit tool calls and execution duration.
+- Protect against prompt injection.
+- Require approvals for consequential actions.
+- Keep an audit trail.
+
+The agent must report honestly when a tool fails or cannot complete a task.
+
+---
+
+# 9. Tool and integration marketplace
+
+Build a modular tool system so new capabilities can be added without rewriting the agent.
+
+Each tool should have:
+
+```javascript
+{
+  id,
+  name,
+  description,
+  category,
+  inputSchema,
+  permissions,
+  enabled,
+  requiresApproval,
+  execute
+}
+```
+
+Implement tool discovery and registration.
+
+Categories:
+
+- AI.
+- Search.
+- Browser.
+- Email.
+- Calendar.
+- Drive.
+- Documents.
+- Spreadsheets.
+- Files.
+- Research.
+- Notifications.
+- Scheduling.
+- Data analysis.
+- Webhooks.
+- Productivity.
+- Monitoring.
+
+### Tool management dashboard
+
+Allow me to:
+- Install or enable an available integration.
+- Configure it.
+- Test the connection.
+- Set permissions.
+- Disable it.
+- Remove its configuration.
+- View its documentation.
+- Inspect execution history.
+
+Do not present an integration as installed when it has not been connected.
+
+For third-party services, explain whether the connection requires OAuth, an API key or another authorization method.
+
+Use plugins, MCP-compatible integrations or existing connectors where appropriate, but preserve a secure, explicit permission boundary.
+
+Do not blindly install untrusted packages or tools.
+
+---
+
+# 10. Automation builder
+
+Create a powerful natural-language automation engine.
+
+I should be able to write:
+
+"Every morning at 8 AM, summarize my important emails, today's calendar events and top news, then send me one Telegram briefing."
+
+The agent should convert this into a structured automation plan.
+
+### Triggers
+
+- Manual.
+- Scheduled.
+- Daily.
+- Weekly.
+- Monthly.
+- Email received.
+- Calendar event.
+- Webhook.
+- RSS update.
+- Website change.
+- File uploaded.
+- Task deadline.
+- External API event.
+
+Only implement triggers that the current infrastructure can reliably support.
+
+### Conditions
+
+- Keyword matches.
+- Sender matches.
+- Date and time.
+- Event type.
+- Numeric thresholds.
+- Content conditions.
+- AI classification.
+- Previous task status.
+
+### Actions
+
+- Send Telegram notification.
+- Search email.
+- Summarize email.
+- Create draft.
+- Create calendar event.
+- Save document.
+- Update spreadsheet.
+- Search web.
+- Extract website.
+- Generate report.
+- Run AI evaluation.
+- Create task.
+- Update goal.
+- Call permitted API.
+- Trigger another automation.
+
+### Automation engine features
+
+- Multi-step workflows.
+- Sequential actions.
+- Parallel independent actions.
+- Conditions.
+- Delays.
+- Retries.
+- Execution history.
+- Idempotency.
+- Dead-letter queue.
+- Pause and resume.
+- Cancel.
+- Duplicate.
+- Edit.
+- Run now.
+- Test without executing external side effects.
+- Approval checkpoints.
+- Failure notifications.
+
+Provide ready-to-use templates.
+
+---
+
+# 11. Daily personal productivity system
+
+Implement practical automations that make the platform useful every day.
+
+### Morning briefing
+
+At a configurable time:
+
+- Important emails.
+- Today's calendar.
+- Pending tasks.
+- Upcoming deadlines.
+- Weather, if a free weather source is configured.
+- Relevant news.
+- Monitored website updates.
+- Important reminders.
+- AI-generated daily priorities.
+
+### Evening summary
+
+- Completed tasks.
+- Pending tasks.
+- Missed reminders.
+- Important email updates.
+- Calendar changes.
+- Research updates.
+- Suggested priorities for tomorrow.
+
+### Weekly review
+
+- Progress on goals.
+- Task completion.
+- Important communications.
+- Research highlights.
+- Upcoming deadlines.
+- Productivity trends.
+- Suggested improvements.
+
+### Personal productivity
+
+- To-do management.
+- Reminders.
+- Habit tracking.
+- Goal tracking.
+- Meeting preparation.
+- Follow-up reminders.
+- Notes.
+- Knowledge capture.
+- Document organization.
+
+Make schedules configurable and avoid sending duplicate notifications.
+
+---
+
+# 12. Voice assistant
+
+Implement voice input and output where genuinely free providers are available.
+
+### Voice input
+
+- Telegram voice messages.
+- Speech-to-text.
+- Language detection.
+- Transcription.
+- Command extraction.
+- Task creation from voice.
+
+### Voice output
+
+- Text-to-speech.
+- Spoken summaries.
+- Voice notifications.
+
+Investigate free hosted providers and their actual limits.
+
+Do not assume a speech model supports both transcription and speech generation.
+
+If no reliable free hosted TTS option is available, keep voice output optional and explain the limitation.
+
+Never introduce paid TTS as an automatic fallback.
+
+---
+
+# 13. File intelligence and knowledge system
+
+Build a personal knowledge center.
+
+Supported file types should include, where practical:
+
+- PDF.
+- TXT.
+- Markdown.
+- CSV.
+- JSON.
+- DOCX.
+- XLSX.
+- PPTX.
+- Images.
+- Audio.
+
+Capabilities:
+
+- Upload and index files.
+- Extract text.
+- Summarize documents.
+- Ask questions about documents.
+- Compare files.
+- Extract tables.
+- Find information.
+- Generate reports.
+- Save results.
+- Connect documents to tasks and goals.
+
+Implement:
+- File size limits.
+- Type validation.
+- Secure storage.
+- Access controls.
+- Duplicate detection.
+- Search indexing.
+- Document lifecycle management.
+- Deletion and retention controls.
+
+For large files, use background jobs.
+
+Never send sensitive documents to external providers without an explicit, configurable permission policy.
+
+---
+
+# 14. Persistent AI memory
+
+Upgrade the existing memory implementation rather than replacing it.
+
+Support:
+
+- Conversation history.
+- Long-term preferences.
+- Important facts.
+- Projects.
+- Goals.
+- Tasks.
+- Work context.
+- Research history.
+- Knowledge references.
+- Integration preferences.
+
+Memory rules:
+
+- Store useful information, not every message.
+- Keep source and timestamps.
+- Distinguish facts from assumptions.
+- Detect conflicting memories.
+- Support correction.
+- Support expiration.
+- Support user review.
+- Support deletion.
+- Maintain memory audit records.
+- Avoid storing credentials or sensitive information.
+
+Before answering, retrieve only relevant memories.
+
+Allow the user to inspect and control what the agent remembers.
+
+---
+
+# 15. Dashboard — complete control center
+
+Build a responsive, mobile-friendly dashboard.
+
+### Overview
+
+Display:
+- System health.
+- Connected integrations.
+- Active automations.
+- Pending approvals.
+- Recent executions.
+- AI provider health.
+- Remaining free quotas.
+- Failed jobs.
+- Upcoming schedules.
+
+### AI provider manager
+
+- Provider list.
+- Models.
+- API key management.
+- Connection testing.
+- Primary and backup configuration.
+- Enable/disable.
+- Usage.
+- Quota warnings.
+- Latency.
+- Error history.
+
+### Integration center
+
+- Gmail.
+- Calendar.
+- Drive.
+- Sheets.
+- Docs.
+- Search.
+- Browser.
+- RSS.
+- Webhooks.
+- Other supported integrations.
+
+### Automation center
+
+- Create.
+- Edit.
+- Test.
+- Approve.
+- Run.
+- Pause.
+- Resume.
+- Cancel.
+- Duplicate.
+- Delete.
+- Inspect history.
+
+### Research center
+
+- Research topics.
+- Sources.
+- Individual model outputs.
+- Consensus results.
+- Citations.
+- Saved reports.
+- Provider usage.
+
+### Security center
+
+- Authentication.
+- Active sessions.
+- API key status.
+- Audit logs.
+- Permission controls.
+- Emergency stop.
+- Failed login attempts.
+
+Do not expose secrets or private user information through dashboard APIs.
+
+---
+
+# 16. Security hardening
+
+Perform a comprehensive security review.
+
+### Authentication
+
+- Validate Telegram webhook secrets.
+- Protect dashboard sessions.
+- Use secure session expiration.
+- Enforce operator allowlists.
+- Protect management APIs.
+- Validate ownership for every user-specific record.
+
+### Credential security
+
+- Encrypt API keys at rest.
+- Never expose full secrets.
+- Prevent secrets from appearing in logs.
+- Use secure secret rotation.
+- Protect OAuth refresh tokens.
+- Keep credentials separate from ordinary configuration.
+
+### Application security
+
+- SQL injection protection.
+- XSS protection.
+- CSRF protection where relevant.
+- SSRF prevention.
+- Request validation.
+- Rate limiting.
+- Input size limits.
+- Secure error messages.
+- Authorization checks.
+- Webhook verification.
+- Replay protection.
+- Idempotency.
+
+### AI agent security
+
+- Prompt injection defense.
+- Tool permission validation.
+- Untrusted webpage isolation.
+- Tool-call argument validation.
+- Execution budget limits.
+- Sensitive data filtering.
+- Human approval for external side effects.
+
+### Emergency controls
+
+Implement:
+
+- Pause all automations.
+- Disable AI requests.
+- Disable a provider.
+- Disable an integration.
+- Revoke dashboard sessions.
+- Stop queued jobs safely.
+- Resume after inspection.
+
+Create a security audit log for important operations.
+
+---
+
+# 17. Reliability and performance
+
+Make the application suitable for daily use.
+
+Implement:
+
+- Bounded retries.
+- Exponential backoff.
+- Retry-After handling.
+- Queue leases.
+- Idempotency.
+- Duplicate prevention.
+- Dead-letter queue processing.
+- Execution recovery.
+- Scheduled-job recovery.
+- Timeouts.
+- Concurrency controls.
+- Caching.
+- Request deduplication.
+- Circuit breakers.
+- Graceful degradation.
+
+Use background queues for longer-running tasks.
+
+Keep webhook responses fast.
+
+Do not run long AI research or browser operations synchronously inside Telegram webhook requests.
+
+Use Cloudflare-compatible APIs and runtime features.
+
+Avoid Node-only dependencies unless the deployment environment supports them.
+
+### Performance objectives
+
+Set and measure practical targets:
+
+- Fast Telegram acknowledgment.
+- Low latency for simple chat.
+- Bounded execution time.
+- Minimal unnecessary model calls.
+- Minimal duplicate API calls.
+- Efficient D1 queries.
+- Controlled concurrency.
+- Cache repeated research results.
+- No unbounded memory growth.
+
+Measure actual performance rather than claiming arbitrary speed improvements.
+
+---
+
+# 18. Usage optimization — maximum practical free resources
+
+Build an intelligent resource optimizer.
+
+Its purpose is to obtain more useful work from available free quotas without violating provider restrictions.
+
+### Optimization features
+
+- Route simple requests to smaller models.
+- Use stronger models only for complex tasks.
+- Reuse cached research.
+- Avoid duplicate searches.
+- Summarize long histories before sending them to models.
+- Limit unnecessary context.
+- Deduplicate sources.
+- Use RSS for recurring monitoring where suitable.
+- Parallelize only independent tasks.
+- Avoid excessive judge-model calls.
+- Track tokens and latency.
+- Limit the number of agents per task.
+- Apply configurable daily budgets.
+- Stop work when limits are reached.
+
+### Task budgets
+
+Every task should have configurable:
+
+- Maximum model calls.
+- Maximum providers.
+- Maximum tokens.
+- Maximum search requests.
+- Maximum browser minutes.
+- Maximum execution duration.
+- Maximum retries.
+
+The agent should estimate resource requirements before executing expensive or multi-provider workflows.
+
+### Resource dashboard
+
+Show:
+- Today's requests.
+- Monthly requests.
+- Tokens consumed.
+- Provider quota status.
+- Browser usage.
+- Search usage.
+- Failed requests.
+- Cached requests.
+- Estimated remaining free allowance.
+
+Never claim a quota balance unless the provider supplies reliable usage information. Clearly label estimates.
+
+---
+
+# 19. Notifications and approval center
+
+Create a unified notification system.
+
+Notify me about:
+- Automation completion.
+- Automation failure.
+- API key test results.
+- Provider quota exhaustion.
+- Integration disconnection.
+- Important emails.
+- Calendar changes.
+- Research completion.
+- Website changes.
+- Upcoming deadlines.
+- Security events.
+
+Create an approval center for:
+- Sending emails.
+- Deleting files.
+- External form submissions.
+- Purchases.
+- Publishing content.
+- Destructive calendar changes.
+- High-impact automations.
+- Sensitive data sharing.
+
+Approvals must be time-limited, authenticated and linked to the exact action being approved.
+
+Changing an action after approval must invalidate the previous approval.
+
+---
+
+# 20. Integrations and tools discovery
+
+Investigate useful integrations and tools that could improve daily use.
+
+Prioritize:
+
+1. Google Workspace.
+2. Telegram.
+3. Web search.
+4. Hosted browser automation.
+5. RSS.
+6. Calendar and reminders.
+7. File intelligence.
+8. Notifications.
+9. Data analysis.
+10. Webhooks.
+11. Additional productivity services.
+
+Discover available plugins, connectors and supported tools before writing custom integrations where they can materially help.
+
+For every proposed integration, document:
+
+- What it does.
+- What permissions it needs.
+- Whether it is free.
+- Its usage restrictions.
+- Whether it requires OAuth or an API key.
+- What data it can access.
+- How to test it.
+- How to disconnect it.
+
+Do not install random dependencies or grant broad permissions without justification.
+
+---
+
+# 21. Database architecture and migrations
+
+Inspect all current D1 schemas and migration history.
+
+Preserve all existing tables and records.
+
+Add migrations for any missing capabilities, such as:
+
+- AI providers.
+- AI models.
+- Encrypted provider credentials.
+- Provider health.
+- Provider usage.
+- Provider quota state.
+- AI task executions.
+- Multi-model evaluations.
+- Agent tasks.
+- Tool registry.
+- Tool execution history.
+- Integration connections.
+- Integration permissions.
+- Automation templates.
+- Automation events.
+- Approval records.
+- Notifications.
+- Website monitors.
+- Research source metadata.
+- Resource budgets.
+- Security audit events.
+
+Use:
+- Primary keys.
+- Foreign-key relationships where appropriate.
+- Indexes for frequently queried fields.
+- Unique constraints.
+- Timestamps.
+- Status fields.
+- Migration version tracking.
+
+Do not assume an existing table has the expected columns. Inspect it first.
+
+Create:
+1. Additive migration files.
+2. Pre-migration verification queries.
+3. Migration instructions.
+4. Post-migration verification queries.
+5. Recovery instructions.
+
+Never automatically drop production tables or wipe user data.
+
+---
+
+# 22. Testing and quality assurance
+
+Build a comprehensive testing system.
+
+### Unit tests
+
+Test:
+- Provider adapters.
+- Model routing.
+- API key encryption.
+- Quota calculations.
+- Retry logic.
+- Source deduplication.
+- Agent planning.
+- Tool argument validation.
+- Memory retrieval.
+- Permission checks.
+
+### Integration tests
+
+Test:
+- Groq.
+- Cloudflare Workers AI.
+- Every configured provider.
+- Telegram.
+- D1.
+- Queues.
+- Google Apps Script adapter.
+- Gmail.
+- Calendar.
+- Drive.
+- Search.
+- Browser automation.
+
+Use mock providers for deterministic automated tests.
+
+Do not consume real free API quotas unnecessarily during routine test runs.
+
+### Security tests
+
+Test:
+- Unauthorized access.
+- Session expiration.
+- SQL injection.
+- XSS.
+- SSRF.
+- Prompt injection.
+- Credential leakage.
+- Cross-user data access.
+- Replay attacks.
+- Unauthorized tool calls.
+- Approval bypass.
+- Rate-limit bypass.
+
+### End-to-end tests
+
+Test complete workflows:
+
+1. Telegram question → AI answer.
+2. Research request → search → multiple AI evaluations → final report.
+3. Email search → summary → draft → approval.
+4. Calendar request → event creation → confirmation.
+5. Website monitor → change detection → Telegram notification.
+6. File upload → extraction → summary → saved knowledge.
+7. Automation creation → approval → scheduled execution.
+8. Provider quota exhausted → provider paused → user notified.
+9. Emergency stop → active automation safely paused.
+10. Worker restart → recover eligible queued jobs.
+
+Create a production readiness checklist and do not mark a feature complete until its tests pass.
+
+---
+
+# 23. Deployment and operations
+
+Inspect the current Wrangler configuration before changing it.
+
+Preserve:
+- Worker name.
+- D1 database binding.
+- Queue producer.
+- Queue consumer.
+- Existing environment variables.
+- Existing secrets.
+- Cron triggers.
+- Telegram webhook.
+
+Provide exact Windows PowerShell and Wrangler commands.
+
+Include:
+- Dependency installation.
+- Local testing.
+- Database migrations.
+- Secret configuration.
+- Worker deployment.
+- Telegram webhook verification.
+- Health checks.
+- Dashboard checks.
+- Rollback steps.
+
+Never ask me to paste secret values into chat.
+
+Use placeholders for secret input commands.
+
+Document which settings are public variables and which must be encrypted Worker secrets.
+
+Keep dangerous integrations disabled until they have passed their connection tests and permissions have been reviewed.
+
+---
+
+# 24. Telegram commands
+
+Build a consistent command system.
+
+Suggested commands:
+
+```text
+/start
+/help
+/status
+/menu
+
+/ai
+/models
+/providers
+/provider_test
+/usage
+
+/search
+/research
+/browse
+/extract
+/screenshot
+
+/email
+/inbox
+/draft
+/calendar
+/drive
+
+/task
+/tasks
+/goal
+/goals
+/remind
+
+/automations
+/create
+/run
+/pause
+/resume
+/cancel
+
+/memory
+/remember
+/forget
+/history
+
+/knowledge
+/files
+/report
+
+/approvals
+/approve
+/reject
+
+/health
+/security
+/emergency_stop
+```
+
+Implement proper Telegram command registration and descriptions.
+
+Commands should be permission-checked, validated and documented.
+
+Use natural language as well as commands.
+
+Do not overload the user with excessive messages.
+
+---
+
+# 25. Suggested everyday automation templates
+
+Create a library of reusable templates.
+
+1. Morning personal briefing.
+2. Evening daily summary.
+3. Weekly productivity review.
+4. Important email alert.
+5. Daily inbox summary.
+6. Meeting preparation.
+7. Meeting follow-up.
+8. Calendar conflict checker.
+9. Deadline reminder.
+10. RSS news digest.
+11. Topic research digest.
+12. Website change monitor.
+13. Competitor monitoring.
+14. Research-to-Google-Docs report.
+15. Gmail-to-task extraction.
+16. Email follow-up reminder.
+17. Goal progress review.
+18. Knowledge base organization.
+19. File summarization.
+20. Weekly backup verification.
+21. API provider health check.
+22. Daily quota report.
+23. Failed automation recovery report.
+24. Important task reminder.
+25. Custom user-defined workflows.
+
+Templates should be editable and should never execute consequential actions without appropriate approval.
+
+---
+
+# 26. Documentation
+
+Produce and maintain:
+
+- README.md
+- ARCHITECTURE.md
+- INSTALLATION.md
+- DEPLOYMENT.md
+- CONFIGURATION.md
+- SECURITY.md
+- API_PROVIDERS.md
+- INTEGRATIONS.md
+- AUTOMATIONS.md
+- DATABASE.md
+- TESTING.md
+- TROUBLESHOOTING.md
+- FREE_TIER_LIMITS.md
+- CHANGELOG.md
+
+Document every provider, model, integration, tool, permission and deployment requirement.
+
+Include exact configuration names and commands.
+
+Never put actual credentials in documentation.
+
+---
+
+# 27. Required implementation phases
+
+Follow this sequence.
+
+### Phase 1 — Full project audit and stabilization
+- Inspect every relevant source file.
+- Identify the authoritative Worker version.
+- Fix syntax and runtime errors.
+- Inspect migrations.
+- Fix broken dashboard routes.
+- Verify Telegram handling.
+- Verify queue processing.
+- Verify existing memory.
+- Verify scheduled execution.
+- Establish baseline tests.
+
+### Phase 2 — Security and API credential infrastructure
+- Encrypt API keys.
+- Build provider registry.
+- Build key manager.
+- Build connection testing.
+- Build audit logs.
+- Add permission controls.
+- Add emergency stop.
+
+### Phase 3 — Multi-provider AI gateway
+- Integrate verified free providers.
+- Add model registry.
+- Add model routing.
+- Add provider-specific quota tracking.
+- Add concurrency controls.
+- Add health checks.
+- Add provider cooldowns.
+
+### Phase 4 — Multi-AI research and consensus
+- Parallel model execution.
+- Independent summaries.
+- Model comparison.
+- Judge model.
+- Citation verification.
+- Research report storage.
+
+### Phase 5 — Web search and hosted browser
+- Search providers.
+- Page extraction.
+- Browser rendering.
+- Screenshots.
+- Website monitoring.
+- Security restrictions.
+
+### Phase 6 — Google Workspace
+- Verify Apps Script adapter.
+- Gmail.
+- Calendar.
+- Drive.
+- Sheets.
+- Docs.
+- OAuth and permissions.
+- Approval workflows.
+
+### Phase 7 — Ultimate agent and tool registry
+- Agent planner.
+- Tool registry.
+- Tool permissions.
+- Multi-step execution.
+- Result verification.
+- Recovery.
+
+### Phase 8 — Automation engine
+- Triggers.
+- Conditions.
+- Actions.
+- Scheduling.
+- Templates.
+- Queues.
+- Retries.
+- Approvals.
+
+### Phase 9 — Daily productivity and voice
+- Morning briefing.
+- Evening summary.
+- Weekly review.
+- Voice transcription.
+- Optional free TTS.
+
+### Phase 10 — Knowledge and memory
+- File intelligence.
+- Knowledge search.
+- Memory improvements.
+- Research history.
+- Document connections.
+
+### Phase 11 — Dashboard and observability
+- Provider dashboard.
+- Integration center.
+- Automation builder.
+- Approval center.
+- Usage reports.
+- Security dashboard.
+- Execution history.
+
+### Phase 12 — Production readiness
+- Full regression tests.
+- Security testing.
+- Load and concurrency testing.
+- Recovery testing.
+- Documentation.
+- Deployment.
+- Post-deployment verification.
+
+---
+
+# 28. Final acceptance criteria
+
+The project is not complete until all applicable requirements below have been verified.
+
+**Core application**
+- [ ] Existing Telegram bot works.
+- [ ] Existing dashboard works.
+- [ ] Persistent memory works.
+- [ ] Existing automations still work.
+- [ ] D1 migrations are verified.
+- [ ] Queue processing is reliable.
+
+**AI gateway**
+- [ ] Multiple providers can be configured.
+- [ ] API keys can be added.
+- [ ] Keys can be tested.
+- [ ] Keys can be disabled and deleted.
+- [ ] Keys are encrypted.
+- [ ] Models can be selected.
+- [ ] Parallel inference works.
+- [ ] Consensus evaluation works.
+- [ ] Usage is tracked.
+- [ ] Quota hard stops work.
+- [ ] Paid fallback is disabled.
+
+**Research and browser**
+- [ ] Web search works.
+- [ ] Sources are real.
+- [ ] Citations are traceable.
+- [ ] Multiple models can independently analyze the same evidence.
+- [ ] Contradictions are identified.
+- [ ] Browser operations are restricted and secure.
+- [ ] Website monitoring works.
+
+**Integrations**
+- [ ] Gmail is connected and tested.
+- [ ] Calendar is connected and tested.
+- [ ] Drive is connected and tested.
+- [ ] Sheets and Docs are implemented or clearly marked unavailable.
+- [ ] Sending emails requires approval.
+- [ ] Destructive operations require confirmation.
+
+**Agent**
+- [ ] Natural-language task planning works.
+- [ ] Tools can be discovered and invoked.
+- [ ] Permissions are enforced.
+- [ ] Multi-step tasks work.
+- [ ] Execution history is available.
+- [ ] Failures are reported honestly.
+- [ ] Emergency stop works.
+
+**Daily use**
+- [ ] Daily briefing works.
+- [ ] Evening summary works.
+- [ ] Reminders work.
+- [ ] Weekly review works.
+- [ ] Notifications are reliable.
+- [ ] Automations can be edited and paused.
+
+**Production**
+- [ ] Security tests pass.
+- [ ] Regression tests pass.
+- [ ] No known critical vulnerabilities remain.
+- [ ] No secret leakage.
+- [ ] No destructive migration.
+- [ ] No hidden paid dependencies.
+- [ ] Monitoring and recovery are operational.
+- [ ] Deployment and rollback are documented.
+
+For every unchecked item, clearly explain what is missing and why. Never mark a feature complete merely because its code exists.
+
+---
+
+# 29. How you must deliver the work
+
+I want implementation, not just advice.
+
+Start with the complete audit and immediately proceed with the first implementation phase.
+
+For each phase provide:
+
+1. What was inspected.
+2. What problems were found.
+3. What was changed.
+4. Complete updated source files or exact patches.
+5. SQL migration files.
+6. Required configuration variables.
+7. Required secrets by name only.
+8. Installation commands.
+9. Deployment commands.
+10. Tests and actual results.
+11. Remaining issues.
+12. Next phase.
+
+### Code delivery rules
+
+- Provide complete files whenever practical.
+- If files are too large, split them into clearly numbered consecutive parts.
+- Do not omit code with phrases such as "same as before" or "insert your existing code here".
+- Keep each part syntactically complete where possible.
+- Identify the exact file and location for each patch.
+- Never overwrite the only working copy.
+- Maintain a changelog.
+- Avoid duplicate functions, conflicting routes and duplicate database migrations.
+- Verify imports and exports.
+- Verify all referenced functions exist.
+- Ensure all configuration variables are actually read by the code.
+
+If a file download fails, provide the source directly in the conversation.
+
+### Important working instruction
+
+Do not stop after writing the architecture, generating a plan or creating a sample dashboard.
+
+Inspect the real project and implement the changes in the existing codebase.
+
+Prioritize a stable working system over a large collection of unfinished features.
+
+Do not make me configure 20 providers before the core system works. Integrate the providers progressively, with a working Groq baseline and independently testable additional providers.
+
+Do not require every free provider to be connected. The system must remain useful with only one configured provider.
+
+**Begin now with Phase 1: inspect the complete project, establish the authoritative source files, identify all existing issues, and produce the implementation plan based on the actual code. Then start fixing them.**
+
+The final objective is a secure, fast, reliable and genuinely useful personal AI operating system that makes the maximum legitimate use of my available free resources while keeping operating costs at ₹0.

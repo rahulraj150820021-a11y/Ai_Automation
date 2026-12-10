@@ -24,6 +24,7 @@ Expected results:
 | `platform-tests.mjs` (v4 platform) | `RESULT: 150 passed, 0 failed` |
 | `v5-tests.mjs` (AI control center, v5 platform) | `RESULT: 127 passed, 0 failed` |
 | `v6-tests.mjs` (free gateway, voice, files, images, builder v2, restore, graph, skills, email/calendar) | `RESULT: 82 passed, 0 failed` |
+| `v7-tests.mjs` (emergency stop, quota hard stops, SSRF, monitors, consensus research, tool registry, PPTX, dedupe, adapter actions, bot command registration) | `RESULT: 69 passed, 0 failed` |
 | `migration-tests.mjs` (v2-v6 migrations) | `RESULT: 74 passed, 0 failed` |
 
 Files:

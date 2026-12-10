@@ -175,3 +175,26 @@ encryption-at-rest in D1.
   event; backups structurally exclude credentials and sessions.
 - **Skill system**: trusted, code-registered skills only — arbitrary
   uploaded JavaScript/Python is never executed.
+
+## v7 additions
+
+- **Emergency stop**: settings-backed global switch (survives deploys);
+  pauses AI, scheduling, queue execution and monitors; held runs
+  re-dispatch after resume; operator-only in both Telegram and the
+  dashboard; every transition is a security event.
+- **Quota hard stops**: per-provider daily limits pause a provider before
+  the free allowance is exceeded (₹0 guarantee) — bypassing by key
+  rotation is impossible (the provider itself is paused).
+- **SSRF guard for web tools**: scheme/port/credentials checks,
+  IP-literal and private/reserved hostname blocking (including
+  link-local metadata ranges), per-hop redirect re-validation, response
+  size caps. Tested against 16 attack URLs.
+- **Approval invalidation**: editing an approved plan resets it to
+  awaiting approval and removes its schedules — an approval can never
+  cover actions it was not given for.
+- **Encryption-key rotation**: set AI_CREDENTIAL_ENCRYPTION_KEY to the
+  new value and AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS to the old one;
+  stored keys decrypt via the previous key during the transition.
+  Rotate, re-test keys, then remove the previous secret.
+- **Tool registry disablement**: a disabled tool is refused in new plans
+  and fails honestly in already-approved ones (permanent error, recorded).

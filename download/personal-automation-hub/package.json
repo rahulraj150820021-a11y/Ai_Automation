@@ -1,12 +1,12 @@
 {
   "name": "personal-automation-hub-worker",
-  "version": "6.0.0",
+  "version": "7.0.0",
   "private": true,
   "type": "module",
-  "description": "Personal Automation Hub: personal AI operating system \u2014 persistent memory, automation planning + conditional execution, free-only AI gateway with encrypted rotating API keys, voice assistant (Groq Whisper + self-hosted TTS), file intelligence (PDF/DOCX/XLSX with in-Worker extraction), image intelligence, knowledge graph, research pipeline, goals/tasks, 26-section dashboard, monitoring, alerts, backups with restore, Google adapter integrations (Drive/Gmail/Calendar), WhatsApp channel. This package.json exists so Node treats worker.js as an ES module for the local test suite; deployment does not need it.",
+  "description": "Personal Automation Hub: production-hardened personal AI operating system \u2014 free-only multi-provider AI gateway with hard quota stops and circuit breakers, emergency stop, voice (Groq Whisper STT + self-hosted TTS), file intelligence (PDF/DOCX/XLSX/PPTX via in-Worker DEFLATE), image intelligence, multi-model consensus research, SSRF-guarded web tools + website monitors, tool registry, knowledge graph, conditional automations with approval invalidation, restore-capable backups, 28-section dashboard. This package.json exists so Node treats worker.js as an ES module for the local test suite; deployment does not need it.",
   "scripts": {
-    "test": "node local-tests/worker-tests.mjs && node local-tests/platform-tests.mjs && node local-tests/v5-tests.mjs && node local-tests/v6-tests.mjs && node local-tests/migration-tests.mjs",
-    "check": "node --check worker.js",
+    "test": "node local-tests/worker-tests.mjs && node local-tests/platform-tests.mjs && node local-tests/v5-tests.mjs && node local-tests/v6-tests.mjs && node local-tests/v7-tests.mjs && node local-tests/migration-tests.mjs",
+    "check": "node --check worker.js && node --check src/files-engine.js && node --check src/dashboard-html.js",
     "benchmark": "node local-tests/benchmark.mjs"
   }
 }

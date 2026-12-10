@@ -555,7 +555,11 @@ async function testFiles() {
       JSON.stringify(scanned).slice(0, 100)
     );
 
-    // Unsupported type.
+    // Unsupported type (unique bytes so the duplicate detector is
+    // not triggered by the shared mock download).
+    mock.setFileHandler(() => new Response(new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04]), {
+      status: 200, headers: { "Content-Type": "application/octet-stream" }
+    }));
     await sendDocument(env, 8303, "app.exe", "application/x-msdownload", new Uint8Array(64));
     const unsupportedReply = mock.state.telegramCalls.at(-1).body.text;
     check(
@@ -794,7 +798,7 @@ async function testBuilderV2() {
     check("skill plan stored as awaiting_approval", skillPlan.status === "awaiting_approval");
 
     // backup_create action validates.
-    const validation = TEST_EXPORTS.validatePlanDraft({
+    const validation = await TEST_EXPORTS.validatePlanDraft({
       title: "Daily backup",
       trigger: { kind: "daily", time: "03:00", timezone: "Asia/Kolkata" },
       actions: [{ type: "backup_create" }],

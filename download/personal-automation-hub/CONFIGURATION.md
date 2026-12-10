@@ -1,0 +1,46 @@
+# Configuration reference
+
+Every variable the worker actually reads. "Secret" = `wrangler secret
+put NAME` (encrypted); "var" = wrangler.toml `[vars]` (plain, non-sensitive).
+
+## Required
+
+| Name | Kind | Purpose |
+| --- | --- | --- |
+| TELEGRAM_BOT_TOKEN | secret | Bot token from @BotFather |
+| TELEGRAM_WEBHOOK_SECRET | secret | Webhook auth (X-Telegram-Bot-Api-Secret-Token) |
+| GROQ_API_KEY | secret | Legacy/default AI key (free Groq tier) |
+
+## Strongly recommended
+
+| Name | Kind | Purpose |
+| --- | --- | --- |
+| AI_CREDENTIAL_ENCRYPTION_KEY | secret | AES-256-GCM key (32+ chars) for dashboard-managed API keys |
+| AI_OPERATOR_USER_IDS | var | `"<platform>:<userId>"` list allowed to manage keys, run /ai_test, /backup, emergency controls |
+| AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS | secret | Previous encryption key during rotation (see SECURITY.md) |
+
+## Optional
+
+| Name | Kind | Default | Purpose |
+| --- | --- | --- | --- |
+| GROQ_MODEL | var | openai/gpt-oss-120b | Default chat model |
+| GROQ_STT_MODEL | var | whisper-large-v3-turbo | Voice transcription model (Groq free tier) |
+| GROQ_VISION_MODEL | var | unset | Vision-capable model; without it images are refused honestly |
+| TAVILY_API_KEY | secret | unset | Web search (free tier) |
+| RESEARCH_RSS_FEEDS | var | unset | Comma-separated https feeds for research |
+| ADAPTER_ACTIONS_ENABLED | var | false | Enable Google adapter actions in automations |
+| GOOGLE_SCRIPT_FUNCTIONS | var | unset | Allowlisted Apps Script function names |
+| DRIVE_ADAPTER_URL / DRIVE_SHARED_SECRET | secret | unset | Your Apps Script adapter endpoint + auth |
+| VOICE_TTS_BASE_URL / VOICE_TTS_SHARED_SECRET | var/secret | unset | Your self-hosted TTS (Kokoro/Indic-TTS) |
+| FREE_ONLY_STRICT | var | true | Exclude paid providers from routing (₹0 guarantee) |
+| PROVIDER_QUOTA_SAFETY_MARGIN | var | 0.9 | Stop at 90% of each configured provider daily limit |
+| WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID / WHATSAPP_VERIFY_TOKEN | secrets | unset | WhatsApp channel |
+| AI_ROUTING_* / settings | — | dashboard | Rotation strategy, budgets (see AI_GATEWAY.md) |
+
+Dashboard-stored settings (settings table): file_retention_days
+(0 = keep files forever), tool:<name> enabled/disabled, per-provider
+daily request/token quotas, notification prefs, quiet hours.
+
+**Not read by the code (documented as blocked)**: SCREENSHOT_API_URL —
+screenshots need a renderer you own; the command explains instead of
+pretending.

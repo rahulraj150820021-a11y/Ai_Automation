@@ -90,3 +90,29 @@ REQUEST → INTENT → AI PLAN → INPUT VALIDATION → MISSING-INFO CHECK
   data (prompt-injection defense).
 - Platform identities (`telegram:12345` vs `whatsapp:9199…`) are
   never merged; all data is keyed by platform + platform_user_id.
+
+## v7 module layout
+
+The deployment entry point stays `worker.js` (wrangler `main`), which
+now imports two standalone modules — the start of the modularization
+the project needs, chosen deliberately as the two largest, fully
+self-contained layers:
+
+```
+personal-automation-hub
+├── worker.js              # entry: webhook/queue/cron handlers, gateway,
+│                          # automation engine, research, commands, dashboard API
+└── src/
+    ├── files-engine.js    # pure: ZIP + DEFLATE (RFC 1951), DOCX/XLSX/PPTX/PDF
+    │                      # extraction, chunking (no deps, no I/O)
+    └── dashboard-html.js  # pure: the complete single-page dashboard UI
+```
+
+Both modules are dependency-free pure functions — the safest possible
+first split. The remaining layers (core helpers, telegram-api, alerts,
+gateway, automation, research, commands) follow the same pattern; they
+are currently organized as clearly-bounded sections inside worker.js
+(each with a `// === SECTION ===` header) and can be extracted
+incrementally with the same test-battery safety net (652 checks).
+Zero npm dependencies anywhere; wrangler bundles the ES modules
+automatically.

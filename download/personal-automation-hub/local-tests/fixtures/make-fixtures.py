@@ -68,6 +68,21 @@ def pdf_with_text(text):
 with open(os.path.join(HERE, "sample.pdf"), "wb") as f:
     f.write(pdf_with_text("Automation Hub Invoice\nTotal runs: 128\nSuccess rate: 97 percent"))
 
+# Real PPTX (deflated slides XML).
+slide_xml = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree>'
+    '<a:p><a:r><a:t>Hub Architecture Overview</a:t></a:r></a:p>'
+    '<a:p><a:r><a:t>Gateway routes to free providers</a:t></a:r></a:p>'
+    '</p:spTree></p:cSld></p:sld>'
+)
+with zipfile.ZipFile(os.path.join(HERE, "sample.pptx"), "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("ppt/slides/slide1.xml", slide_xml)
+    z.writestr("ppt/slides/slide2.xml", slide_xml.replace(
+        "Hub Architecture Overview", "Security and Recovery").replace(
+        "Gateway routes to free providers", "Backups restore as awaiting approval"))
+
 random.seed(42)
 safe = string.ascii_letters + string.digits + "!#$%'()*+,-./:;=?@[]^_`{|}~ "
 stress = "".join(random.choice(safe) for _ in range(300000))

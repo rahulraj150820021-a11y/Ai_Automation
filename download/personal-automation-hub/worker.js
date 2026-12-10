@@ -29,6 +29,14 @@
  * All tunable limits are collected in the exported LIMITS object.
  */
 
+import { dashboardHtml } from "./src/dashboard-html.js";
+import {
+  FILE_LIMITS, TEXT_MIME_TYPES, FILE_MIME_ALLOWLIST,
+  parseZip, inflateRaw, extractPdfText, extractPptxText,
+  extractFileText, chunkDocumentText,
+  decodeXmlEntities, findBytePattern
+} from "./src/files-engine.js";
+
 // =====================================================================
 // CONFIGURATION
 // =====================================================================
@@ -199,7 +207,9 @@ export const LIMITS = {
   DASHBOARD_SESSION_DAYS: 7,
 
   // Multi-agent pipeline: hard cap on model calls per request.
-  AGENT_MAX_MODEL_CALLS: 3,
+  // Per-task model-call budget. 5 covers the consensus research mode
+  // (3 analysts + judge) with headroom; ordinary chat = 1 call.
+  AGENT_MAX_MODEL_CALLS: 5,
 
   // Proactive agent
   PROACTIVE_DEADLINE_WINDOW_MS: 172800000,
@@ -356,6 +366,16 @@ const HELP_MESSAGE =
   "3. /skills lists built-in skills; /skills create <name> turns one into an automation.\n" +
   "4. /reminders lists open tasks with due dates.\n" +
   "5. /email and /calendar use your own Google adapter (see AUTOMATIONS.md when unconfigured).\n\n" +
+  "Web tools:\n\n" +
+  "1. /search <query> — web search (needs Tavily).\n" +
+  "2. /extract <url> (or /browse) — read a page.\n" +
+  "3. /monitor <url> — watch a page for changes; /monitors; /stop_monitor <id>.\n" +
+  "4. /screenshot — blocked without a configured renderer (honest).\n\n" +
+  "Safety:\n\n" +
+  "1. /emergency_stop [reason] — pause ALL AI and automations (operators).\n" +
+  "2. /resume_all — release the emergency stop.\n" +
+  "3. /tools — registered automation tools.\n" +
+  "4. /status, /models, /providers, /provider_test, /usage — aliases of the AI/system commands.\n\n" +
   "Examples:\n\n" +
   "1. Remind me every evening at 6 to review my tasks.\n" +
   "2. Send me a daily briefing every morning at 8.\n" +
@@ -665,6 +685,29 @@ async function healthCheck(env) {
       operatorRestriction: parseOperatorIds(env).length
         ? "configured"
         : "not set (any dashboard user can manage keys — see SECURITY.md)",
+
+      // v7 production hardening
+      emergencyStop: (await getEmergencyStop(env)).active
+        ? "ACTIVE — all AI work and automations are paused (/resume_all to release)"
+        : "inactive",
+      providerQuotaEngine: {
+        configured: (await env.DB.prepare(
+          "SELECT COUNT(*) AS c FROM ai_providers WHERE daily_request_limit IS NOT NULL OR daily_token_limit IS NOT NULL"
+        ).first().catch(() => ({ c: 0 }))).c,
+        paused: (await env.DB.prepare(
+          "SELECT COUNT(*) AS c FROM ai_providers WHERE quota_state = 'exhausted'"
+        ).first().catch(() => ({ c: 0 }))).c,
+        safetyMargin: (() => {
+          const configured = Number(env.PROVIDER_QUOTA_SAFETY_MARGIN);
+          return Number.isFinite(configured) && configured > 0 && configured <= 1
+            ? configured : PROVIDER_QUOTA.SAFETY_MARGIN;
+        })()
+      },
+      webTools: {
+        pageExtraction: "implemented (direct fetch + Jina Reader fallback, SSRF-guarded)",
+        websiteMonitoring: "implemented (/monitor, scheduler-checked)",
+        screenshots: "blocked without SCREENSHOT_API_URL (see TOOLS docs)"
+      },
 
       // v6 free AI OS
       freeOnlyGateway: isFreeOnlyStrict(env)
@@ -1241,7 +1284,7 @@ async function handleCommand(env, chatId, chatKey, command, arg, identity, origi
       );
     case "/files":
       return withAutomationDbGuard(env, chatId, identity, () =>
-        handleFilesCommand(env, chatId, identity)
+        handleFilesCommand(env, chatId, arg, identity)
       );
     case "/file":
       return withAutomationDbGuard(env, chatId, identity, () =>
@@ -1282,6 +1325,84 @@ async function handleCommand(env, chatId, chatKey, command, arg, identity, origi
     case "/ai_failovers":
       return withAutomationDbGuard(env, chatId, identity, () =>
         handleAiFailoversCommand(env, chatId, identity)
+      );
+
+    // -----------------------------------------------------------------
+    // V7: web tools, emergency controls, tool registry, aliases
+    // -----------------------------------------------------------------
+    case "/search":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleSearchCommand(env, chatId, arg, identity)
+      );
+    case "/browse":
+    case "/extract":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleExtractCommand(env, chatId, arg, identity, arg.startsWith("/") ? "EXTRACT" : "EXTRACT")
+      );
+    case "/screenshot":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleScreenshotCommand(env, chatId, identity)
+      );
+    case "/monitor":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleMonitorCommand(env, chatId, arg, identity)
+      );
+    case "/stop_monitor":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleStopMonitorCommand(env, chatId, arg, identity)
+      );
+    case "/monitors":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleMonitorsListCommand(env, chatId, identity)
+      );
+    case "/emergency_stop":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleEmergencyStopCommand(env, chatId, arg, identity)
+      );
+    case "/resume_all":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleResumeAllCommand(env, chatId, arg, identity)
+      );
+    case "/tools":
+      return withAutomationDbGuard(env, chatId, identity, async () => {
+        const catalog = await getToolCatalog(env);
+        return sendChannelMessage(
+          env, identity, chatId,
+          `TOOLS (${catalog.length} registered)\n\n` +
+          catalog.map(tool =>
+            `${tool.enabled ? "●" : "○"} ${tool.name} [${tool.id}] — ${tool.category}, ${tool.risk} risk` +
+            (tool.requiresApproval ? ", approval required" : "")
+          ).join("\n") +
+          "\n\nTools are code-registered and permission-checked — no uploaded code ever runs.\nDisable/enable in the dashboard Tools section."
+        );
+      });
+    case "/inbox":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleEmailCommand(env, chatId, identity, arg)
+      );
+    case "/draft":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleDraftCommand(env, chatId, arg, identity)
+      );
+    case "/status":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleSystemCommand(env, chatId, identity)
+      );
+    case "/models":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleAiModelsCommand(env, chatId, identity)
+      );
+    case "/providers":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleAiStatusCommand(env, chatId, identity)
+      );
+    case "/provider_test":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleAiTestCommand(env, chatId, arg, identity)
+      );
+    case "/usage":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleUsageCommand(env, chatId, identity)
       );
     // -----------------------------------------------------------------
     // V5: AI control center, monitoring, backup, settings
@@ -2811,6 +2932,15 @@ function resolveGroqModel(env) {
  *    respected instead of being bypassed.
  */
 async function groqChat(env, messages, options = {}) {
+  // Emergency stop: one settings-backed switch that pauses ALL AI work
+  // (chat, research, voice, vision, file QA) while engaged.
+  const emergency = await getEmergencyStop(env);
+  if (emergency.active) {
+    throw Object.assign(new Error("emergency stop active"), {
+      userMessage: emergencyStopMessage(emergency)
+    });
+  }
+
   const budget = await checkDailyTokenBudget(env);
   if (!budget.allowed) {
     throw Object.assign(new Error(budget.reason), { userMessage: budget.reason });
@@ -2848,6 +2978,17 @@ async function groqChatWithCredentials(env, messages, options) {
     if (!credential) break;
     sawEligibleCredential = true;
     excludeIds.push(credential.id);
+
+    // ₹0 policy: pre-request hard stop when the provider's daily free
+    // allowance (request or token limit, scaled by the safety margin)
+    // is already used up. The provider itself is paused — no key
+    // rotation can bypass this.
+    const quotaHold = await enforceProviderQuota(env, credential);
+    if (quotaHold) {
+      await recordSystemEvent(env, "warn", "quota.routerSkip",
+        "Provider paused by quota", { providerId: credential.provider_id });
+      continue;
+    }
 
     // Per-credential daily request limit (free-quota-aware routing):
     // an exhausted key gets a cooldown until 00:00 UTC and the router
@@ -4338,7 +4479,7 @@ async function handleAutomationRequest(env, ctx, chatId, chatKey, userText, iden
     );
   }
 
-  const validation = validatePlanDraft(parsed.plan, env, userTimezone);
+  const validation = await validatePlanDraft(parsed.plan, env, userTimezone);
   if (!validation.ok) {
     return sendChannelMessage(
       env, identity, chatId,
@@ -4422,7 +4563,7 @@ function planApprovalKeyboard(planId, approvalToken) {
  * { ok: false, errors: [...] }. Never trusts the draft: every field is
  * checked against the same rules the backend enforces at approval time.
  */
-function validatePlanDraft(draft, env, userTimezone) {
+async function validatePlanDraft(draft, env, userTimezone) {
   if (!draft || typeof draft !== "object") {
     return { ok: false, errors: ["The generated plan was empty."] };
   }
@@ -4460,6 +4601,11 @@ function validatePlanDraft(draft, env, userTimezone) {
     const registry = rawAction && typeof rawAction.type === "string"
       ? ACTION_REGISTRY[rawAction.type]
       : null;
+    // v7 tool registry: a disabled tool cannot enter a NEW plan.
+    if (registry && rawAction.type && !(await isToolEnabled(env, rawAction.type))) {
+      errors.push(`The tool "${rawAction.type}" is disabled by the operator (/tools).`);
+      continue;
+    }
     if (!registry) {
       errors.push(`Unsupported action type: ${String(rawAction?.type).slice(0, 40)}`);
       continue;
@@ -4917,8 +5063,177 @@ const ACTION_REGISTRY = {
       });
       return { eventId: result.eventId || "created" };
     }
+  },
+
+  // Google Sheets append through the user's adapter (allowlisted).
+  sheets_append: {
+    risk: "medium",
+    timeoutMs: LIMITS.ADAPTER_TIMEOUT_MS,
+    validate(action) {
+      const spreadsheetId = typeof action.spreadsheetId === "string"
+        ? action.spreadsheetId.trim().slice(0, 120) : "";
+      const row = Array.isArray(action.row)
+        ? action.row.map(cell => String(cell).slice(0, 500)).slice(0, 20)
+        : [];
+      if (!spreadsheetId) return { ok: false, error: "spreadsheetId is required" };
+      if (!row.length) return { ok: false, error: "row (array of cell values) is required" };
+      return {
+        ok: true,
+        action: {
+          type: "sheets_append",
+          spreadsheetId,
+          sheetName: typeof action.sheetName === "string" ? action.sheetName.slice(0, 80) : "Sheet1",
+          row
+        }
+      };
+    },
+    async run(env, ctx, action) {
+      const missing = adapterFunctionsConfigured(env, ["sheetsAppend"]);
+      if (missing.length) {
+        throw executionError("sheetsAppend is not registered in GOOGLE_SCRIPT_FUNCTIONS", "permanent");
+      }
+      const result = await callDriveAdapter(env, "sheetsAppend", {
+        spreadsheetId: action.spreadsheetId,
+        sheetName: action.sheetName,
+        row: action.row
+      });
+      return { appended: true, rowNumber: result.rowNumber ?? null };
+    }
+  },
+
+  // Google Docs creation through the user's adapter (allowlisted).
+  docs_create: {
+    risk: "low",
+    timeoutMs: LIMITS.ADAPTER_TIMEOUT_MS,
+    validate(action) {
+      const title = typeof action.title === "string" ? action.title.trim().slice(0, 150) : "";
+      const body = typeof action.body === "string" ? action.body.slice(0, 20000) : "";
+      if (!title) return { ok: false, error: "title is required" };
+      if (body.length < 10) return { ok: false, error: "body is required (at least 10 characters)" };
+      return { ok: true, action: { type: "docs_create", title, body } };
+    },
+    async run(env, ctx, action) {
+      const missing = adapterFunctionsConfigured(env, ["docsCreate"]);
+      if (missing.length) {
+        throw executionError("docsCreate is not registered in GOOGLE_SCRIPT_FUNCTIONS", "permanent");
+      }
+      const result = await callDriveAdapter(env, "docsCreate", {
+        title: action.title,
+        body: action.body
+      });
+      return { docId: result.docId || "created", url: result.url || null };
+    }
+  },
+
+  /**
+   * Sending email (high risk): adapter-backended, allowlisted, and — as a
+   * high-risk plan action — only executable inside an approved plan.
+   * The adapter creates the draft; this action SENDS it. Never silent.
+   */
+  email_send: {
+    risk: "high",
+    timeoutMs: LIMITS.ADAPTER_TIMEOUT_MS,
+    validate(action) {
+      const to = typeof action.to === "string" ? action.to.trim().slice(0, 200) : "";
+      const subject = typeof action.subject === "string" ? action.subject.trim().slice(0, 200) : "";
+      const body = typeof action.body === "string" ? action.body.slice(0, 20000) : "";
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) {
+        return { ok: false, error: "a valid recipient address is required" };
+      }
+      if (!subject || body.length < 10) {
+        return { ok: false, error: "subject and body (min 10 chars) are required" };
+      }
+      return { ok: true, action: { type: "email_send", to, subject, body } };
+    },
+    async run(env, ctx, action) {
+      const missing = adapterFunctionsConfigured(env, ["gmailSend"]);
+      if (missing.length) {
+        throw executionError("gmailSend is not registered in GOOGLE_SCRIPT_FUNCTIONS", "permanent");
+      }
+      const result = await callDriveAdapter(env, "gmailSend", {
+        to: action.to,
+        subject: action.subject,
+        body: action.body
+      });
+      return { sent: true, messageId: result.messageId || null };
+    }
   }
 };
+
+// ---------------------------------------------------------------------
+// V7 tool registry: the ACTION_REGISTRY IS the tool system — trusted,
+// code-registered tools only (no uploaded code ever runs). The catalog
+// below adds the management metadata (category, description, permissions,
+// approval requirement) and a per-tool enable/disable switch.
+// ---------------------------------------------------------------------
+
+const TOOL_CATALOG_META = {
+  telegram_notify: { name: "Send Telegram message", category: "notifications" },
+  report_generate: { name: "Generate productivity report", category: "productivity" },
+  research_run: { name: "Run cited research", category: "research" },
+  google_drive_save: { name: "Save file to Google Drive", category: "drive" },
+  google_drive_search: { name: "Search Google Drive", category: "drive" },
+  google_apps_script_run: { name: "Run allowlisted Apps Script function", category: "documents" },
+  condition: { name: "Conditional branch (if/else)", category: "scheduling" },
+  backup_create: { name: "Create and verify a backup", category: "productivity" },
+  gmail_search: { name: "Search Gmail", category: "email" },
+  calendar_list: { name: "List calendar events", category: "calendar" },
+  calendar_create: { name: "Create calendar event", category: "calendar" },
+  sheets_append: { name: "Append row to Google Sheets", category: "spreadsheets" },
+  docs_create: { name: "Create Google Doc", category: "documents" },
+  email_send: { name: "Send email (approval required)", category: "email" }
+};
+
+/** Tool catalog with live enablement state for /tools and the dashboard. */
+async function getToolCatalog(env) {
+  const disabled = new Set();
+  try {
+    const rows = await env.DB.prepare(
+      "SELECT key FROM settings WHERE key LIKE 'tool:%' AND value = 'disabled'"
+    ).all();
+    for (const row of rows.results || []) {
+      disabled.add(row.key.slice(5));
+    }
+  } catch {
+    // catalog without enablement info on older schemas
+  }
+
+  return Object.entries(ACTION_REGISTRY).map(([type, definition]) => {
+    const meta = TOOL_CATALOG_META[type] || { name: type, category: "other" };
+    return {
+      id: type,
+      name: meta.name,
+      category: meta.category,
+      risk: definition.risk,
+      requiresApproval: definition.risk !== "low",
+      enabled: !disabled.has(type)
+    };
+  });
+}
+
+/** A disabled tool is refused in both validation and execution. */
+async function isToolEnabled(env, toolType) {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT value FROM settings WHERE key = ?"
+    ).bind(`tool:${toolType}`).first();
+    return row?.value !== "disabled";
+  } catch {
+    return true;
+  }
+}
+
+async function setToolEnabled(env, toolType, enabled) {
+  if (!ACTION_REGISTRY[toolType]) {
+    return { ok: false, error: `Unknown tool "${toolType}".` };
+  }
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).bind(`tool:${toolType}`, enabled ? "enabled" : "disabled", nowIso()).run();
+  await recordSecurityEvent(env, "tool_toggled", { tool: toolType, enabled });
+  return { ok: true };
+}
 
 // =====================================================================
 // EXECUTION ENGINE (Phase 3) — queue consumer
@@ -4982,6 +5297,19 @@ async function processExecuteMessage(env, message) {
     return true;
   }
 
+  // Emergency stop: hold this run safely (no execution, no failure) and
+  // ack the message — the recovery manager re-dispatches after resume.
+  // Checked BEFORE payload validation: while stopped, nothing fails.
+  const emergency = await getEmergencyStop(env);
+  if (emergency.active) {
+    await env.DB.prepare(
+      `UPDATE automation_execution_runs
+       SET status = 'queued', available_at = ?, lease_expires_at = NULL, updated_at = ? WHERE id = ?`
+    ).bind(new Date(Date.now() + 5 * 60000).toISOString(), nowIso(), executionId).run().catch(() => {});
+    logInfo("execution.held", { executionId, reason: "emergency_stop" });
+    return { held: true };
+  }
+
   let actions;
   try {
     actions = JSON.parse(run.action_payload_json);
@@ -5029,6 +5357,10 @@ async function processExecuteMessage(env, message) {
       const registry = ACTION_REGISTRY[action?.type];
       if (!registry) {
         throw executionError(`Unsupported action type: ${String(action?.type)}`, "permanent");
+      }
+      // v7 tool registry: a tool disabled after approval refuses to run.
+      if (!(await isToolEnabled(env, action.type))) {
+        throw executionError(`The tool "${action.type}" was disabled by the operator`, "permanent");
       }
 
       await recordExecutionEvent(env, executionId, "step_started", {
@@ -5202,22 +5534,46 @@ function withTimeout(promise, timeoutMs, message) {
  *  5. Probabilistic retention cleanup (events, metrics, old backups).
  */
 async function scheduledHandler(event, env) {
+  // Bot command menu registration (idempotent, at most daily).
+  await ensureBotCommands(env);
+
+  // Quota windows: providers whose UTC-day window rolled over resume
+  // automatically (idempotent; nothing to do when none are paused).
+  try {
+    await refreshProviderQuotas(env);
+  } catch (error) {
+    logError("cron.quotaRefresh", error);
+  }
+
+  // Lease recovery always runs (even during an emergency stop) so no
+  // run stays stuck in 'running' forever.
   try {
     await recoverExpiredExecutionLeases(env);
   } catch (error) {
     logError("cron.leaseRecovery", error);
   }
 
-  try {
-    await redispatchStaleQueuedRuns(env);
-  } catch (error) {
-    logError("cron.redispatch", error);
-  }
+  // Emergency stop: hold scheduling, dispatch, redispatch and monitors.
+  // Held queued runs re-dispatch automatically after /resume_all.
+  const emergency = await getEmergencyStop(env);
+  if (!emergency.active) {
+    try {
+      await redispatchStaleQueuedRuns(env);
+    } catch (error) {
+      logError("cron.redispatch", error);
+    }
 
-  try {
-    await dispatchDueSchedules(env);
-  } catch (error) {
-    logError("cron.dispatch", error);
+    try {
+      await dispatchDueSchedules(env);
+    } catch (error) {
+      logError("cron.dispatch", error);
+    }
+
+    try {
+      await checkWebsiteMonitors(env);
+    } catch (error) {
+      logError("cron.monitors", error);
+    }
   }
 
   try {
@@ -5241,6 +5597,26 @@ async function scheduledHandler(event, env) {
  * entries and old backups beyond their retention.
  */
 async function maybeRunRetentionCleanup(env) {
+  // File retention (§13): when file_retention_days > 0, extracted file
+  // text older than that is deleted (0 = keep forever, the default).
+  try {
+    const setting = await env.DB.prepare(
+      "SELECT value FROM settings WHERE key = 'file_retention_days'"
+    ).first();
+    const days = Number(setting?.value);
+    if (Number.isFinite(days) && days > 0) {
+      const cutoff = new Date(Date.now() - days * 86400000).toISOString();
+      await env.DB.prepare(
+        "DELETE FROM document_chunks WHERE file_id IN (SELECT id FROM uploaded_files WHERE created_at < ?)"
+      ).bind(cutoff).run();
+      await env.DB.prepare(
+        "DELETE FROM uploaded_files WHERE created_at < ?"
+      ).bind(cutoff).run();
+    }
+  } catch (error) {
+    logError("cleanup.fileRetention", error);
+  }
+
   if (Math.random() > 0.02) return;
 
   const cutoffs = {
@@ -6503,11 +6879,12 @@ function dedupeSources(sources) {
  * If no provider is configured, the failure is reported honestly and
  * nothing is fabricated.
  */
-async function runResearchPipeline(env, identity, topic) {
+async function runResearchPipeline(env, identity, topic, mode = "fast") {
   const trimmedTopic = String(topic || "").trim().slice(0, 200);
   if (!trimmedTopic) {
     return { ok: false, error: "No research topic was provided." };
   }
+  const researchMode = RESEARCH_MODES.includes(mode) ? mode : "fast";
 
   // Result cache (Phase 6/23): a recent report for the exact same
   // topic is reused instead of repeating the expensive pipeline.
@@ -6552,69 +6929,44 @@ async function runResearchPipeline(env, identity, topic) {
 
   // Agent 1: planner — decompose into up to 3 queries.
   let queries = [trimmedTopic];
-  try {
-    const plannerOutput = await groqChat(env, [
-      {
-        role: "system",
-        content:
-          "You decompose a research topic into search queries.\n" +
-          "Respond with ONE JSON object only: {\"queries\": [\"...\", \"...\"]} with 1-3 short, specific web-search queries. Never add anything else."
-      },
-      { role: "user", content: trimmedTopic }
-    ], { temperature: 0.1, maxCompletionTokens: 200, purpose: "agent_planner" });
+  const collected = await collectResearchSources(env, identity, trimmedTopic);
+  if (!collected.ok) return collected;
+  const sources = collected.sources;
+  const providersUsed = collected.providersUsed;
 
-    const parsed = extractJsonObject(plannerOutput);
-    if (Array.isArray(parsed?.queries)) {
-      const cleaned = parsed.queries
-        .filter(query => typeof query === "string" && query.trim())
-        .map(query => query.trim().slice(0, 150))
-        .slice(0, 3);
-      if (cleaned.length) queries = cleaned;
-    }
-  } catch (error) {
-    logError("research.planner", error, { topic: trimmedTopic.slice(0, 60) });
-  }
+  // Multi-model modes (compare / consensus): independent analyses of the
+  // SAME source material, plus a judge for consensus. These run instead
+  // of the single-model synthesizer below.
+  if (researchMode === "compare" || researchMode === "consensus") {
+    const providerUsage = [];
+    const multi = await multiModelResearch(env, identity, trimmedTopic, researchMode, sources, providerUsage);
+    if (!multi.ok) return multi;
 
-  // Agent 2: researcher — real sources only.
-  let sources = [];
-  const providersUsed = [];
-  if (env.TAVILY_API_KEY) {
-    providersUsed.push("tavily");
-    for (const query of queries.slice(0, 2)) {
-      try {
-        sources.push(...await fetchTavily(env, query));
-      } catch (error) {
-        if (error.kind === "permanent") throw error;
-        logError("research.tavily", error);
-      }
-    }
-  }
-  if (String(env.RESEARCH_RSS_FEEDS || "").trim()) {
-    providersUsed.push("rss");
-    try {
-      sources.push(...await fetchRssFeeds(env, queries[0]));
-    } catch (error) {
-      logError("research.rss", error);
-    }
-  }
+    const multiReportId = generateId("res");
+    await env.DB.prepare(
+      `INSERT INTO research_reports
+         (id, platform, platform_user_id, topic, providers_used_json,
+          sources_json, report, status, created_at, mode, models_output_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?)`
+    ).bind(
+      multiReportId, identity.platform, identity.platformUserId, trimmedTopic,
+      JSON.stringify([...providersUsed, ...providerUsage.map(entry => entry.providerId)]),
+      JSON.stringify(sources.map(source => ({
+        title: source.title, url: source.url, published: source.published
+      }))),
+      multi.report, nowIso(), researchMode,
+      JSON.stringify((multi.modelsOutput || []).map(output => ({
+        model: output.model, providerId: output.providerId
+      })))
+    ).run().catch(() => {});
 
-  sources = dedupeSources(sources);
-  // Source quality scoring (structural, explainable): https, recency,
-  // substance. Scores travel with the sources into the report.
-  for (const source of sources) {
-    const scored = scoreResearchSource(source);
-    source.qualityScore = scored.score;
-    source.qualityMax = scored.maxScore;
-    source.qualityNotes = scored.notes;
-  }
-  if (!sources.length) {
     return {
-      ok: false,
-      error: "no_sources",
-      message:
-        "RESEARCH COMPLETED WITH NO RESULTS\n\n" +
-        "The configured providers returned no usable sources for this topic.\n\n" +
-        "No report was written, because there is nothing real to report."
+      ok: true,
+      report: multi.report,
+      reportId: multiReportId,
+      sourceCount: sources.length,
+      providersUsed: [...new Set([...providersUsed, ...providerUsage.map(entry => entry.providerId)])],
+      mode: researchMode
     };
   }
 
@@ -6659,8 +7011,8 @@ async function runResearchPipeline(env, identity, topic) {
   await env.DB.prepare(
     `INSERT INTO research_reports
        (id, platform, platform_user_id, topic, providers_used_json,
-        sources_json, report, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'completed', ?)`
+        sources_json, report, status, created_at, mode)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'completed', ?, 'fast')`
   ).bind(
     reportId, identity.platform, identity.platformUserId, trimmedTopic,
     JSON.stringify(providersUsed), JSON.stringify(sources.map(source => ({
@@ -6691,22 +7043,136 @@ ${trimmedReport.slice(0, 4000)}`, {
   };
 }
 
+/**
+ * Source collection shared by all research modes: query planning,
+ * real-source fetching (Tavily + RSS), dedupe and quality scoring.
+ * Returns { ok, sources, providersUsed } or the honest no-sources result.
+ */
+async function collectResearchSources(env, identity, topic) {
+  let queries = [topic];
+  try {
+    const plannerOutput = await groqChat(env, [
+      {
+        role: "system",
+        content:
+          "You decompose a research topic into search queries.\n" +
+          "Respond with ONE JSON object only: {\"queries\": [\"...\", \"...\"]} with 1-3 short, specific web-search queries. Never add anything else."
+      },
+      { role: "user", content: topic }
+    ], { temperature: 0.1, maxCompletionTokens: 200, purpose: "agent_planner" });
+
+    const parsed = extractJsonObject(plannerOutput);
+    if (Array.isArray(parsed?.queries)) {
+      const cleaned = parsed.queries
+        .filter(query => typeof query === "string" && query.trim())
+        .map(query => query.trim().slice(0, 150))
+        .slice(0, 3);
+      if (cleaned.length) queries = cleaned;
+    }
+  } catch (error) {
+    logError("research.planner", error, { topic: topic.slice(0, 60) });
+  }
+
+  // Agent 2: researcher — real sources only.
+  let sources = [];
+  const providersUsed = [];
+  if (env.TAVILY_API_KEY) {
+    providersUsed.push("tavily");
+    for (const query of queries.slice(0, 2)) {
+      try {
+        sources.push(...await fetchTavily(env, query));
+      } catch (error) {
+        if (error.kind === "permanent") throw error;
+        logError("research.tavily", error);
+      }
+    }
+  }
+  if (String(env.RESEARCH_RSS_FEEDS || "").trim()) {
+    providersUsed.push("rss");
+    try {
+      sources.push(...await fetchRssFeeds(env, queries[0]));
+    } catch (error) {
+      logError("research.rss", error);
+    }
+  }
+
+  sources = dedupeSources(sources);
+  // Source quality scoring (structural, explainable): https, recency,
+  // substance. Scores travel with the sources into the report.
+  for (const source of sources) {
+    const scored = scoreResearchSource(source);
+    source.qualityScore = scored.score;
+    source.qualityMax = scored.maxScore;
+    source.qualityNotes = scored.notes;
+  }
+  if (!sources.length) {
+    return {
+      ok: false,
+      error: "no_sources",
+      message:
+        "RESEARCH COMPLETED WITH NO RESULTS\n\n" +
+        "The configured providers returned no usable sources for this topic.\n\n" +
+        "No report was written, because there is nothing real to report."
+    };
+  }
+  return { ok: true, sources, providersUsed };
+}
+
 /** /research command and research-intent messages. */
 async function handleResearchRequest(env, ctx, chatId, chatKey, userText, identity) {
-  const topic = userText.replace(/^research\b\s*/i, "").trim();
+  const stripped = userText.replace(/^research\b\s*/i, "").trim();
+
+  // Optional trailing mode word: fast (default) | compare | consensus | deep.
+  const words = stripped.split(/\s+/);
+  let mode = "fast";
+  const lastWord = (words.at(-1) || "").toLowerCase();
+  if (RESEARCH_MODES.includes(lastWord) && words.length > 1) {
+    mode = lastWord;
+    words.pop();
+  }
+  const topic = words.join(" ").trim();
 
   if (!topic) {
     return sendChannelMessage(
       env, identity, chatId,
-      "RESEARCH\n\nTell me what to research, for example:\n\n1. research the latest developments in fusion energy\n2. research my competitor Acme Corp\n\n" +
+      "RESEARCH\n\nTell me what to research, for example:\n\n1. research the latest developments in fusion energy\n2. research my competitor Acme Corp compare\n3. research climate policy consensus\n\n" +
+      "Modes: fast (default) — compare (two models side-by-side) — consensus (three models + a judge) — deep (multi-step with sources).\n\n" +
       "Sources are real and cited; nothing is fabricated."
     );
   }
 
+  // compare / consensus make up to 5 model calls — they run on the
+  // background queue, not inside the webhook.
+  if (mode === "compare" || mode === "consensus") {
+    if (!env.JOB_QUEUE?.send) {
+      return sendChannelMessage(env, identity, chatId,
+        "RESEARCH\n\nThis mode needs the background queue (JOB_QUEUE binding), which is not configured.");
+    }
+    try {
+      await env.JOB_QUEUE.send({
+        type: "research",
+        platform: identity.platform,
+        platformUserId: identity.platformUserId,
+        chatId: String(chatId),
+        topic,
+        mode
+      });
+      return sendChannelMessage(env, identity, chatId,
+        `RESEARCH STARTED — ${mode}\n\n"${topic}"\n\nIndependent ${mode === "consensus" ? "analyses plus a judge" : "model analyses"} of the same sources run in the background. I will message you the report here when it is done.`);
+    } catch (error) {
+      logError("research.enqueue", error, { mode });
+      return sendChannelMessage(env, identity, chatId,
+        "RESEARCH\n\nStarting the background research failed — please try again.");
+    }
+  }
+
   let research;
   try {
-    research = await runResearchPipeline(env, identity, topic);
+    research = await runResearchPipeline(env, identity, topic, mode === "deep" ? "deep" : "fast");
   } catch (error) {
+    if (error.userMessage) {
+      return sendChannelMessage(env, identity, chatId, error.userMessage);
+    }
     logError("research.pipeline", error);
     return sendChannelMessage(env, identity, chatId, AI_UNAVAILABLE_MESSAGE);
   }
@@ -6752,9 +7218,10 @@ async function processResearchMessage(env, message) {
   }
 
   const identity = { platform, platformUserId };
+  const mode = RESEARCH_MODES.includes(body.mode) ? body.mode : "fast";
   let research;
   try {
-    research = await runResearchPipeline(env, identity, topic);
+    research = await runResearchPipeline(env, identity, topic, mode);
   } catch (error) {
     logError("queue.research.pipeline", error, { messageId: message.id });
     await sendChannelRaw(env, identity, chatId, AI_UNAVAILABLE_MESSAGE).catch(() => {});
@@ -7536,7 +8003,7 @@ async function handleDashboardPost(env, identity, path, body) {
 
     // ---------------- Automation builder (Phase 21) ----------------
     case "automations/create": {
-      const validation = validatePlanDraft({
+      const validation = await validatePlanDraft({
         title: body.title,
         description: body.description,
         trigger: body.trigger,
@@ -7621,7 +8088,7 @@ async function handleDashboardPost(env, identity, path, body) {
 
       // If actions were replaced, validate them against the registry.
       if (Array.isArray(body.actions)) {
-        const validation = validatePlanDraft({
+        const validation = await validatePlanDraft({
           title: nextTitle,
           trigger: triggerConfig,
           actions: body.actions,
@@ -7632,39 +8099,43 @@ async function handleDashboardPost(env, identity, path, body) {
         }
       }
 
-      await env.DB.prepare(
-        `UPDATE automation_plans
-         SET title = ?, description = ?, trigger_config_json = ?, actions_json = ?, updated_at = ?
-         WHERE id = ?`
-      ).bind(nextTitle, nextDescription, JSON.stringify(triggerConfig), actions, nowIso(), plan.id).run();
-      // Version history (Phase 21): archive the pre-edit state.
-      await recordPlanVersion(env, plan, "dashboard_edit");
-      await planEventStatementSafe(env, plan.id, "plan_edited", { by: "dashboard_builder" });
-
-      // Approved plans: apply the schedule change immediately.
-      if (plan.status === "approved" && body.trigger) {
-        const config = safeJsonParse(JSON.stringify(triggerConfig), {});
-        const nextAtMs = nextScheduleOccurrence(
-          { kind: triggerConfig.kind, config, timezone: triggerConfig.timezone },
-          Date.now() - 1
-        );
+      // SECURITY: editing an APPROVED plan invalidates the approval —
+      // the old approval was for different actions. The plan returns to
+      // awaiting_approval and its schedules are removed; re-approval
+      // re-creates them. (Approval tokens are one-shot per state.)
+      let message = `Plan "${nextTitle}" updated.`;
+      if (plan.status === "approved") {
         await env.DB.prepare(
-          `UPDATE automation_runtime_schedules
-           SET schedule_kind = ?, schedule_config_json = ?, timezone = ?, next_run_at = ?,
-               status = 'active', updated_at = ?
-           WHERE plan_id = ? AND status IN ('active', 'paused')`
-        ).bind(
-          triggerConfig.kind,
-          JSON.stringify(config),
-          triggerConfig.timezone,
-          nextAtMs === null ? null : new Date(nextAtMs).toISOString(),
-          nowIso(),
-          plan.id
-        ).run().catch(() => {});
-        await planEventStatementSafe(env, plan.id, "schedule_updated", { by: "dashboard_builder" });
+          `UPDATE automation_plans
+           SET title = ?, description = ?, trigger_config_json = ?, actions_json = ?,
+               status = 'awaiting_approval', approval_token = NULL, updated_at = ?
+           WHERE id = ?`
+        ).bind(nextTitle, nextDescription, JSON.stringify(triggerConfig), actions, nowIso(), plan.id).run();
+        await env.DB.prepare(
+          "DELETE FROM automation_runtime_schedules WHERE plan_id = ?"
+        ).bind(plan.id).run().catch(() => {});
+        await recordPlanVersion(env, plan, "dashboard_edit_approval_invalidated");
+        await planEventStatementSafe(env, plan.id, "approval_invalidated_by_edit", {
+          by: "dashboard_builder",
+          note: "approved plan edited — approval reset, schedules removed"
+        });
+        await recordSecurityEvent(env, "plan_approval_invalidated", {
+          planId: plan.id,
+          reason: "plan edited after approval"
+        });
+        message = `Plan "${nextTitle}" updated. Because it was already approved, the edit RESET the approval — approve it again before it can run.`;
+      } else {
+        await env.DB.prepare(
+          `UPDATE automation_plans
+           SET title = ?, description = ?, trigger_config_json = ?, actions_json = ?, updated_at = ?
+           WHERE id = ?`
+        ).bind(nextTitle, nextDescription, JSON.stringify(triggerConfig), actions, nowIso(), plan.id).run();
+        // Version history (Phase 21): archive the pre-edit state.
+        await recordPlanVersion(env, plan, "dashboard_edit");
+        await planEventStatementSafe(env, plan.id, "plan_edited", { by: "dashboard_builder" });
       }
 
-      return { status: 200, body: { ok: true, message: `Plan "${nextTitle}" updated.` } };
+      return { status: 200, body: { ok: true, message } };
     }
 
     case "automations/duplicate": {
@@ -7840,6 +8311,76 @@ async function handleDashboardPost(env, identity, path, body) {
       return { status: result.ok ? 200 : 400, body: result };
     }
 
+    // ---------------- v7 endpoints ----------------
+    case "tools/toggle": {
+      const denied = requireOperator();
+      if (denied) return denied;
+      if (typeof body.toolType !== "string" || typeof body.enabled !== "boolean") {
+        return { status: 400, body: { ok: false, error: "toolType and enabled are required." } };
+      }
+      const result = await setToolEnabled(env, body.toolType, body.enabled);
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    case "emergency/stop": {
+      const denied = requireOperator();
+      if (denied) return denied;
+      const emergency = await getEmergencyStop(env);
+      if (emergency.active) {
+        return { status: 400, body: { ok: false, error: "The emergency stop is already active." } };
+      }
+      const reason = String(body.reason || "").slice(0, 200) || "engaged from dashboard";
+      await setEmergencyStop(env, { active: true, reason, by: `dashboard:${identity.platformUserId}` });
+      await recordSecurityEvent(env, "emergency_stop_engaged", { reason, by: identity.platformUserId });
+      await raiseAlert(env, "emergency_stop", "critical",
+        `EMERGENCY STOP engaged: ${reason}. All AI requests, scheduled automations and queued work are paused.`,
+        {}, "emergency-stop-engaged");
+      await envCacheDelete(env, "schedules:due");
+      return { status: 200, body: { ok: true, message: "Emergency stop engaged. AI, schedules and queued work are paused." } };
+    }
+
+    case "emergency/resume": {
+      const denied = requireOperator();
+      if (denied) return denied;
+      const emergency = await getEmergencyStop(env);
+      if (!emergency.active) {
+        return { status: 400, body: { ok: false, error: "The emergency stop is not active." } };
+      }
+      const reason = String(body.reason || "").slice(0, 200) || "resumed from dashboard";
+      await setEmergencyStop(env, { active: false, reason, by: `dashboard:${identity.platformUserId}` });
+      await recordSecurityEvent(env, "emergency_stop_released", { reason, by: identity.platformUserId });
+      await raiseAlert(env, "emergency_stop_released", "warning",
+        `Emergency stop released: ${reason}. Operations resume on the next scheduler tick.`,
+        {}, "emergency-stop-released");
+      await envCacheDelete(env, "schedules:due");
+      return { status: 200, body: { ok: true, message: "Emergency stop released. Operations resume automatically." } };
+    }
+
+    case "ai/quota": {
+      const denied = requireOperator();
+      if (denied) return denied;
+      if (typeof body.providerId !== "string") {
+        return { status: 400, body: { ok: false, error: "providerId is required." } };
+      }
+      const dailyRequestLimit = Number.isInteger(body.dailyRequestLimit) && body.dailyRequestLimit >= 0
+        ? (body.dailyRequestLimit === 0 ? null : body.dailyRequestLimit) : undefined;
+      const dailyTokenLimit = Number.isInteger(body.dailyTokenLimit) && body.dailyTokenLimit >= 0
+        ? (body.dailyTokenLimit === 0 ? null : body.dailyTokenLimit) : undefined;
+      if (dailyRequestLimit === undefined || dailyTokenLimit === undefined) {
+        return { status: 400, body: { ok: false, error: "dailyRequestLimit and dailyTokenLimit must be non-negative integers (0 clears the limit)." } };
+      }
+      await env.DB.prepare(
+        `UPDATE ai_providers
+         SET daily_request_limit = ?, daily_token_limit = ?,
+             quota_state = 'ok', quota_resets_at = NULL
+         WHERE id = ?`
+      ).bind(dailyRequestLimit, dailyTokenLimit, body.providerId).run();
+      await credentialAudit(env, "dashboard", "quota_updated", null, body.providerId, {
+        dailyRequestLimit, dailyTokenLimit
+      });
+      return { status: 200, body: { ok: true, message: `Quota updated for ${body.providerId} (requests: ${dailyRequestLimit ?? "unlimited"}, tokens: ${dailyTokenLimit ?? "unlimited"}).` } };
+    }
+
     default:
       return { status: 404, body: { ok: false, error: "unknown endpoint" } };
   }
@@ -7983,6 +8524,19 @@ async function dashboardApiSection(env, identity, section, url) {
     }
     case "usage":
       return buildUsageSummary(env);
+    case "tools":
+      return getToolCatalog(env);
+    case "monitors":
+      return (await env.DB.prepare(
+        `SELECT id, url, last_checked_at, last_changed_at, active, created_at
+         FROM website_monitors
+         WHERE platform = ? AND platform_user_id = ? AND active = 1
+         ORDER BY created_at DESC LIMIT ${PROVIDER_QUOTA.MAX_MONITORS_PER_USER}`
+      ).bind(identity.platform, identity.platformUserId).all()).results || [];
+    case "emergency": {
+      const emergency = await getEmergencyStop(env);
+      return { emergency, canControl: isOperator(env, identity) };
+    }
     case "ai/keys": {
       const rows = await env.DB.prepare(
         `SELECT * FROM ai_api_credentials ORDER BY priority ASC, created_at ASC LIMIT 100`
@@ -8102,6 +8656,7 @@ async function dashboardApiSection(env, identity, section, url) {
       }));
     }
     case "security/overview": {
+      const emergencyStop = await getEmergencyStop(env);
       const [sessions, securityEvents, audit] = await Promise.all([
         env.DB.prepare(
           `SELECT token_hash, platform, platform_user_id, created_at, expires_at, last_used_at
@@ -8148,6 +8703,7 @@ async function dashboardApiSection(env, identity, section, url) {
           providerId: row.provider_id,
           details: safeJsonParse(row.details_json, {})
         })),
+        emergencyStop,
         configChecks
       };
     }
@@ -8273,926 +8829,6 @@ async function dashboardOverview(env, identity) {
   };
 }
 
-function dashboardHtml(authorized) {
-  const body = authorized ? `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<title>Personal Automation Hub — Control Center</title>
-<style>
-:root{--bg:#0e131f;--card:#161d2e;--card2:#1c2540;--text:#e8ecf4;--muted:#8b96ab;--accent:#4f8cff;--ok:#2ecc71;--warn:#e6a23c;--bad:#e05252;--radius:.7rem}
-*{box-sizing:border-box;margin:0;padding:0}
-body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.55}
-a{color:var(--accent)}
-button{font:inherit}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.layout{display:flex;min-height:100vh}
-aside{width:230px;flex:0 0 auto;background:var(--card);padding:1rem .7rem;display:flex;flex-direction:column;gap:.15rem;position:sticky;top:0;height:100vh;overflow-y:auto}
-aside h1{font-size:1rem;padding:.2rem .4rem 1rem}
-aside .health{font-size:.72rem;color:var(--muted);padding:.1rem .4rem .8rem;cursor:pointer;background:none;border:0;text-align:left}
-aside nav{display:flex;flex-direction:column;gap:.1rem}
-aside nav button{display:flex;align-items:center;gap:.5rem;padding:.45rem .6rem;border:0;border-radius:.45rem;background:transparent;color:var(--text);font-size:.85rem;cursor:pointer;text-align:left}
-aside nav button:hover{background:var(--card2)}
-aside nav button.active{background:var(--accent);color:#fff}
-main{flex:1 1 auto;min-width:0;padding:1rem;max-width:1100px;margin:0 auto;width:100%}
-main header{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;padding:.2rem 0 1rem}
-main h2{font-size:1.15rem;flex:1 1 auto}
-.hbtn{padding:.4rem .8rem;border:0;border-radius:.5rem;background:var(--card);color:var(--text);font-size:.8rem;cursor:pointer}
-.hbtn:hover{background:var(--card2)}
-#toast{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);max-width:min(92vw,34rem);background:var(--card2);border-radius:.6rem;padding:.7rem 1rem;font-size:.85rem;display:none;z-index:10;box-shadow:0 .3rem 1.2rem rgba(0,0,0,.5)}
-#toast.error{color:var(--bad)}
-.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:.6rem;padding-bottom:1rem}
-.stat{background:var(--card);border-radius:var(--radius);padding:.8rem}
-.stat .num{font-size:1.35rem;font-weight:700}
-.stat .label{color:var(--muted);font-size:.72rem}
-.tablewrap{overflow-x:auto;background:var(--card);border-radius:var(--radius)}
-table{width:100%;border-collapse:collapse;font-size:.82rem;min-width:540px}
-th,td{text-align:left;padding:.5rem .6rem;border-bottom:1px solid #222b40;vertical-align:top}
-th{color:var(--muted);font-weight:600;font-size:.7rem;text-transform:uppercase}
-.badge{display:inline-block;padding:.08rem .5rem;border-radius:1rem;font-size:.7rem;font-weight:600}
-.b-ok{background:rgba(46,204,113,.15);color:var(--ok)}
-.b-warn{background:rgba(230,162,60,.15);color:var(--warn)}
-.b-bad{background:rgba(224,82,82,.15);color:var(--bad)}
-.b-muted{background:rgba(139,150,171,.15);color:var(--muted)}
-.b-info{background:rgba(79,140,255,.15);color:var(--accent)}
-.rowbtns button{margin:.15rem .25rem .15rem 0;padding:.28rem .6rem;border:0;border-radius:.45rem;font-size:.72rem;cursor:pointer;color:#fff}
-.r-ok{background:var(--ok)}.r-bad{background:var(--bad)}.r-warn{background:var(--warn)}.r-accent{background:var(--accent)}.r-muted{background:#4a556c}
-.note{color:var(--muted);font-size:.78rem;padding:.5rem 0}
-.loading,.err{padding:1.2rem;color:var(--muted);font-size:.9rem}
-.err{color:var(--bad)}
-form.card{background:var(--card);border-radius:var(--radius);padding:1rem;display:grid;gap:.7rem;margin-bottom:1rem}
-form.card .row{display:grid;gap:.7rem;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
-label{font-size:.78rem;color:var(--muted);display:block;padding-bottom:.2rem}
-input,select{width:100%;padding:.5rem .6rem;border-radius:.5rem;border:1px solid #2a3550;background:#0d1322;color:var(--text);font-size:.85rem}
-textarea{width:100%;min-height:3.2rem;padding:.5rem .6rem;border-radius:.5rem;border:1px solid #2a3550;background:#0d1322;color:var(--text);font-size:.85rem;resize:vertical}
-.submit{justify-self:start;padding:.5rem 1rem;border:0;border-radius:.5rem;background:var(--accent);color:#fff;font-size:.85rem;cursor:pointer}
-.submit.danger{background:var(--bad)}
-.pager{display:flex;gap:.5rem;align-items:center;padding:.6rem 0}
-.pager button{padding:.3rem .8rem;border:0;border-radius:.45rem;background:var(--card);color:var(--text);cursor:pointer;font-size:.8rem}
-.pager button:disabled{opacity:.4;cursor:default}
-.switch{display:inline-flex;align-items:center;gap:.4rem}
-@media (max-width:900px){
-  .layout{flex-direction:column}
-  aside{width:100%;height:auto;position:static;padding:.5rem}
-  aside h1{padding:.4rem .4rem .6rem}
-  aside .health{padding-bottom:.6rem}
-  aside nav{flex-direction:row;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:.4rem}
-  aside nav button{white-space:nowrap;flex:0 0 auto}
-  main{padding:.6rem}
-  th,td{padding:.4rem .35rem;font-size:.74rem}
-}
-</style>
-</head>
-<body>
-<div class="layout">
-<aside>
-  <h1>Automation Hub</h1>
-  <button class="health" id="globalHealth" title="Global system health">● health: checking…</button>
-  <nav id="nav" aria-label="Dashboard sections"></nav>
-</aside>
-<main>
-  <header>
-    <h2 id="sectionTitle">Overview</h2>
-    <button class="hbtn" id="refreshBtn" title="Reload the current section">Refresh</button>
-  </header>
-  <div id="content" aria-live="polite"><div class="loading">Loading…</div></div>
-</main>
-</div>
-<div id="toast" role="status"></div>
-<script>
-"use strict";
-const SECTIONS = [
-  ["overview","Overview"],
-  ["ai","AI Control Center"],
-  ["keys","API Key Manager"],
-  ["provider-health","Provider Health"],
-  ["models","Model Manager"],
-  ["automations","Automations"],
-  ["plans","Plans"],
-  ["schedules","Schedules"],
-  ["runs","Execution Runs"],
-  ["memory","Memory"],
-  ["knowledge","Knowledge Base"],
-  ["graph","Knowledge Graph"],
-  ["goals","Goals"],
-  ["tasks","Tasks"],
-  ["research","Research"],
-  ["files","File Intelligence"],
-  ["images","Image Intelligence"],
-  ["voice","Voice Settings"],
-  ["usage","Usage Analytics"],
-  ["analytics","Analytics & Insights"],
-  ["alerts","Notification Center"],
-  ["security","Security Center"],
-  ["backup","Backup and Recovery"],
-  ["skills","Skills & Agents"],
-  ["settings","Settings"],
-  ["monitoring","System Logs"]
-];
-const NAV_TARGETS = {
-  overview:"overview", ai:"ai/routing", keys:"ai/keys", "provider-health":"ai/health",
-  models:"ai/models", automations:"plans", plans:"plans", schedules:"schedules",
-  runs:"runs", memory:"memory", knowledge:"knowledge", graph:"graph", goals:"goals", tasks:"tasks",
-  research:"research", files:"files", images:"images", voice:"voice/settings",
-  usage:"usage", analytics:"analytics", alerts:"alerts", security:"security/overview",
-  backup:"backups", skills:"skills", settings:"settings", monitoring:"monitoring/summary"
-};
-let current = "overview";
-let page = 1;
-let inflight = null;
-
-const nav = document.getElementById("nav");
-for (const [id, label] of SECTIONS) {
-  const b = document.createElement("button");
-  b.textContent = label;
-  b.dataset.section = id;
-  b.setAttribute("aria-label", label);
-  nav.appendChild(b);
-}
-function renderNav(){
-  [...nav.children].forEach(b => b.classList.toggle("active", b.dataset.section === current));
-  document.getElementById("sectionTitle").textContent =
-    (SECTIONS.find(s => s[0] === current) || ["","Overview"])[1];
-}
-function esc(v){ return String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
-function toast(text, isError){
-  const t = document.getElementById("toast");
-  t.textContent = text;
-  t.className = isError ? "error" : "";
-  t.style.display = "block";
-  clearTimeout(t._timer);
-  t._timer = setTimeout(() => { t.style.display = "none"; }, 4500);
-}
-async function api(path, options = {}, body){
-  const headers = { "X-Hub-CSRF": "1" };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (inflight) inflight.abort();
-  inflight = new AbortController();
-  const response = await fetch("/dashboard/api/" + path, {
-    ...options, headers, credentials: "same-origin",
-    signal: inflight.signal,
-    body: body !== undefined ? JSON.stringify(body) : undefined
-  });
-  inflight = null;
-  if (response.status === 401) {
-    throw Object.assign(new Error("Session expired. Generate a new link with /dashboard in chat."), { unauthorized: true });
-  }
-  const data = await response.json().catch(() => ({
-    ok: false, error: { code: "invalid_response", message: "Invalid server response" }
-  }));
-  if (!data.ok) {
-    const detail = typeof data.error === "string"
-      ? data.error
-      : (data.error?.message || "Request failed");
-    throw new Error(detail + (data.error?.code ? " (code: " + data.error.code + ")" : ""));
-  }
-  return data;
-}
-async function post(path, body){
-  try {
-    return await api(path, { method: "POST" }, body);
-  } catch (error) {
-    if (error.unauthorized) { toast(error.message, true); return null; }
-    toast(error.message, true);
-    return null;
-  }
-}
-function confirmDialog(question){
-  return window.confirm(question);
-}
-function badge(status){
-  const map = {succeeded:"b-ok",valid:"b-ok",approved:"b-ok",active:"b-ok",done:"b-ok",ok:"b-ok",verified:"b-ok",
-    enabled:"b-ok",queued:"b-warn",running:"b-warn",awaiting_approval:"b-warn",pending:"b-warn",open:"b-warn",
-    rate_limited:"b-warn",untested:"b-warn",degraded:"b-warn",warning:"b-warn",
-    paused:"b-muted",disabled:"b-muted",unknown:"b-muted",dismissed:"b-muted",info:"b-info",
-    failed:"b-bad",invalid:"b-bad",rejected:"b-bad",cancelled:"b-bad",expired:"b-bad",dropped:"b-bad",quarantined:"b-bad",critical:"b-bad"};
-  return '<span class="badge ' + (map[status] || "b-muted") + '">' + esc(status) + "</span>";
-}
-function when(value){ return value ? String(value).replace("T"," ").slice(0,16) + " UTC" : "—"; }
-function statsGrid(items, data){
-  return '<div class="stats">' + items.map(([label,key]) =>
-    '<div class="stat"><div class="num">' + esc(data[key] ?? 0) + '</div><div class="label">' + label + "</div></div>"
-  ).join("") + "</div>";
-}
-function table(head, rows){
-  return '<div class="tablewrap"><table>' +
-    "<tr>" + head.map(h => "<th>" + h + "</th>").join("") + "</tr>" +
-    rows.map(r => "<tr>" + r.map(c => "<td>" + c + "</td>").join("") + "</tr>").join("") +
-    "</table></div>";
-}
-function emptyNote(text){ return '<p class="note">' + esc(text) + "</p>"; }
-
-// ---------------------------- renderers ----------------------------
-function renderOverview(d){
-  let html = statsGrid([
-    ["Active automations","activePlans"],["Awaiting approval","pendingPlans"],["Active schedules","activeSchedules"],
-    ["Succeeded runs","succeededRuns"],["Failed runs","failedRuns"],["Memories","memories"],
-    ["Open tasks","openTasks"],["Active goals","activeGoals"],["Knowledge docs","knowledgeDocs"]
-  ], d);
-  html += d.nextRun
-    ? '<p class="note">Next run: ' + esc(d.nextRun.title) + " at " + when(d.nextRun.at) + "</p>"
-    : emptyNote("No upcoming scheduled runs.");
-  html += emptyNote("Everything here is live data. Approvals, pausing and key management live in their own sections.");
-  return html;
-}
-function renderAi(metrics){
-  const m = metrics || {};
-  return statsGrid([
-    ["Total keys","totalKeys"],["Enabled","enabledKeys"],["Healthy","healthyKeys"],
-    ["Invalid","invalidKeys"],["Quarantined","quarantinedKeys"],["Untested","untestedKeys"],
-    ["Requests today","requestsToday"],["Prompt tokens today","promptTokensToday"],
-    ["Completion tokens today","completionTokensToday"],["Failures today","failuresToday"],
-    ["Failovers today","failoversToday"]
-  ], m);
-}
-function renderKeys(d){
-  if (!Array.isArray(d) || !d.length) return emptyNote("No API keys stored. Add one below — it is encrypted before it is saved and never shown again.");
-  return table(
-    ["Key","Provider","Status","Priority","Requests","Errors","Last used","Actions"],
-    d.map(k => [
-      "<b>" + esc(k.name) + "</b><br><span class='note'>" + esc(k.maskedHint) + "</span>",
-      esc(k.providerId),
-      badge(k.status) + (k.enabled ? "" : ' <span class="badge b-muted">disabled</span>'),
-      esc(k.priority),
-      esc(k.requestCount), esc(k.errorCount), when(k.lastUsedAt),
-      '<span class="rowbtns">' +
-      '<button class="r-accent" data-act="test" data-id="' + esc(k.id) + '">Test</button>' +
-      (k.enabled
-        ? '<button class="r-warn" data-act="disable" data-id="' + esc(k.id) + '">Disable</button>'
-        : '<button class="r-ok" data-act="enable" data-id="' + esc(k.id) + '">Enable</button>') +
-      '<button class="r-bad" data-act="delete" data-id="' + esc(k.id) + '">Delete</button>' +
-      "</span>"
-    ])
-  );
-}
-function renderProviderHealth(d){
-  const p = table(["Provider","Status","Keys","Healthy"], (d.providers || []).map(prov => [
-    esc(prov.display_name) + "<br><span class='note'>" + esc(prov.base_url) + "</span>",
-    badge(prov.status), esc(prov.keyCount), esc(prov.healthyKeys)
-  ]));
-  const k = table(["Key","Status","Avg latency","Rate-limited until","Last tested","Last error"], (d.keys || []).map(key => [
-    esc(key.name) + " <span class='note'>" + esc(key.maskedHint) + "</span>",
-    badge(key.status), key.avgLatencyMs ? esc(key.avgLatencyMs) + "ms" : "—",
-    key.rateLimitedUntil && key.rateLimitedUntil > new Date().toISOString() ? when(key.rateLimitedUntil) : "—",
-    when(key.lastTestedAt), esc((key.lastError || "").slice(0, 80))
-  ]));
-  return (d.providers || []).length ? p + k : emptyNote("No providers configured.");
-}
-function renderModels(d){
-  const catalog = d.catalog || {};
-  const providers = Object.keys(catalog);
-  if (!providers.length) return emptyNote("No models recorded yet. Models are discovered when a key is tested — never invented.");
-  return providers.map(provider =>
-    table(["Model","Seen"], catalog[provider].map(entry => [esc(entry.model), when(entry.seenAt)])) +
-    '<p class="note">Provider: ' + esc(provider) + "</p>"
-  ).join("");
-}
-function renderPlans(d, sectionId){
-  if (!Array.isArray(d) || !d.length) return emptyNote("No plans yet. Create one in Automations, or ask in chat: \\"Remind me every evening at 6 to review my tasks\\".");
-  return table(["Plan","Status","Schedule","Actions"], d.map(p => [
-    "<b>" + esc(p.title) + "</b>" + (p.description ? "<br><span class='note'>" + esc(p.description.slice(0,100)) + "</span>" : "") +
-    "<br><span class='note'>" + esc(p.id) + "</span>",
-    badge(p.status),
-    esc(p.trigger) + "<br><span class='note'>" + (p.actions || []).map(a => esc(a)).join("; ") + "</span>",
-    '<span class="rowbtns">' +
-    (p.status === "awaiting_approval"
-      ? '<button class="r-ok" data-act="approve" data-id="' + esc(p.id) + '">Approve</button> <button class="r-bad" data-act="reject" data-id="' + esc(p.id) + '">Reject</button>'
-      : p.status === "approved"
-        ? '<button class="r-warn" data-act="pause" data-id="' + esc(p.id) + '">Pause</button> <button class="r-bad" data-act="cancel" data-id="' + esc(p.id) + '">Cancel</button> <button class="r-muted" data-act="duplicate" data-id="' + esc(p.id) + '">Duplicate</button>'
-        : '<button class="r-muted" data-act="duplicate" data-id="' + esc(p.id) + '">Duplicate</button>') +
-    "</span>"
-  ]));
-}
-function renderSchedules(d){
-  if (!Array.isArray(d) || !d.length) return emptyNote("No active schedules. Approve a plan to create one.");
-  return table(["Automation","Kind","Timezone","Next run","Status"], d.map(s => [
-    esc(s.title), esc(s.schedule_kind), esc(s.timezone),
-    s.next_run_at ? when(s.next_run_at) : "—", badge(s.status)
-  ]));
-}
-function renderRuns(d){
-  if (!Array.isArray(d) || !d.length) return emptyNote("No execution runs on this page.");
-  const t = table(["Run","Status","Attempts","Created","Last error"], d.map(r => [
-    "<span class='note'>" + esc(r.id) + "</span>", badge(r.status),
-    esc(r.attempt_count) + "/" + esc(r.max_attempts),
-    when(r.created_at), esc((r.last_error || "").slice(0, 110))
-  ]));
-  return t + '<div class="pager">' +
-    '<button id="prevPage" ' + (page <= 1 ? "disabled" : "") + '>&#8592; Newer</button>' +
-    '<button id="nextPage" ' + (d.length < 25 ? "disabled" : "") + '>Older &#8594;</button>' +
-    '<span class="note">Page ' + page + " · 25 per page</span></div>";
-}
-function renderMemory(d){
-  if (!Array.isArray(d) || !d.length) return emptyNote("No memories saved. Use /remember in chat.");
-  return table(["Key","Value","Category","Updated"], d.map(m => [
-    esc(m.memory_key), esc(String(m.memory_value).slice(0, 200)), esc(m.category), when(m.updated_at)
-  ]));
-}
-function renderKnowledge(d){
-  if (!Array.isArray(d) || !d.length) return emptyNote("No knowledge documents. Save with /kb save <title>: <content>.");
-  return table(["Title","Type","Updated"], d.map(k => [esc(k.title), esc(k.source_type), when(k.updated_at)]));
-}
-function renderGoals(d){
-  if (!Array.isArray(d) || !d.length) return emptyNote("No goals. Create with /goal add <title>.");
-  return table(["Goal","Priority","Target","Status"], d.map(g => [
-    esc(g.title), esc(g.priority), esc(g.target_date || "—"), badge(g.status)
-  ]));
-}
-function renderTasks(d){
-  if (!Array.isArray(d) || !d.length) return emptyNote("No tasks. Create with /task add <title>.");
-  return table(["Task","Due","Status","Priority"], d.map(t => [
-    esc(t.title), t.due_at ? when(t.due_at) : "—", badge(t.status),
-    esc("I" + (t.importance || 3) + "/U" + (t.urgency || 3))
-  ]));
-}
-function renderResearch(d){
-  if (!Array.isArray(d) || !d.length) return emptyNote("No research reports yet. Start one below — it runs in the background and delivers to your chat.");
-  return table(["Topic","Status","Created"], d.map(r => [esc(r.topic), badge(r.status), when(r.created_at)]));
-}
-function renderUsage(d){
-  const u = table(["Day","Purpose","Model","Prompt tokens","Completion tokens","Calls"], (d.dailyUsage || []).map(row => [
-    esc(row.day), esc(row.purpose), esc(row.model), esc(row.prompt_tokens), esc(row.completion_tokens), esc(row.calls)
-  ]));
-  return (d.dailyUsage || []).length ? u : emptyNote("No AI usage recorded in the last 7 days.") +
-    '<p class="note">' + esc(d.costNote || "") + "</p>";
-}
-function renderAlerts(d){
-  const prefs = (d && d.prefs) || [];
-  let html = "";
-  if (Array.isArray(d) ? d.length : false) {
-    html += table(["Severity","Kind","Message","Created"], d.map(a => [
-      badge(a.severity), esc(a.kind), esc(String(a.message).slice(0, 160)), when(a.created_at)
-    ]));
-  } else {
-    html += emptyNote("No alerts recorded.");
-  }
-  return html;
-}
-function renderSecurity(d){
-  let html = table(["Config check","Status"], (d.configChecks || []).map(c => [esc(c.name), badge(c.status)]));
-  html += "<p class='note'>Active sessions</p>";
-  html += (d.sessions || []).length
-    ? table(["Session","Platform","User","Expires","Last used"], d.sessions.map(s => [
-        "<span class='note'>" + esc(s.id) + "</span>", esc(s.platform), esc(s.platformUserId), when(s.expiresAt), when(s.lastUsedAt)
-      ]))
-    : emptyNote("No active sessions.");
-  html += "<p class='note'>Recent security events</p>";
-  html += (d.securityEvents || []).length
-    ? table(["When","Event","Details"], d.securityEvents.map(e => [
-        when(e.created_at), esc(e.kind), esc(String(JSON.stringify(e.details_json)).slice(0, 90))
-      ]))
-    : emptyNote("No security events.");
-  html += "<p class='note'>API key audit history</p>";
-  html += (d.credentialAudit || []).length
-    ? table(["When","Actor","Action","Provider"], d.credentialAudit.map(e => [
-        when(e.createdAt), esc(e.actor), esc(e.action), esc(e.providerId || "—")
-      ]))
-    : emptyNote("No credential changes recorded.");
-  html += '<button class="hbtn" data-act="revoke-sessions" style="margin-top:.6rem">Revoke all dashboard sessions</button>';
-  return html;
-}
-function renderBackups(d){
-  if (!Array.isArray(d) || !d.length) return emptyNote("No backups yet. Create one below — it is verified before being marked successful.");
-  return table(["Created","Status","Size","Checksum","Download"], d.map(b => [
-    when(b.created_at),
-    badge(b.verified === 1 ? "verified" : b.status),
-    Math.round(b.size_bytes / 1024) + " KB",
-    "<span class='note'>" + esc(String(b.checksum || "").slice(0, 16)) + "…</span>",
-    '<a href="/dashboard/api/backups/download?id=' + encodeURIComponent(b.id) + '">Download</a>'
-  ]));
-}
-function renderFiles(d){
-  if (!Array.isArray(d) || !d.length) return emptyNote("No files processed yet. Send a document to the Telegram bot (PDF, DOCX, XLSX, TXT, CSV, JSON, Markdown) — extraction runs locally in the Worker, then ask /file <id> <question> in chat.");
-  return table(["File","Status","Type","Size","Chars","Chunks","Created"], d.map(f => [
-    "<b>" + esc(f.title || f.file_name) + "</b><br><span class='note'>" + esc(f.id) + "</span>",
-    badge(f.status), esc(f.mime_type), Math.round(f.size_bytes/1024) + " KB",
-    esc(f.extracted_chars), esc(f.chunk_count), when(f.created_at)
-  ]));
-}
-function renderGraph(d){
-  const s = d.stats || {};
-  let html = statsGrid([["Entities","entities"],["Relationships","relationships"]], s);
-  html += '<form class="card" id="graphForm"><div class="row">' +
-    '<div><label for="gq">Search the graph</label><input id="gq" maxlength="80" placeholder="project name, person, topic"></div></div>' +
-    '<button class="submit" type="submit">Search</button>' +
-    '<p class="note">Every entity records its source (knowledge document, research report or uploaded file).</p></form>';
-  if (Array.isArray(d.searchResults) && d.searchResults.length) {
-    html += table(["Entity","Kind","Source","Related"], d.searchResults.map(e => [
-      "<b>" + esc(e.name) + "</b>", esc(e.kind), esc(e.source),
-      esc((e.related || []).join("; ") || "—")
-    ]));
-  }
-  return html;
-}
-function renderImages(d){
-  let html = statsGrid([["Vision calls (recorded)","calls"],["Avg latency","avgLatencyMs"]], {
-    calls: d.calls ?? 0, avgLatencyMs: d.avgLatencyMs ?? "—"
-  });
-  html += table(["Setting","Value"], [
-    ["Vision model", d.visionModel ? esc(d.visionModel) : "not configured"],
-    ["Status", d.visionConfigured ? badge("ok") : '<span class="badge b-warn">not configured</span>'],
-    ["Policy", esc(d.configuredNote)]
-  ]);
-  return html;
-}
-function renderVoice(d){
-  let html = table(["Setting","Value"], [
-    ["Voice replies", d.voiceReplies ? "on" : "off"],
-    ["Language", esc(d.language)],
-    ["Speed", esc(d.speed) + "x"],
-    ["Transcription model (Groq free tier)", esc(d.transcriptionModel)],
-    ["TTS endpoint", d.ttsConfigured ? badge("ok") : '<span class="badge b-warn">not configured (self-hosted, VOICE_TTS_BASE_URL)</span>'],
-    ["Vision model", d.visionModel ? esc(d.visionModel) : "not configured"]
-  ]);
-  html += '<form class="card" id="voiceForm"><div class="row">' +
-    '<div><label for="vReplies">Voice replies</label><select id="vReplies"><option value="on"' + (d.voiceReplies ? " selected" : "") + '>on</option><option value="off"' + (!d.voiceReplies ? " selected" : "") + '>off</option></select></div>' +
-    '<div><label for="vLang">Language (Whisper)</label><input id="vLang" maxlength="8" placeholder="auto" value="' + esc(d.language) + '"></div>' +
-    '<div><label for="vSpeed">Speed (0.5–2.0)</label><input id="vSpeed" type="number" min="0.5" max="2" step="0.1" value="' + esc(d.speed) + '"></div>' +
-    '</div><button class="submit" type="submit">Save voice settings</button>' +
-    '<p class="note">Spoken replies require a self-hosted TTS endpoint (Kokoro-82M / Indic-TTS on your own machine — see VOICE.md). Without it, replies always stay in text; transcription works independently.</p></form>';
-  return html;
-}
-function renderAnalytics(d){
-  const r = d.automationRuns7d || {};
-  let html = statsGrid([
-    ["Runs 7d","total"],["Succeeded 7d","succeeded"],["Failed 7d","failed"],
-    ["Success rate","successRateText"],["Tokens 7d","tokens7d"],
-    ["Research 7d","researchReports7d"],["Tasks done 7d","tasksCompleted7d"],
-    ["Memories added 7d","memoriesAdded7d"],["Queue avg","queueMsText"]
-  ], {
-    total: r.total ?? 0, succeeded: r.succeeded ?? 0, failed: r.failed ?? 0,
-    successRateText: r.successRate === null || r.successRate === undefined ? "—" : r.successRate + "%",
-    tokens7d: d.tokens7d ?? 0, researchReports7d: d.researchReports7d ?? 0,
-    tasksCompleted7d: d.tasksCompleted7d ?? 0, memoriesAdded7d: d.memoriesAdded7d ?? 0,
-    queueMsText: (d.queueAvgMs ?? 0) + "ms"
-  });
-  if ((d.tokensByPurpose || []).length) {
-    html += table(["Purpose","Tokens","Calls"], d.tokensByPurpose.map(row => [
-      esc(row.purpose), esc(row.tokens), esc(row.calls)
-    ]));
-  }
-  html += emptyNote(esc(d.forecastNote || ""));
-  return html;
-}
-function renderSkills(d){
-  let html = table(["Skill","Version","Risk","Required integrations","Actions"], (d.skills || d).map(skill => [
-    "<b>" + esc(skill.name) + "</b><br><span class='note'>" + esc(skill.description) + "</span>" +
-    (skill.enabled ? "" : ' <span class="badge b-muted">disabled</span>'),
-    esc(skill.version), badge(skill.risk_level === "low" ? "ok" : skill.risk_level),
-    esc((skill.requiredIntegrations || []).join(", ") || "—"),
-    '<span class="rowbtns"><button class="' + (skill.enabled ? "r-warn" : "r-ok") + '" data-act="skill-toggle" data-id="' + esc(skill.name) + '" data-on="' + (skill.enabled ? "false" : "true") + '">' + (skill.enabled ? "Disable" : "Enable") + "</button></span>"
-  ]));
-  if (Array.isArray(d.agents)) {
-    html += "<p class='note'>AI agents</p>" + table(["Agent","Role","Tools","Budget/request"], d.agents.map(agent => [
-      "<b>" + esc(agent.name) + "</b>", esc(agent.role),
-      esc(agent.tools.join(", ")), esc(agent.modelBudgetPerRequest)
-    ]));
-  }
-  return html;
-}
-function renderSettings(d){
-  const rows = Array.isArray(d) ? d : [];
-  return rows.length
-    ? table(["Setting","Value","Updated"], rows.map(s => [esc(s.key), esc(s.value), when(s.updated_at)]))
-    : emptyNote("No settings stored yet.");
-}
-function renderMonitoring(d){
-  let html = statsGrid([
-    ["Errors 24h","errors24h"],["Warnings 24h","warnings24h"],["Telegram errors 24h","telegramErrors24h"],
-    ["Failed runs 24h","failedRuns24h"],["Queued runs","queuedRuns"],["Rate limits 24h","rateLimitEvents24h"],
-    ["Failovers 7d","providerFailures7d"]
-  ], d);
-  const latency = d.providerLatency || [];
-  if (latency.length) {
-    html += table(["Provider","Avg latency","Requests"], latency.map(l => [
-      esc(l.provider_id), Math.round(Number(l.latency) || 0) + "ms", esc(l.requests)
-    ]));
-  }
-  html += '<div id="eventsHere"></div>';
-  return html;
-}
-
-// ---------------------------- forms ----------------------------
-function keysForm(){
-  return '<form class="card" id="addKeyForm">' +
-    '<div class="row">' +
-    '<div><label for="kProvider">Provider</label><select id="kProvider" required><option value="groq">Groq</option><option value="openai">OpenAI</option></select></div>' +
-    '<div><label for="kName">Key name</label><input id="kName" maxlength="60" placeholder="Groq primary" required></div>' +
-    '<div><label for="kKey">API key</label><input id="kKey" type="password" autocomplete="off" placeholder="gsk_…" required></div>' +
-    "</div>" +
-    '<div class="row">' +
-    '<div><label for="kModel">Default model (optional)</label><input id="kModel" maxlength="120" placeholder="openai/gpt-oss-120b"></div>' +
-    '<div><label for="kPriority">Priority (0 = highest)</label><input id="kPriority" type="number" min="0" max="1000" value="100"></div>' +
-    '<div><label for="kTest">Test after saving</label><select id="kTest"><option value="yes">Yes</option><option value="no">No</option></select></div>' +
-    "</div>" +
-    '<button class="submit" type="submit">Add key (encrypted)</button>' +
-    '<p class="note">The key is encrypted with AES-256-GCM before it is stored and never displayed again. Nothing is sent through Telegram.</p>' +
-    "</form>";
-}
-function automationForm(){
-  return '<form class="card" id="addPlanForm">' +
-    '<div class="row">' +
-    '<div><label for="pTitle">Title</label><input id="pTitle" maxlength="80" required placeholder="Evening review"></div>' +
-    '<div><label for="pDesc">Description</label><input id="pDesc" maxlength="200" placeholder="Sends my evening summary"></div>' +
-    "</div>" +
-    '<div class="row">' +
-    '<div><label for="pKind">Schedule kind</label><select id="pKind"><option>daily</option><option>weekdays</option><option>weekly</option><option>monthly</option><option>once</option></select></div>' +
-    '<div><label for="pTime">Time (HH:MM local)</label><input id="pTime" placeholder="18:00" value="18:00"></div>' +
-    '<div><label for="pDate">Date (once only, YYYY-MM-DD)</label><input id="pDate" placeholder="2026-12-24"></div>' +
-    '<div><label for="pTz">Timezone (IANA)</label><input id="pTz" placeholder="Asia/Kolkata" value="Asia/Kolkata"></div>' +
-    "</div>" +
-    '<div><label for="pActions">Actions (JSON list — validated server-side)</label><textarea id="pActions">[{"type":"report_generate","sections":["evening"]},{"type":"telegram_notify"}]</textarea></div>' +
-    '<button class="submit" type="submit">Create plan</button>' +
-    '<p class="note">Every plan is created "awaiting approval" — nothing runs until you approve it in the Plans section. Actions are validated against the server-side registry.</p>' +
-    "</form>";
-}
-function researchForm(){
-  return '<form class="card" id="researchForm">' +
-    '<div class="row"><div><label for="rTopic">Research topic</label><input id="rTopic" maxlength="200" required placeholder="latest developments in fusion energy"></div></div>' +
-    '<button class="submit" type="submit">Start background research</button>' +
-    '<p class="note">Runs asynchronously; the cited report is delivered to your chat when ready.</p></form>';
-}
-function settingsForm(){
-  return '<form class="card" id="settingsForm">' +
-    '<div class="row">' +
-    '<div><label for="sMorning">Morning briefing time (HH:MM)</label><input id="sMorning" placeholder="08:00"></div>' +
-    '<div><label for="sEvening">Evening summary time (HH:MM)</label><input id="sEvening" placeholder="19:00"></div>' +
-    '<div><label for="sTz">Default timezone (IANA)</label><input id="sTz" placeholder="Asia/Kolkata"></div>' +
-    '<div><label for="sProactive">Proactive agent</label><select id="sProactive"><option value="">—</option><option value="on">on</option><option value="off">off</option></select></div>' +
-    "</div>" +
-    '<button class="submit" type="submit">Save settings</button></form>';
-}
-function routingForm(d){
-  return '<form class="card" id="routingForm">' +
-    '<div class="row">' +
-    '<div><label for="rotSwitch">Automatic rotation</label><select id="rotSwitch"><option value="on"' + (d.autoRotationEnabled ? " selected" : "") + '>ON</option><option value="off"' + (!d.autoRotationEnabled ? " selected" : "") + '>OFF</option></select></div>' +
-    '<div><label for="rotStrategy">Strategy</label><select id="rotStrategy"><option value="priority-rr"' + (d.strategy === "priority-rr" ? " selected" : "") + '>Priority + round-robin</option><option value="strict-priority"' + (d.strategy === "strict-priority" ? " selected" : "") + '>Strict priority</option></select></div>' +
-    '<div><label for="softLimit">Daily soft token limit</label><input id="softLimit" type="number" min="1" placeholder="unlimited" value="' + esc(d.dailySoftTokenLimit || "") + '"></div>' +
-    '<div><label for="hardLimit">Daily hard token limit</label><input id="hardLimit" type="number" min="1" placeholder="unlimited" value="' + esc(d.dailyHardTokenLimit || "") + '"></div>' +
-    "</div>" +
-    '<button class="submit" type="submit">Save routing</button>' +
-    '<p class="note">Next eligible key: ' + (d.nextEligibleKey ? esc(d.nextEligibleKey.name) + " (" + esc(d.nextEligibleKey.maskedHint) + ")" : "none — legacy secret only") +
-    " · Rate-limited providers are never bypassed with another key of the same provider.</p></form>";
-}
-function alertsPrefsForm(prefs){
-  return '<form class="card" id="prefsForm"><div class="row">' +
-    prefs.map(p =>
-      '<div><label for="pref_' + esc(p.category) + '">' + esc(p.category) + '</label>' +
-      '<select id="pref_' + esc(p.category) + '" data-category="' + esc(p.category) + '">' +
-      '<option value="on"' + (p.enabled ? " selected" : "") + '>notify</option>' +
-      '<option value="off"' + (!p.enabled ? " selected" : "") + '>silent</option></select></div>'
-    ).join("") +
-    "</div><button class=\"submit\" type=\"submit\">Save notification preferences</button></form>";
-}
-
-// ---------------------------- section loader ----------------------------
-async function load(){
-  const content = document.getElementById("content");
-  content.innerHTML = '<div class="loading">Loading…</div>';
-  const target = NAV_TARGETS[current];
-  try {
-    const suffix = current === "runs" ? "?page=" + page : "";
-    const data = await api(target + suffix);
-    let html = "";
-    switch (current) {
-      case "overview": html = renderOverview(data.data); break;
-      case "ai": {
-        const [health, routing] = await Promise.all([
-          api("ai/health"), api("ai/routing")
-        ]);
-        html = renderAi(health.data.metrics) + routingForm(routing.data);
-        break;
-      }
-      case "keys": html = keysForm() + renderKeys(data.data); break;
-      case "provider-health": html = renderProviderHealth(data.data); break;
-      case "models": html = renderModels(data.data); break;
-      case "automations": html = automationForm() + renderPlans(data.data, current); break;
-      case "plans": html = renderPlans(data.data, current); break;
-      case "schedules": html = renderSchedules(data.data); break;
-      case "runs": html = renderRuns(data.data); break;
-      case "memory": html = renderMemory(data.data); break;
-      case "knowledge": html = renderKnowledge(data.data); break;
-      case "goals": html = renderGoals(data.data); break;
-      case "tasks": html = renderTasks(data.data); break;
-      case "research": html = researchForm() + renderResearch(data.data); break;
-      case "usage": html = renderUsage(data.data); break;
-      case "alerts": {
-        const [alerts, prefs] = await Promise.all([
-          api("alerts"), api("alerts/preferences")
-        ]);
-        html = alertsPrefsForm(prefs.data) + renderAlerts(alerts.data);
-        break;
-      }
-      case "security": html = renderSecurity(data.data); break;
-      case "backup": html = renderBackups(data.data) +
-        '<div style="padding:.4rem 0 .8rem"><button class="hbtn" data-act="backup-run">Create verified backup now</button></div>' +
-        '<form class="card" id="restoreForm"><div class="row">' +
-        '<div><label for="rbId">Backup id (restore)</label><input id="rbId" maxlength="40" placeholder="paste a backup id from the list"></div></div>' +
-        '<button class="submit" type="submit">Preview restore</button>' +
-        '<button class="submit danger" type="button" id="restoreConfirm" style="display:none;margin-left:.6rem">Confirm restore (merge)</button>' +
-        '<p class="note">Preview first. Restore merges data: plans come back as AWAITING APPROVAL, memories/goals/tasks merge, credentials never travel in backups.</p></form>' +
-        '<div id="restorePreview"></div>'; break;
-      case "settings": html = settingsForm() + renderSettings(data.data); break;
-      case "files": html = renderFiles(data.data); break;
-      case "graph": html = renderGraph(data.data); break;
-      case "images": html = renderImages(data.data); break;
-      case "voice": html = renderVoice(data.data); break;
-      case "analytics": html = renderAnalytics(data.data); break;
-      case "skills": {
-        const [skills, agents] = await Promise.all([api("skills"), api("agents")]);
-        html = renderSkills(skills.data);
-        html += "<p class='note'>AI agents</p>" + table(["Agent","Role","Tools","Model budget/request"], agents.data.map(agent => [
-          "<b>" + esc(agent.name) + "</b>", esc(agent.role), esc(agent.tools.join(", ")), esc(agent.modelBudgetPerRequest)
-        ]));
-        break;
-      }
-      case "monitoring": {
-        html = renderMonitoring(data.data);
-        content.innerHTML = html;
-        try {
-          const events = await api("monitoring/events?limit=30");
-          const holder = document.getElementById("eventsHere");
-          if (holder) {
-            holder.innerHTML = "<p class='note'>Recent events</p>" +
-              (events.data.length
-                ? table(["When","Level","Scope","Message"], events.data.map(e => [
-                    when(e.created_at), badge(e.level), esc(e.scope), esc(String(e.message).slice(0,110))
-                  ]))
-                : emptyNote("No events recorded."));
-          }
-        } catch { /* events are secondary */ }
-        return;
-      }
-    }
-    content.innerHTML = html;
-    bindSection();
-  } catch (error) {
-    if (error.unauthorized) {
-      content.innerHTML = '<div class="err">Session expired. Generate a new link with /dashboard in chat.</div>';
-      return;
-    }
-    content.innerHTML = '<div class="err">Could not load this section: ' + esc(error.message) + '</div>';
-  }
-}
-function bindSection(){
-  const pagerPrev = document.getElementById("prevPage");
-  if (pagerPrev) pagerPrev.onclick = () => { if (page > 1) { page -= 1; load(); } };
-  const pagerNext = document.getElementById("nextPage");
-  if (pagerNext) pagerNext.onclick = () => { page += 1; load(); };
-
-  const addKeyForm = document.getElementById("addKeyForm");
-  if (addKeyForm) addKeyForm.onsubmit = async event => {
-    event.preventDefault();
-    const result = await post("ai/keys", {
-      providerId: document.getElementById("kProvider").value,
-      name: document.getElementById("kName").value,
-      apiKey: document.getElementById("kKey").value,
-      defaultModel: document.getElementById("kModel").value || null,
-      priority: Number(document.getElementById("kPriority").value) || 100,
-      testNow: document.getElementById("kTest").value === "yes"
-    });
-    if (result) {
-      document.getElementById("kKey").value = "";
-      toast(result.message || "Key stored (encrypted).");
-      load();
-    }
-  };
-
-  const addPlanForm = document.getElementById("addPlanForm");
-  if (addPlanForm) addPlanForm.onsubmit = async event => {
-    event.preventDefault();
-    const kind = document.getElementById("pKind").value;
-    let actions;
-    try { actions = JSON.parse(document.getElementById("pActions").value); }
-    catch { toast("The actions list is not valid JSON.", true); return; }
-    const trigger = { kind, timezone: document.getElementById("pTz").value };
-    if (kind === "once") { trigger.runAt = document.getElementById("pDate").value + "T" + document.getElementById("pTime").value; }
-    else { trigger.time = document.getElementById("pTime").value; }
-    const result = await post("automations/create", {
-      title: document.getElementById("pTitle").value,
-      description: document.getElementById("pDesc").value,
-      trigger, actions
-    });
-    if (result) { toast(result.message); load(); }
-  };
-
-  const researchForm = document.getElementById("researchForm");
-  if (researchForm) researchForm.onsubmit = async event => {
-    event.preventDefault();
-    const result = await post("research/start", { topic: document.getElementById("rTopic").value });
-    if (result) { toast(result.message); document.getElementById("rTopic").value = ""; }
-  };
-
-  const settingsFormEl = document.getElementById("settingsForm");
-  if (settingsFormEl) settingsFormEl.onsubmit = async event => {
-    event.preventDefault();
-    const updates = {};
-    const map = { sMorning: "morning_briefing_time", sEvening: "evening_summary_time", sTz: "timezone", sProactive: "proactive_agent" };
-    for (const [field, key] of Object.entries(map)) {
-      const value = document.getElementById(field).value.trim();
-      if (value) updates[key] = value;
-    }
-    const result = await post("settings", { updates });
-    if (result) { toast("Settings saved."); load(); }
-  };
-
-  const graphFormEl = document.getElementById("graphForm");
-  if (graphFormEl) graphFormEl.onsubmit = async event => {
-    event.preventDefault();
-    const query = document.getElementById("gq").value.trim();
-    if (!query) return;
-    try {
-      const data = await api("graph?query=" + encodeURIComponent(query));
-      document.getElementById("content").innerHTML = renderGraph(data.data);
-      bindSection();
-    } catch (error) { toast(error.message, true); }
-  };
-
-  const voiceFormEl = document.getElementById("voiceForm");
-  if (voiceFormEl) voiceFormEl.onsubmit = async event => {
-    event.preventDefault();
-    const result = await post("voice/settings", {
-      voiceReplies: document.getElementById("vReplies").value === "on",
-      language: document.getElementById("vLang").value.trim() || "auto",
-      speed: Number(document.getElementById("vSpeed").value) || 1.0
-    });
-    if (result) { toast("Voice settings saved."); load(); }
-  };
-
-  const restoreFormEl = document.getElementById("restoreForm");
-  if (restoreFormEl) restoreFormEl.onsubmit = async event => {
-    event.preventDefault();
-    const backupId = document.getElementById("rbId").value.trim();
-    if (!backupId) return;
-    const result = await post("backups/preview", { backupId });
-    const holder = document.getElementById("restorePreview");
-    if (!result) return;
-    const preview = result.data || result;
-    if (!preview.counts) { toast("Preview failed.", true); return; }
-    holder.innerHTML = "<p class='note'>Restore preview</p>" + table(["Data","Count"], Object.entries(preview.counts).map(([k, v]) => [esc(k), esc(v)])) +
-      (preview.restoreBehavior || []).map(line => emptyNote(esc(line))).join("");
-    const confirmBtn = document.getElementById("restoreConfirm");
-    confirmBtn.style.display = "inline-block";
-    confirmBtn.onclick = async () => {
-      if (!confirmDialog("Restore this backup now (merge mode)? Plans return as awaiting approval.")) return;
-      const restoreResult = await post("backups/restore", { backupId, confirm: true });
-      if (restoreResult) { toast(restoreResult.message || "Restored."); load(); }
-    };
-  };
-
-  const routingFormEl = document.getElementById("routingForm");
-  if (routingFormEl) routingFormEl.onsubmit = async event => {
-    event.preventDefault();
-    const soft = document.getElementById("softLimit").value;
-    const hard = document.getElementById("hardLimit").value;
-    const result = await post("ai/routing", {
-      autoRotationEnabled: document.getElementById("rotSwitch").value === "on",
-      strategy: document.getElementById("rotStrategy").value,
-      dailySoftTokenLimit: soft ? Number(soft) : null,
-      dailyHardTokenLimit: hard ? Number(hard) : null
-    });
-    if (result) { toast("Routing configuration saved."); load(); }
-  };
-
-  const prefsFormEl = document.getElementById("prefsForm");
-  if (prefsFormEl) prefsFormEl.onsubmit = async event => {
-    event.preventDefault();
-    let allOk = true;
-    for (const select of prefsFormEl.querySelectorAll("select[data-category]")) {
-      const result = await post("alerts/preferences", {
-        category: select.dataset.category,
-        enabled: select.value === "on"
-      });
-      if (!result) allOk = false;
-    }
-    if (allOk) toast("Notification preferences saved.");
-  };
-}
-
-// ---------------------------- action delegation ----------------------------
-document.addEventListener("click", async event => {
-  const button = event.target.closest("button[data-act], button[data-section]");
-  if (!button) return;
-
-  if (button.dataset.section) {
-    current = button.dataset.section;
-    page = 1;
-    renderNav();
-    load();
-    return;
-  }
-
-  const id = button.dataset.id;
-  switch (button.dataset.act) {
-    case "approve": case "reject": case "pause": case "cancel": {
-      if (button.dataset.act === "cancel" &&
-          !confirmDialog("Cancel this automation permanently? The schedule stops immediately.")) return;
-      const result = await post("action", { action: button.dataset.act, planId: id });
-      if (result) { toast(result.message); load(); }
-      break;
-    }
-    case "duplicate": {
-      const result = await post("automations/duplicate", { planId: id });
-      if (result) { toast(result.message); load(); }
-      break;
-    }
-    case "test": {
-      toast("Testing key (one cheap request)…");
-      const result = await post("ai/keys/test", { credentialId: id });
-      if (result) { toast("Test result: " + result.label); load(); }
-      break;
-    }
-    case "enable": {
-      const result = await post("ai/keys/status", { credentialId: id, status: "enable" });
-      if (result) { toast("Key enabled."); load(); }
-      break;
-    }
-    case "disable": {
-      if (!confirmDialog("Disable this key? It will no longer be selected for AI requests.")) return;
-      const result = await post("ai/keys/status", { credentialId: id, status: "disable", confirm: true });
-      if (result) { toast("Key disabled."); load(); }
-      break;
-    }
-    case "delete": {
-      if (!confirmDialog("Delete this API key permanently? It can never be recovered or displayed again.")) return;
-      const result = await post("ai/keys/delete", { credentialId: id, confirm: true });
-      if (result) { toast(result.message); load(); }
-      break;
-    }
-    case "skill-toggle": {
-      const enable = button.dataset.on === "true";
-      if (!confirmDialog((enable ? "Enable" : "Disable") + " the '" + id + "' skill?")) return;
-      const result = await post("skills/toggle", { name: id, enabled: enable });
-      if (result) { toast("Skill " + (enable ? "enabled" : "disabled") + "."); load(); }
-      break;
-    }
-    case "revoke-sessions": {
-      if (!confirmDialog("Revoke all dashboard sessions (including this one)? You will need a new /dashboard link.")) return;
-      const result = await post("security/revoke-sessions", {});
-      if (result) { toast(result.message); setTimeout(() => location.reload(), 1200); }
-      break;
-    }
-    case "backup-run": {
-      if (!confirmDialog("Create and verify a backup now?")) return;
-      toast("Creating backup…");
-      const result = await post("backup/run", {});
-      if (result) { toast("Backup completed and verified (" + Math.round(result.sizeBytes / 1024) + " KB)."); load(); }
-      break;
-    }
-  }
-});
-document.getElementById("refreshBtn").onclick = () => load();
-document.getElementById("globalHealth").onclick = async () => {
-  try {
-    const response = await fetch("/health");
-    const data = await response.json();
-    const h = document.getElementById("globalHealth");
-    h.textContent = "● health: " + (data.ok ? "ok" : "degraded");
-    h.style.color = data.ok ? "var(--ok)" : "var(--bad)";
-  } catch {
-    document.getElementById("globalHealth").textContent = "● health: unreachable";
-  }
-};
-document.getElementById("globalHealth").click();
-
-nav.addEventListener("keydown", event => {
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    const buttons = [...nav.children];
-    const index = buttons.indexOf(document.activeElement);
-    if (index >= 0) {
-      event.preventDefault();
-      buttons[(index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length].focus();
-    }
-  }
-});
-renderNav();
-load();
-</script>
-</body>
-</html>` : `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Personal Automation Hub — Dashboard</title>
-<style>
-body{font-family:system-ui,sans-serif;background:#0e131f;color:#e8ecf4;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:1rem;}
-.card{max-width:34rem;background:#161d2e;border-radius:.8rem;padding:2rem;line-height:1.6;}
-</style>
-</head>
-<body>
-<div class="card">
-<h1>Personal Automation Hub</h1>
-<p>This control center requires a private session link.</p>
-<p>Open Telegram (or WhatsApp), send <b>/dashboard</b> to your hub bot, and open the link it replies with. The link exchanges for a short-lived secure session cookie automatically.</p>
-<p>Session links expire after 7 days and can be regenerated anytime — generating a new one invalidates the previous link.</p>
-</div>
-</body>
-</html>`;
-  return body;
-}
 
 // =====================================================================
 // USAGE METRICS (Phase 15)
@@ -9709,6 +9345,20 @@ async function encryptSecret(env, plaintext) {
 }
 
 async function decryptSecret(env, envelope) {
+  // Rotation support: try the current key first, then the configured
+  // previous key (AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS). See
+  // SECURITY.md "Rotating the encryption key".
+  try {
+    return await decryptSecretWithKey(env, envelope, env.AI_CREDENTIAL_ENCRYPTION_KEY);
+  } catch (error) {
+    if (env.AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS) {
+      return await decryptSecretWithKey(env, envelope, env.AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS);
+    }
+    throw error;
+  }
+}
+
+async function decryptSecretWithKey(env, envelope, encryptionKey) {
   const match = typeof envelope === "string" ? envelope.match(ENCRYPTION_ENVELOPE_PATTERN) : null;
   if (!match) {
     throw new Error("unsupported credential envelope");
@@ -10380,6 +10030,7 @@ async function selectCredential(env, { excludeIds = [], excludeProviders = [], p
            ${freeOnlyClause}
            AND (p.circuit_state IS NULL OR p.circuit_state != 'open'
                 OR p.circuit_opened_at IS NULL OR p.circuit_opened_at <= ?)
+           AND (p.quota_state IS NULL OR p.quota_state != 'exhausted')
            AND c.provider_id NOT IN (${excludeProviderList.map(() => "?").join(",") || "''"})
            ${excludeIdList.length ? `AND c.id NOT IN (${excludeIdList.map(() => "?").join(",")})` : ""}
            ${providerId ? "AND c.provider_id = ?" : ""}
@@ -11022,593 +10673,6 @@ async function credentialRequestsToday(env, credentialId) {
   return row?.c ?? 0;
 }
 
-// =====================================================================
-// V6 — FILE INTELLIGENCE ENGINE
-// =====================================================================
-//
-// Dependency-free document text extraction for the Worker (Phase 26).
-// TXT/MD/JSON/CSV are decoded natively. DOCX and XLSX are ZIP archives
-// parsed with an in-repo DEFLATE decoder (RFC 1951). PDF extraction is
-// best-effort over uncompressed and Flate-compressed text operators —
-// when nothing can be extracted (e.g. scanned PDFs) the failure is
-// reported honestly instead of pretending the document was read.
-//
-// Every path is bounded: input size, decompressed output size, entry
-// count and processing time (guards against zip bombs and malicious
-// archives).
-
-const FILE_LIMITS = {
-  MAX_UPLOAD_BYTES: 5 * 1024 * 1024,      // 5 MB per file
-  MAX_EXTRACTED_CHARS: 400000,             // hard cap on extracted text
-  MAX_DECOMPRESSED_BYTES: 20 * 1024 * 1024, // zip-bomb guard
-  MAX_ZIP_ENTRIES: 200,
-  CHUNK_SIZE: 1500,                        // chunking for QA retrieval
-  CHUNK_OVERLAP: 150
-};
-
-const TEXT_MIME_TYPES = new Set([
-  "text/plain", "text/markdown", "text/csv", "application/json",
-  "text/x-markdown", "application/x-yaml", "text/yaml", "text/html"
-]);
-const FILE_MIME_ALLOWLIST = new Set([
-  ...TEXT_MIME_TYPES,
-  "application/pdf",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document", // docx
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",       // xlsx
-  "application/zip" // inspected further: only docx/xlsx content is extracted
-]);
-
-// ---------------------------------------------------------------------
-// DEFLATE decoder (RFC 1951) — canonical-Huffman decode
-// ---------------------------------------------------------------------
-
-class DeflateBitReader {
-  constructor(bytes) {
-    this.bytes = bytes;
-    this.pos = 0;
-    this.bitBuf = 0;
-    this.bitCount = 0;
-  }
-
-  readBit() {
-    if (this.bitCount === 0) {
-      if (this.pos >= this.bytes.length) {
-        throw new Error("deflate: unexpected end of input");
-      }
-      this.bitBuf = this.bytes[this.pos++];
-      this.bitCount = 8;
-    }
-    const bit = this.bitBuf & 1;
-    this.bitBuf >>>= 1;
-    this.bitCount -= 1;
-    return bit;
-  }
-
-  readBits(count) {
-    let value = 0;
-    for (let i = 0; i < count; i++) {
-      value |= this.readBit() << i;
-    }
-    return value;
-  }
-}
-
-function buildHuffmanTable(lengths) {
-  const MAXBITS = 15;
-  const count = new Array(MAXBITS + 1).fill(0);
-  for (const length of lengths) {
-    if (length < 0 || length > MAXBITS) throw new Error("deflate: invalid code length");
-    count[length] += 1;
-  }
-  count[0] = 0;
-
-  let left = 1;
-  for (let bits = 1; bits <= MAXBITS; bits++) {
-    left <<= 1;
-    left -= count[bits];
-    if (left < 0) throw new Error("deflate: over-subscribed code lengths");
-  }
-
-  const offsets = new Array(MAXBITS + 2).fill(0);
-  for (let bits = 1; bits <= MAXBITS; bits++) {
-    offsets[bits + 1] = offsets[bits] + count[bits];
-  }
-  const symbols = new Array(lengths.length).fill(0);
-  for (let symbol = 0; symbol < lengths.length; symbol++) {
-    if (lengths[symbol] !== 0) {
-      symbols[offsets[lengths[symbol]]] = symbol;
-      offsets[lengths[symbol]] += 1;
-    }
-  }
-  return { count, symbols };
-}
-
-function decodeHuffmanSymbol(reader, table) {
-  let code = 0;
-  let first = 0;
-  let index = 0;
-  for (let length = 1; length <= 15; length++) {
-    code |= reader.readBit();
-    const count = table.count[length];
-    if (code - first < count) {
-      return table.symbols[index + (code - first)];
-    }
-    index += count;
-    first += count;
-    first <<= 1;
-    code <<= 1;
-  }
-  throw new Error("deflate: invalid huffman code");
-}
-
-const DEFLATE_LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
-const DEFLATE_LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
-const DEFLATE_DISTANCE_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
-const DEFLATE_DISTANCE_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
-const DEFLATE_CODE_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
-
-/** Raw DEFLATE stream decoder with a hard output-size guard. */
-function inflateRaw(bytes, maxOutputBytes = FILE_LIMITS.MAX_DECOMPRESSED_BYTES) {
-  const reader = new DeflateBitReader(bytes);
-  const output = [];
-
-  let fixedLiteralTable = null;
-  let fixedDistanceTable = null;
-
-  const buildFixedTables = () => {
-    const lengths = new Array(288);
-    for (let i = 0; i < 144; i++) lengths[i] = 8;
-    for (let i = 144; i < 256; i++) lengths[i] = 9;
-    for (let i = 256; i < 280; i++) lengths[i] = 7;
-    for (let i = 280; i < 288; i++) lengths[i] = 8;
-    fixedLiteralTable = buildHuffmanTable(lengths);
-    fixedDistanceTable = buildHuffmanTable(new Array(30).fill(5));
-  };
-
-  const decodeBlock = (literalTable, distanceTable) => {
-    while (true) {
-      const symbol = decodeHuffmanSymbol(reader, literalTable);
-      if (symbol < 256) {
-        if (output.length >= maxOutputBytes) {
-          throw new Error("zip: decompressed output exceeds the safety limit");
-        }
-        output.push(symbol);
-      } else if (symbol === 256) {
-        return;
-      } else {
-        const lengthIndex = symbol - 257;
-        if (lengthIndex >= DEFLATE_LENGTH_BASE.length) {
-          throw new Error("deflate: invalid length symbol");
-        }
-        const length = DEFLATE_LENGTH_BASE[lengthIndex] +
-          reader.readBits(DEFLATE_LENGTH_EXTRA[lengthIndex]);
-        const distanceSymbol = decodeHuffmanSymbol(reader, distanceTable);
-        if (distanceSymbol >= DEFLATE_DISTANCE_BASE.length) {
-          throw new Error("deflate: invalid distance symbol");
-        }
-        const distance = DEFLATE_DISTANCE_BASE[distanceSymbol] +
-          reader.readBits(DEFLATE_DISTANCE_EXTRA[distanceSymbol]);
-        if (distance > output.length) {
-          throw new Error("deflate: distance beyond output start");
-        }
-        if (output.length + length > maxOutputBytes) {
-          throw new Error("zip: decompressed output exceeds the safety limit");
-        }
-        for (let i = 0; i < length; i++) {
-          output.push(output[output.length - distance]);
-        }
-      }
-    }
-  };
-
-  while (true) {
-    const isFinal = reader.readBit();
-    const type = reader.readBits(2);
-
-    if (type === 0) {
-      // Stored block: discard the remaining bits of the current byte,
-      // then copy LEN literal bytes.
-      reader.bitCount = 0;
-      const start = reader.pos;
-      if (start + 4 > reader.bytes.length) throw new Error("deflate: truncated stored block");
-      const length = reader.bytes[start] | (reader.bytes[start + 1] << 8);
-      const inverse = reader.bytes[start + 2] | (reader.bytes[start + 3] << 8);
-      if ((length ^ 0xffff) !== inverse) throw new Error("deflate: stored block length check failed");
-      reader.pos = start + 4;
-      if (reader.pos + length > reader.bytes.length) throw new Error("deflate: truncated stored data");
-      if (output.length + length > maxOutputBytes) {
-        throw new Error("zip: decompressed output exceeds the safety limit");
-      }
-      for (let i = 0; i < length; i++) {
-        output.push(reader.bytes[reader.pos++]);
-      }
-    } else if (type === 1) {
-      if (!fixedLiteralTable) buildFixedTables();
-      decodeBlock(fixedLiteralTable, fixedDistanceTable);
-    } else if (type === 2) {
-      const literalCount = reader.readBits(5) + 257;
-      const distanceCount = reader.readBits(5) + 1;
-      const codeLengthCount = reader.readBits(4) + 4;
-
-      const codeLengths = new Array(19).fill(0);
-      for (let i = 0; i < codeLengthCount; i++) {
-        codeLengths[DEFLATE_CODE_ORDER[i]] = reader.readBits(3);
-      }
-      const codeTable = buildHuffmanTable(codeLengths);
-
-      const lengths = new Array(literalCount + distanceCount).fill(0);
-      let index = 0;
-      while (index < literalCount + distanceCount) {
-        const symbol = decodeHuffmanSymbol(reader, codeTable);
-        if (symbol < 16) {
-          lengths[index++] = symbol;
-        } else if (symbol === 16) {
-          if (index === 0) throw new Error("deflate: repeat with no previous length");
-          const previous = lengths[index - 1];
-          const repeat = 3 + reader.readBits(2);
-          for (let i = 0; i < repeat && index < literalCount + distanceCount; i++) {
-            lengths[index++] = previous;
-          }
-        } else if (symbol === 17) {
-          index += 3 + reader.readBits(3);
-        } else {
-          index += 11 + reader.readBits(7);
-        }
-      }
-      if (index > literalCount + distanceCount) {
-        throw new Error("deflate: too many code lengths");
-      }
-      decodeBlock(
-        buildHuffmanTable(lengths.slice(0, literalCount)),
-        buildHuffmanTable(lengths.slice(literalCount))
-      );
-    } else {
-      throw new Error("deflate: invalid block type");
-    }
-
-    if (isFinal) break;
-  }
-
-  return Uint8Array.from(output);
-}
-
-// ---------------------------------------------------------------------
-// Minimal ZIP reader (central directory + local headers)
-// ---------------------------------------------------------------------
-
-function zipReadU16(bytes, offset) {
-  return bytes[offset] | (bytes[offset + 1] << 8);
-}
-
-function zipReadU32(bytes, offset) {
-  return (bytes[offset] | (bytes[offset + 1] << 8) |
-    (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
-}
-
-/**
- * Parses a ZIP archive and returns { entries, readEntry }. readEntry
- * decodes one entry (stored or DEFLATE-compressed) with the global
- * output-size bomb guard.
- */
-function parseZip(buffer) {
-  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  if (bytes.length < 22) throw new Error("zip: file too small");
-
-  // Locate the end-of-central-directory record (allowing a comment).
-  let eocdOffset = -1;
-  const searchFloor = Math.max(0, bytes.length - 22 - 65536);
-  for (let i = bytes.length - 22; i >= searchFloor; i--) {
-    if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b &&
-        bytes[i + 2] === 0x05 && bytes[i + 3] === 0x06) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset < 0) throw new Error("zip: end of central directory not found");
-
-  const entryCount = zipReadU16(bytes, eocdOffset + 10);
-  const directoryOffset = zipReadU32(bytes, eocdOffset + 16);
-  if (entryCount === 0xffff || directoryOffset === 0xffffffff) {
-    throw new Error("zip: ZIP64 archives are not supported");
-  }
-  if (entryCount > FILE_LIMITS.MAX_ZIP_ENTRIES) {
-    throw new Error("zip: too many entries (safety limit)");
-  }
-
-  const entries = [];
-  let pointer = directoryOffset;
-  for (let i = 0; i < entryCount; i++) {
-    if (pointer + 46 > bytes.length || zipReadU32(bytes, pointer) !== 0x02014b50) {
-      throw new Error("zip: bad central directory entry");
-    }
-    const method = zipReadU16(bytes, pointer + 10);
-    const compressedSize = zipReadU32(bytes, pointer + 20);
-    const nameLength = zipReadU16(bytes, pointer + 28);
-    const extraLength = zipReadU16(bytes, pointer + 30);
-    const commentLength = zipReadU16(bytes, pointer + 32);
-    const localOffset = zipReadU32(bytes, pointer + 42);
-    const name = new TextDecoder("utf-8").decode(
-      bytes.subarray(pointer + 46, pointer + 46 + nameLength)
-    );
-    entries.push({ name, method, compressedSize, localOffset });
-    pointer += 46 + nameLength + extraLength + commentLength;
-  }
-
-  const readEntry = entry => {
-    if (zipReadU32(bytes, entry.localOffset) !== 0x04034b50) {
-      throw new Error("zip: bad local header");
-    }
-    const nameLength = zipReadU16(bytes, entry.localOffset + 26);
-    const extraLength = zipReadU16(bytes, entry.localOffset + 28);
-    const dataStart = entry.localOffset + 30 + nameLength + extraLength;
-    if (dataStart + entry.compressedSize > bytes.length) {
-      throw new Error("zip: truncated entry data");
-    }
-    const data = bytes.subarray(dataStart, dataStart + entry.compressedSize);
-    if (entry.method === 0) return data;
-    if (entry.method === 8) return inflateRaw(data);
-    throw new Error(`zip: unsupported compression method ${entry.method}`);
-  };
-
-  return { entries, readEntry };
-}
-
-// ---------------------------------------------------------------------
-// Format-specific extraction
-// ---------------------------------------------------------------------
-
-function decodeXmlEntities(text) {
-  return text
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
-    .replace(/&amp;/g, "&");
-}
-
-function stripXmlTags(xml) {
-  return decodeXmlEntities(xml.replace(/<[^>]*>/g, ""));
-}
-
-/** DOCX: word/document.xml → paragraphs. */
-function extractDocxText(buffer) {
-  const archive = parseZip(buffer);
-  const documentEntry = archive.entries.find(entry => entry.name === "word/document.xml");
-  if (!documentEntry) throw new Error("docx: word/document.xml not found (not a Word document?)");
-
-  const xml = new TextDecoder("utf-8").decode(archive.readEntry(documentEntry));
-  // Paragraph boundaries become newlines before the tags are stripped.
-  const withBreaks = xml
-    .replace(/<\/w:p>/g, "\n")
-    .replace(/<w:tab[^>]*\/>/g, "\t")
-    .replace(/<w:br[^>]*\/>/g, "\n");
-  return stripXmlTags(withBreaks)
-    .split("\n")
-    .map(line => line.trim())
-    .join("\n");
-}
-
-/** XLSX: sharedStrings + worksheets → rows of cells. */
-function extractXlsxText(buffer) {
-  const archive = parseZip(buffer);
-
-  const shared = [];
-  const sharedEntry = archive.entries.find(entry => entry.name === "xl/sharedStrings.xml");
-  if (sharedEntry) {
-    const xml = new TextDecoder("utf-8").decode(archive.readEntry(sharedEntry));
-    for (const match of xml.matchAll(/<si>([\s\S]*?)<\/si>/g)) {
-      shared.push(stripXmlTags(match[1]).trim());
-    }
-  }
-
-  const worksheetEntries = archive.entries
-    .filter(entry => /^xl\/worksheets\/sheet\d+\.xml$/.test(entry.name))
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
-    .slice(0, 10);
-
-  const lines = [];
-  for (const sheetEntry of worksheetEntries) {
-    const xml = new TextDecoder("utf-8").decode(archive.readEntry(sheetEntry));
-    for (const rowMatch of xml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
-      const cells = [];
-      for (const cellMatch of rowMatch[1].matchAll(/<c([^>]*)>([\s\S]*?)<\/c>/g)) {
-        const attributes = cellMatch[1];
-        const inner = cellMatch[2];
-        const valueMatch = inner.match(/<v>([\s\S]*?)<\/v>/);
-        if (!valueMatch) continue;
-        const raw = stripXmlTags(valueMatch[1]).trim();
-        const isShared = /t="s"/.test(attributes);
-        cells.push(isShared ? (shared[Number(raw)] ?? "") : raw);
-      }
-      if (cells.length) lines.push(cells.join(" | "));
-    }
-  }
-  return lines.join("\n");
-}
-
-/** Index-of for byte patterns (used by the PDF stream scanner). */
-function findBytePattern(bytes, pattern, from) {
-  const first = pattern[0];
-  const limit = bytes.length - pattern.length;
-  for (let i = Math.max(0, from); i <= limit; i++) {
-    if (bytes[i] !== first) continue;
-    let matched = true;
-    for (let j = 1; j < pattern.length; j++) {
-      if (bytes[i + j] !== pattern[j]) {
-        matched = false;
-        break;
-      }
-    }
-    if (matched) return i;
-  }
-  return -1;
-}
-
-const PDF_STREAM_PATTERN = [0x73, 0x74, 0x72, 0x65, 0x61, 0x6d]; // "stream"
-
-/**
- * PDF: best-effort extraction of uncompressed and Flate-compressed text
- * operators. Honest by design: scanned or image-only PDFs return an
- * empty result and are reported as "no extractable text", never
- * fabricated.
- */
-function extractPdfText(buffer) {
-  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  const pieces = [];
-  let total = 0;
-
-  let cursor = 0;
-  while (cursor < bytes.length - 6 && total < FILE_LIMITS.MAX_EXTRACTED_CHARS) {
-    const streamIndex = findBytePattern(bytes, PDF_STREAM_PATTERN, cursor);
-    if (streamIndex < 0) break;
-
-    // Find the dictionary before the stream to check the filter.
-    const dictionaryStart = Math.max(0, streamIndex - 600);
-    let dictionary = "";
-    try {
-      dictionary = new TextDecoder("latin1").decode(
-        bytes.subarray(dictionaryStart, streamIndex)
-      );
-    } catch {
-      dictionary = "";
-    }
-
-    let dataStart = streamIndex + 6;
-    // Skip the EOL after the `stream` keyword.
-    if (bytes[dataStart] === 0x0d && bytes[dataStart + 1] === 0x0a) dataStart += 2;
-    else if (bytes[dataStart] === 0x0a || bytes[dataStart] === 0x0d) dataStart += 1;
-
-    // Locate endstream (bounded search).
-    let endStream = -1;
-    for (let i = dataStart; i < Math.min(bytes.length, dataStart + 5 * 1024 * 1024); i++) {
-      if (bytes[i] === 0x65 && bytes[i + 1] === 0x6e &&
-          bytes[i + 2] === 0x64 && bytes[i + 3] === 0x73) {
-        endStream = i;
-        break;
-      }
-    }
-    if (endStream < 0) break;
-
-    const data = bytes.subarray(dataStart, endStream);
-    let decoded = null;
-    try {
-      if (dictionary.includes("FlateDecode")) {
-        decoded = new TextDecoder("latin1").decode(inflateRaw(data, 5 * 1024 * 1024));
-      } else if (!/\/(DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode)/.test(dictionary)) {
-        decoded = new TextDecoder("latin1").decode(data);
-      }
-    } catch {
-      decoded = null; // unsupported/invalid stream — skip honestly
-    }
-
-    if (decoded) {
-      // Extract strings shown by text operators: (…)Tj and [ (…) …]TJ.
-      for (const match of decoded.matchAll(/\((?:\\.|[^\\()])*\)/g)) {
-        const literal = match[0]
-          .slice(1, -1)
-          .replace(/\\([\\()nrt])/g, (_, c) =>
-            ({ "n": "\n", "r": "\r", "t": "\t" }[c] ?? c));
-        const cleaned = literal.trim();
-        if (cleaned) {
-          pieces.push(cleaned);
-          total += cleaned.length;
-          if (total >= FILE_LIMITS.MAX_EXTRACTED_CHARS) break;
-        }
-      }
-    }
-
-    cursor = endStream + 9;
-  }
-
-  return pieces.join("\n");
-}
-
-// ---------------------------------------------------------------------
-// Unified extraction entry point + chunking
-// ---------------------------------------------------------------------
-
-/**
- * Extracts text from an uploaded file's bytes. Returns
- * { status, text, title, error } where status is one of:
- * extracted | no_text | unsupported | too_large | failed.
- * Never throws: failures are reported honestly.
- */
-async function extractFileText(fileName, mimeType, buffer, sizeBytes) {
-  if (sizeBytes > FILE_LIMITS.MAX_UPLOAD_BYTES) {
-    return { status: "too_large", text: "", title: fileName, error: `File exceeds the ${Math.round(FILE_LIMITS.MAX_UPLOAD_BYTES / 1024 / 1024)} MB limit.` };
-  }
-
-  const lowerName = String(fileName || "").toLowerCase();
-  let effectiveMime = String(mimeType || "").split(";")[0].trim().toLowerCase();
-  // Telegram sometimes sends generic types; sniff by extension.
-  if (effectiveMime === "application/octet-stream" || effectiveMime === "application/zip") {
-    if (lowerName.endsWith(".docx")) {
-      effectiveMime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-    } else if (lowerName.endsWith(".xlsx")) {
-      effectiveMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-    } else if (lowerName.endsWith(".pdf")) {
-      effectiveMime = "application/pdf";
-    }
-  }
-
-  try {
-    let text = "";
-    if (TEXT_MIME_TYPES.has(effectiveMime)) {
-      text = new TextDecoder("utf-8").decode(
-        buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer)
-      );
-      // Strip control characters except tabs and newlines.
-      text = text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, " ");
-    } else if (effectiveMime.endsWith("wordprocessingml.document") || lowerName.endsWith(".docx")) {
-      text = extractDocxText(buffer); // sync + input-bounded; errors caught below
-    } else if (effectiveMime.endsWith("spreadsheetml.sheet") || lowerName.endsWith(".xlsx")) {
-      text = extractXlsxText(buffer);
-    } else if (effectiveMime === "application/pdf" || lowerName.endsWith(".pdf")) {
-      text = extractPdfText(buffer);
-    } else {
-      return { status: "unsupported", text: "", title: fileName, error: `Unsupported file type: ${effectiveMime || "unknown"}. Supported: text, markdown, JSON, CSV, PDF, DOCX, XLSX.` };
-    }
-
-    const trimmed = String(text || "").replace(/\n{3,}/g, "\n\n").trim();
-    if (!trimmed || trimmed.length < 20) {
-      return {
-        status: "no_text",
-        text: "",
-        title: fileName,
-        error: "No extractable text was found — this can happen with scanned PDFs or documents that contain only images. Nothing was fabricated."
-      };
-    }
-
-    return { status: "extracted", text: trimmed.slice(0, FILE_LIMITS.MAX_EXTRACTED_CHARS), title: fileName, error: null };
-  } catch (error) {
-    return {
-      status: "failed",
-      text: "",
-      title: fileName,
-      error: `Extraction failed: ${String(error?.message || error).slice(0, 150)}`
-    };
-  }
-}
-
-/** Splits extracted text into bounded, overlapping chunks for QA. */
-function chunkDocumentText(text) {
-  const chunks = [];
-  let index = 0;
-  let position = 0;
-  while (position < text.length && chunks.length < 200) {
-    let end = Math.min(position + FILE_LIMITS.CHUNK_SIZE, text.length);
-    if (end < text.length) {
-      const breakPoint = text.lastIndexOf("\n", end);
-      if (breakPoint > position + 200) end = breakPoint;
-    }
-    chunks.push({ chunkIndex: index, content: text.slice(position, end) });
-    index += 1;
-    if (end >= text.length) break;
-    position = Math.max(position + 1, end - FILE_LIMITS.CHUNK_OVERLAP);
-  }
-  return chunks;
-}
 
 // =====================================================================
 // V6 — PLATFORM SERVICES (builder v2, backups, quiet hours, skills)
@@ -11750,7 +10814,7 @@ async function createPlanFromSkill(env, identity, chatId, skillName, trigger) {
 
   // Skills drive report_generate/research_run/backup_create — they use
   // the standard plan validation (server-side action registry).
-  const validation = validatePlanDraft({
+  const validation = await validatePlanDraft({
     title: skillName,
     description: skill.description,
     trigger: trigger || { kind: "daily", time: "08:00", timezone: "Asia/Kolkata" },
@@ -12948,6 +12012,22 @@ async function handleFileMessage(env, ctx, chatId, chatKey, message, identity) {
     return sendChannelMessage(env, identity, chatId, "FILE\n\nI could not download the file. Please try again.");
   }
 
+  // Duplicate detection (§13): identical bytes from the same user reuse
+  // the existing file instead of storing a second copy.
+  const contentHash = await hashBytes(bytes);
+  const duplicate = await env.DB.prepare(
+    `SELECT id, file_name, title, status FROM uploaded_files
+     WHERE platform = ? AND platform_user_id = ? AND content_hash = ?
+     ORDER BY created_at DESC LIMIT 1`
+  ).bind(identity.platform, identity.platformUserId, contentHash).first().catch(() => null);
+
+  if (duplicate) {
+    return sendChannelMessage(
+      env, identity, chatId,
+      `FILE ALREADY KNOWN\n\n"${fileName}" is identical to "${duplicate.title || duplicate.file_name}" (${duplicate.id.slice(-8)}), so I did not store a second copy.\n\nAsk about it: /file ${duplicate.id.slice(-8)} <question>`
+    );
+  }
+
   const extraction = await extractFileText(fileName, mimeType, bytes, bytes.length);
   const fileId = generateId("uf");
   const chunks = extraction.status === "extracted"
@@ -12959,13 +12039,13 @@ async function handleFileMessage(env, ctx, chatId, chatKey, message, identity) {
       env.DB.prepare(
         `INSERT INTO uploaded_files
            (id, platform, platform_user_id, file_name, mime_type, size_bytes,
-            title, status, extracted_chars, chunk_count, error, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            title, status, extracted_chars, chunk_count, error, created_at, content_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         fileId, identity.platform, identity.platformUserId,
         fileName, mimeType || "unknown", bytes.length,
         title, extraction.status, extraction.text.length, chunks.length,
-        extraction.error, nowIso()
+        extraction.error, nowIso(), contentHash
       ),
       ...chunks.map((chunk, index) =>
         env.DB.prepare(
@@ -13410,6 +12490,676 @@ async function handleLogsCommand(env, chatId, arg, identity) {
 }
 
 // =====================================================================
+// V7 — PRODUCTION HARDENING (emergency stop, quota engine, web tools)
+// =====================================================================
+//
+// Emergency stop: a single settings-backed switch (survives deploys)
+// that pauses AI requests, schedule dispatch and queued execution work.
+// Quota engine: per-provider daily request/token hard stops BEFORE the
+// free allowance can be exceeded, with auto-resume at the next UTC day.
+// Web tools: SSRF-guarded page extraction and website change monitoring.
+
+// ---------------------------------------------------------------------
+// Emergency stop
+// ---------------------------------------------------------------------
+
+const EMERGENCY_STOP_KEY = "emergency_stop";
+
+async function getEmergencyStop(env) {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT value FROM settings WHERE key = ?"
+    ).bind(EMERGENCY_STOP_KEY).first();
+    if (!row) return { active: false };
+    const parsed = safeJsonParse(row.value, null);
+    return parsed && typeof parsed === "object" && parsed.active
+      ? { active: true, reason: String(parsed.reason || "").slice(0, 200), by: String(parsed.by || "unknown").slice(0, 80), at: parsed.at || null }
+      : { active: false };
+  } catch {
+    return { active: false };
+  }
+}
+
+async function setEmergencyStop(env, { active, reason, by }) {
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).bind(EMERGENCY_STOP_KEY, JSON.stringify({
+    active: Boolean(active),
+    reason: String(reason || "").slice(0, 200),
+    by: String(by || "unknown").slice(0, 80),
+    at: nowIso()
+  }), nowIso()).run();
+}
+
+/** The user-facing refusal while the stop is engaged. */
+function emergencyStopMessage(state) {
+  return "EMERGENCY STOP ACTIVE\n\n" +
+    `All AI requests and automations are paused${state?.reason ? ` (${state.reason})` : ""}.\n\n` +
+    "Nothing was executed and nothing was billed. Resume with /resume_all (operators) or the dashboard Security Center.";
+}
+
+async function handleEmergencyStopCommand(env, chatId, arg, identity) {
+  if (!isOperator(env, identity)) {
+    return sendChannelMessage(env, identity, chatId,
+      "EMERGENCY STOP\n\nOnly configured operators can engage the emergency stop (AI_OPERATOR_USER_IDS).");
+  }
+
+  const state = await getEmergencyStop(env);
+  if (state.active) {
+    return sendChannelMessage(env, identity, chatId,
+      `EMERGENCY STOP\n\nAlready active${state.reason ? ` (${state.reason})` : ""} since ${String(state.at || "?").replace("T", " ").slice(0, 16)} UTC.\n\n/resume_all lifts it.`);
+  }
+
+  const reason = arg.trim().slice(0, 200) || "engaged via Telegram";
+  await setEmergencyStop(env, { active: true, reason, by: `${identity.platform}:${identity.platformUserId}` });
+  await recordSecurityEvent(env, "emergency_stop_engaged", { reason, by: identity.platformUserId });
+  await raiseAlert(env, "emergency_stop", "critical",
+    `EMERGENCY STOP engaged: ${reason}. AI requests, scheduled automations and queued work are paused. Resume with /resume_all.`,
+    {}, "emergency-stop-engaged");
+  await envCacheDelete(env, "schedules:due");
+  return sendChannelMessage(env, identity, chatId,
+    `EMERGENCY STOP ENGAGED\n\nReason: ${reason}\n\nWhat is paused:\n1. All AI model requests (chat, research, voice, vision)\n2. All scheduled automation dispatch\n3. All queued execution work (held, not lost — resumed after /resume_all)\n\nIn-flight HTTP requests already sent cannot be recalled, but no new work starts. Use /resume_all to lift the stop.`);
+}
+
+async function handleResumeAllCommand(env, chatId, arg, identity) {
+  if (!isOperator(env, identity)) {
+    return sendChannelMessage(env, identity, chatId,
+      "RESUME\n\nOnly configured operators can lift the emergency stop.");
+  }
+
+  const state = await getEmergencyStop(env);
+  if (!state.active) {
+    return sendChannelMessage(env, identity, chatId,
+      "RESUME\n\nThe emergency stop is not active — the system is running normally.");
+  }
+
+  const reason = arg.trim().slice(0, 200) || "resumed after inspection";
+  await setEmergencyStop(env, { active: false, reason, by: `${identity.platform}:${identity.platformUserId}` });
+  await recordSecurityEvent(env, "emergency_stop_released", { reason, by: identity.platformUserId });
+  await raiseAlert(env, "emergency_stop_released", "warning",
+    `Emergency stop released: ${reason}. AI requests and automations resume; held queued runs re-dispatch on the next scheduler tick.`,
+    {}, "emergency-stop-released");
+  await envCacheDelete(env, "schedules:due");
+  return sendChannelMessage(env, identity, chatId,
+    "EMERGENCY STOP RELEASED\n\nThe system resumes normal operation:\n1. AI requests work again\n2. Scheduled automations dispatch on the next tick\n3. Held queued runs re-dispatch automatically\n\nCheck /logs and /runs if you want to review what happened while stopped.");
+}
+
+// ---------------------------------------------------------------------
+// Provider quota engine (₹0 hard stops)
+// ---------------------------------------------------------------------
+
+const PROVIDER_QUOTA = {
+  SAFETY_MARGIN: 0.9, // stop at 90% of the configured limit by default
+  MAX_MONITORS_PER_USER: 10,
+  MONITOR_CHECK_BATCH: 20
+};
+
+/**
+ * Auto-resumes providers whose quota window has reset. Idempotent; runs
+ * on the scheduler tick and before routing.
+ */
+async function refreshProviderQuotas(env) {
+  try {
+    await env.DB.prepare(
+      `UPDATE ai_providers
+       SET quota_state = 'ok', quota_resets_at = NULL
+       WHERE quota_state = 'exhausted'
+         AND quota_resets_at IS NOT NULL AND quota_resets_at <= ?`
+    ).bind(nowIso()).run();
+  } catch (error) {
+    logError("quota.refresh", error);
+  }
+}
+
+/** Today's request and token counts for one provider (our own records). */
+async function providerUsageToday(env, providerId) {
+  const dayStart = new Date();
+  dayStart.setUTCHours(0, 0, 0, 0);
+  const row = await env.DB.prepare(
+    `SELECT COUNT(*) AS requests, COALESCE(SUM(total_tokens), 0) AS tokens
+     FROM ai_usage_events WHERE provider_id = ? AND created_at >= ?`
+  ).bind(providerId, dayStart.toISOString()).first();
+  return { requests: row?.requests ?? 0, tokens: row?.tokens ?? 0 };
+}
+
+/**
+ * Pre-request hard stop: if the provider already reached its configured
+ * daily request or token limit (scaled by the safety margin), it is
+ * marked exhausted, paused for the rest of the UTC day, and the operator
+ * is told. The provider itself is paused — no key rotation can bypass it.
+ */
+async function enforceProviderQuota(env, credential) {
+  let provider = null;
+  try {
+    provider = await env.DB.prepare(
+      "SELECT id, display_name, daily_request_limit, daily_token_limit, quota_state FROM ai_providers WHERE id = ?"
+    ).bind(credential.provider_id).first();
+  } catch {
+    return null; // quota columns unavailable → nothing to enforce
+  }
+  if (!provider) return null;
+  if (provider.quota_state === "exhausted") {
+    return `Provider "${provider.display_name}" is paused for today: its configured free-quota limit was reached. It resumes automatically after the reset.`;
+  }
+  if (!provider.daily_request_limit && !provider.daily_token_limit) return null;
+
+  const configured = Number(env.PROVIDER_QUOTA_SAFETY_MARGIN);
+  const margin = Number.isFinite(configured) && configured > 0 && configured <= 1
+    ? configured : PROVIDER_QUOTA.SAFETY_MARGIN;
+  const usage = await providerUsageToday(env, provider.id);
+
+  const requestLimit = provider.daily_request_limit
+    ? Math.floor(provider.daily_request_limit * margin) : null;
+  const tokenLimit = provider.daily_token_limit
+    ? Math.floor(provider.daily_token_limit * margin) : null;
+
+  const overRequests = requestLimit !== null && usage.requests >= requestLimit;
+  const overTokens = tokenLimit !== null && usage.tokens >= tokenLimit;
+
+  if (!overRequests && !overTokens) return null;
+
+  const nextMidnight = new Date();
+  nextMidnight.setUTCHours(24, 0, 0, 0);
+  await env.DB.prepare(
+    "UPDATE ai_providers SET quota_state = 'exhausted', quota_resets_at = ? WHERE id = ?"
+  ).bind(nextMidnight.toISOString(), provider.id).run();
+
+  const what = overRequests
+    ? `${usage.requests} requests (limit ${provider.daily_request_limit})`
+    : `${usage.tokens} tokens (limit ${provider.daily_token_limit})`;
+  await raiseAlert(env, "provider_quota_exhausted", "warning",
+    `Provider "${provider.display_name}" reached its daily free-quota limit — ${what} today. It is paused until ${nextMidnight.toISOString().slice(11, 16)} UTC to keep operating cost at ₹0. No paid fallback was used.`,
+    { providerId: provider.id },
+    `quota-exhausted:${provider.id}:${new Date().toISOString().slice(0, 10)}`);
+  await recordSystemEvent(env, "warn", "quota.exhausted",
+    `Provider quota reached: ${provider.display_name}`, { providerId: provider.id, usage });
+
+  return `Provider "${provider.display_name}" just reached its daily free-quota limit (${what}) and was paused until ${nextMidnight.toISOString().slice(11, 16)} UTC.`;
+}
+
+// ---------------------------------------------------------------------
+// SSRF-guarded web tools
+// ---------------------------------------------------------------------
+
+const WEB_TOOLS = {
+  FETCH_TIMEOUT_MS: 15000,
+  MAX_PAGE_BYTES: 512 * 1024,
+  MAX_REDIRECTS: 3
+};
+
+const BLOCKED_HOSTNAME_PATTERNS = [
+  /^localhost$/i,
+  /\.local$/i,
+  /\.internal$/i,
+  /\.home\.arpa$/i,
+  /^0\./,
+  /^10\./,
+  /^127\./,
+  /^169\.254\./,
+  /^192\.168\./,
+  /^172\.(1[6-9]|2\d|3[01])\./,
+  /^198\.18\./
+];
+
+/**
+ * Validates an outbound URL for the web tools. Blocks non-http(s)
+ * schemes, credentials in URLs, unusual ports, oversized URLs and
+ * private/reserved hostnames. Cloudflare's fetch resolves DNS remotely,
+ * so the practical SSRF surface is IP literals and well-known private
+ * names; redirects are re-validated hop by hop in fetchWithRedirectGuard.
+ */
+function assertSafeExternalUrl(rawUrl) {
+  let url;
+  try {
+    url = new URL(String(rawUrl));
+  } catch {
+    throw new Error("not a valid URL");
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new Error("only http(s) URLs are allowed");
+  }
+  if (url.username || url.password) {
+    throw new Error("credentials in URLs are not allowed");
+  }
+  if (url.port && url.port !== "80" && url.port !== "443") {
+    throw new Error("only ports 80 and 443 are allowed");
+  }
+  if (url.href.length > 2000) {
+    throw new Error("URL is too long");
+  }
+  const host = url.hostname.toLowerCase();
+  const isIpv4Literal = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+  const isIpv6Literal = host.startsWith("[") || host.includes(":");
+  if (isIpv4Literal || isIpv6Literal) {
+    throw new Error("IP-literal URLs are blocked (SSRF protection)");
+  }
+  if (BLOCKED_HOSTNAME_PATTERNS.some(pattern => pattern.test(host))) {
+    throw new Error(`the host "${host}" is blocked (private or reserved range)`);
+  }
+  return url;
+}
+
+/** Follows at most MAX_REDIRECTS hops, re-validating every target. */
+async function fetchWithRedirectGuard(url, options = {}) {
+  let current = assertSafeExternalUrl(url);
+  for (let hop = 0; hop <= WEB_TOOLS.MAX_REDIRECTS; hop++) {
+    const response = await fetchWithTimeout(current.toString(), {
+      method: options.method || "GET",
+      headers: options.headers || {},
+      redirect: "manual"
+    }, WEB_TOOLS.FETCH_TIMEOUT_MS);
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("Location");
+      if (!location) return response;
+      if (hop === WEB_TOOLS.MAX_REDIRECTS) {
+        throw new Error("too many redirects");
+      }
+      current = assertSafeExternalUrl(new URL(location, current).toString());
+      continue;
+    }
+    return response;
+  }
+  throw new Error("too many redirects");
+}
+
+/** Crude but bounded HTML → text conversion (no DOM in Workers). */
+function htmlToText(html) {
+  return decodeXmlEntities(String(html)
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, "\n")
+    .replace(/<[^>]*>/g, " "))
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
+ * Extracts readable text from a page. Direct fetch first (bounded,
+ * content-type checked); Jina Reader (r.jina.ai — free, no key, rate
+ * limited by the service) as the fallback for JS-heavy pages. Returns
+ * which method produced the text — never a fabricated summary.
+ */
+async function extractPageContent(rawUrl) {
+  const url = assertSafeExternalUrl(rawUrl);
+
+  // 1. Direct fetch.
+  try {
+    const response = await fetchWithRedirectGuard(url.toString(), {
+      headers: { "User-Agent": "PersonalAutomationHub/7.0 (+personal bot)" }
+    });
+    const contentType = (response.headers.get("Content-Type") || "").toLowerCase();
+    if (response.ok && (contentType.includes("text/") || contentType.includes("json") || contentType.includes("xml"))) {
+      const buffer = await response.arrayBuffer();
+      if (buffer.byteLength > WEB_TOOLS.MAX_PAGE_BYTES) {
+        throw new Error("page exceeds the size limit");
+      }
+      const body = new TextDecoder("utf-8").decode(buffer);
+      const text = contentType.includes("html") ? htmlToText(body) : body;
+      if (text.length >= 60) {
+        return { ok: true, url: url.toString(), text: text.slice(0, 30000), method: "direct" };
+      }
+    }
+  } catch (error) {
+    if (/SSRF|not a valid URL|blocked|too long|only http|only ports|credentials|too many redirects/.test(String(error?.message))) {
+      throw error; // security rejections are final — no fallback fetch
+    }
+    // Transient or other failures fall through to the reader.
+  }
+
+  // 2. Jina Reader fallback (free, no key; rate-limited by the service).
+  const readerUrl = `https://r.jina.ai/${url.toString()}`;
+  const response = await fetchWithTimeout(readerUrl, {
+    method: "GET",
+    headers: { "Accept": "text/plain" }
+  }, WEB_TOOLS.FETCH_TIMEOUT_MS);
+  if (!response.ok) {
+    throw new Error(`page extraction failed (reader responded with ${response.status})`);
+  }
+  const buffer = await response.arrayBuffer();
+  if (buffer.byteLength > WEB_TOOLS.MAX_PAGE_BYTES) {
+    throw new Error("page exceeds the size limit");
+  }
+  const text = new TextDecoder("utf-8").decode(buffer).trim();
+  if (text.length < 60) {
+    throw new Error("no readable text was found on this page");
+  }
+  return { ok: true, url: url.toString(), text: text.slice(0, 30000), method: "jina-reader" };
+}
+
+async function hashBytes(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// ---------------------------------------------------------------------
+// Website change monitoring
+// ---------------------------------------------------------------------
+
+async function handleMonitorCommand(env, chatId, arg, identity) {
+  const rawUrl = arg.trim();
+  if (!rawUrl) {
+    return sendChannelMessage(env, identity, chatId,
+      "MONITOR\n\nUsage: /monitor <https url>\n\nThe page is fetched, hashed and re-checked automatically; you get one message when it changes.\n\nList: /monitors — stop: /stop_monitor <id>");
+  }
+
+  let url;
+  try {
+    url = assertSafeExternalUrl(rawUrl);
+  } catch (error) {
+    return sendChannelMessage(env, identity, chatId, `MONITOR\n\n${String(error.message || error)}`);
+  }
+
+  const count = await env.DB.prepare(
+    "SELECT COUNT(*) AS c FROM website_monitors WHERE platform = ? AND platform_user_id = ? AND active = 1"
+  ).bind(identity.platform, identity.platformUserId).first();
+  if ((count?.c ?? 0) >= PROVIDER_QUOTA.MAX_MONITORS_PER_USER) {
+    return sendChannelMessage(env, identity, chatId,
+      `MONITOR\n\nYou already have ${PROVIDER_QUOTA.MAX_MONITORS_PER_USER} active monitors (the free limit). Stop one first: /stop_monitor <id>`);
+  }
+
+  let extraction;
+  try {
+    extraction = await extractPageContent(url.toString());
+  } catch (error) {
+    return sendChannelMessage(env, identity, chatId,
+      `MONITOR\n\nI could not read this page: ${String(error.message || error).slice(0, 140)}`);
+  }
+
+  const contentHash = await hashBytes(new TextEncoder().encode(extraction.text));
+  try {
+    await env.DB.prepare(
+      `INSERT INTO website_monitors (id, platform, platform_user_id, url, content_hash, last_checked_at, last_changed_at, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, 1, ?)`
+    ).bind(generateId("wm"), identity.platform, identity.platformUserId,
+      url.toString(), contentHash, nowIso(), nowIso()).run();
+  } catch (error) {
+    if (String(error?.message || "").includes("UNIQUE")) {
+      return sendChannelMessage(env, identity, chatId,
+        "MONITOR\n\nYou are already monitoring this URL. See /monitors.");
+    }
+    logError("monitor.insert", error);
+    return sendChannelMessage(env, identity, chatId, "MONITOR\n\nSaving the monitor failed — please try again.");
+  }
+
+  return sendChannelMessage(env, identity, chatId,
+    `MONITORING\n\n${url.toString()}\n\nBaseline saved (${extraction.method === "direct" ? "direct fetch" : "reader"}, ${extraction.text.length.toLocaleString()} chars). I re-check it on the scheduler and message you when the content changes. List: /monitors — stop: /stop_monitor <id>`);
+}
+
+async function handleStopMonitorCommand(env, chatId, arg, identity) {
+  const target = arg.trim();
+  if (!target) {
+    return sendChannelMessage(env, identity, chatId, "MONITOR\n\nUsage: /stop_monitor <id or url>");
+  }
+
+  const monitors = (await env.DB.prepare(
+    "SELECT id, url FROM website_monitors WHERE platform = ? AND platform_user_id = ? AND active = 1"
+  ).bind(identity.platform, identity.platformUserId).all()).results || [];
+  const match = monitors.find(monitor => monitor.id === target) ||
+    monitors.find(monitor => monitor.url === target) ||
+    monitors.find(monitor => target.length >= 6 && monitor.url.includes(target)) ||
+    monitors.find(monitor => target.length >= 6 && monitor.id.endsWith(target));
+  if (!match) {
+    return sendChannelMessage(env, identity, chatId, "MONITOR\n\nNo active monitor matches. See /monitors.");
+  }
+
+  await env.DB.prepare("UPDATE website_monitors SET active = 0 WHERE id = ?").bind(match.id).run();
+  return sendChannelMessage(env, identity, chatId, `MONITOR STOPPED\n\n${match.url}`);
+}
+
+async function handleMonitorsListCommand(env, chatId, identity) {
+  const monitors = (await env.DB.prepare(
+    `SELECT id, url, last_checked_at, last_changed_at FROM website_monitors
+     WHERE platform = ? AND platform_user_id = ? AND active = 1
+     ORDER BY created_at DESC LIMIT ${PROVIDER_QUOTA.MAX_MONITORS_PER_USER}`
+  ).bind(identity.platform, identity.platformUserId).all()).results || [];
+
+  if (!monitors.length) {
+    return sendChannelMessage(env, identity, chatId,
+      "MONITORS\n\nNo active monitors. Start one: /monitor <https url>");
+  }
+  return sendChannelMessage(env, identity, chatId,
+    `MONITORS (${monitors.length} active)\n\n` +
+    monitors.map((monitor, index) => {
+      const checked = monitor.last_checked_at ? String(monitor.last_checked_at).replace("T", " ").slice(0, 16) : "never";
+      const changed = monitor.last_changed_at ? ` · changed ${String(monitor.last_changed_at).replace("T", " ").slice(5, 16)}` : "";
+      return `${index + 1}. ${monitor.url}\n   checked ${checked} UTC${changed}\n   id: ${monitor.id.slice(-8)} — /stop_monitor ${monitor.id.slice(-8)}`;
+    }).join("\n\n"));
+}
+
+/** Cron-side check: fetch each due monitor, hash, notify on change. */
+async function checkWebsiteMonitors(env) {
+  let monitors = [];
+  try {
+    monitors = (await env.DB.prepare(
+      `SELECT * FROM website_monitors
+       WHERE active = 1 AND (last_checked_at IS NULL OR last_checked_at <= ?)
+       ORDER BY last_checked_at ASC LIMIT ${PROVIDER_QUOTA.MONITOR_CHECK_BATCH}`
+    ).bind(new Date(Date.now() - 30 * 60000).toISOString()).all()).results || [];
+  } catch (error) {
+    logError("monitor.list", error);
+    return;
+  }
+
+  for (const monitor of monitors) {
+    try {
+      const extraction = await extractPageContent(monitor.url);
+      const contentHash = await hashBytes(new TextEncoder().encode(extraction.text));
+
+      if (contentHash !== monitor.content_hash) {
+        await env.DB.prepare(
+          "UPDATE website_monitors SET content_hash = ?, last_checked_at = ?, last_changed_at = ? WHERE id = ?"
+        ).bind(contentHash, nowIso(), nowIso(), monitor.id).run();
+        await recordSystemEvent(env, "info", "monitor.changed",
+          "Monitored page changed", { url: monitor.url, monitorId: monitor.id });
+        // Website changes are not critical → quiet hours apply.
+        await raiseAlert(env, "website_changed", "warning",
+          `MONITORED PAGE CHANGED\n\n${monitor.url}\n\nRe-checked automatically; the stored content hash no longer matches. /extract ${monitor.url} to read the new content.`,
+          { monitorId: monitor.id, url: monitor.url },
+          `monitor-change:${monitor.id}:${new Date().toISOString().slice(0, 10)}`);
+      } else {
+        await env.DB.prepare(
+          "UPDATE website_monitors SET last_checked_at = ? WHERE id = ?"
+        ).bind(nowIso(), monitor.id).run();
+      }
+    } catch (error) {
+      // Record the failure honestly and continue with other monitors.
+      await env.DB.prepare(
+        "UPDATE website_monitors SET last_checked_at = ? WHERE id = ?"
+      ).bind(nowIso(), monitor.id).run().catch(() => {});
+      await recordSystemEvent(env, "error", "monitor.check",
+        "Monitor check failed", { url: monitor.url, error: String(error?.message || error).slice(0, 120) });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------
+// Web tool commands
+// ---------------------------------------------------------------------
+
+async function handleExtractCommand(env, chatId, arg, identity, label) {
+  const rawUrl = arg.trim().split(/\s+/)[0];
+  if (!rawUrl) {
+    return sendChannelMessage(env, identity, chatId,
+      `${label}\n\nUsage: /${label.toLowerCase()} <https url>\n\nI fetch the page myself (SSRF-guarded, size-limited) and show the readable text — no external scraping service by default.`);
+  }
+
+  let extraction;
+  try {
+    extraction = await extractPageContent(rawUrl);
+  } catch (error) {
+    return sendChannelMessage(env, identity, chatId,
+      `${label}\n\n${String(error.message || error).slice(0, 160)}`);
+  }
+
+  const text = extraction.text.slice(0, 3500);
+  return sendChannelMessage(env, identity, chatId,
+    `EXTRACTED — ${extraction.url}\n(via ${extraction.method === "direct" ? "direct fetch" : "Jina Reader (free)"})\n\n${text}${extraction.text.length > 3500 ? "\n\n(truncated)" : ""}`);
+}
+
+async function handleSearchCommand(env, chatId, arg, identity) {
+  const query = arg.trim();
+  if (!query) {
+    return sendChannelMessage(env, identity, chatId,
+      "SEARCH\n\nUsage: /search <query>\n\nNeeds Tavily (free tier, TAVILY_API_KEY). /research also works without any key — it uses your RSS feeds and cites real sources.");
+  }
+
+  if (!env.TAVILY_API_KEY) {
+    return sendChannelMessage(env, identity, chatId,
+      "SEARCH\n\nNo web-search key is configured (TAVILY_API_KEY, free tier).\n\n/research <topic> still works: it uses your RSS feeds and cites real sources.");
+  }
+
+  try {
+    const results = await fetchTavily(env, query);
+    if (!results.length) {
+      return sendChannelMessage(env, identity, chatId, `SEARCH\n\nNo results for "${query.slice(0, 60)}".`);
+    }
+    return sendChannelMessage(env, identity, chatId,
+      `SEARCH — "${query.slice(0, 60)}"\n\n` +
+      results.map((result, index) =>
+        `${index + 1}. ${String(result.title || "(untitled)").slice(0, 90)}\n   ${result.url}\n   ${String(result.snippet || "").slice(0, 120)}`
+      ).join("\n\n"));
+  } catch (error) {
+    logError("search.command", error);
+    return sendChannelMessage(env, identity, chatId, `SEARCH\n\nThe search request failed: ${String(error.message || error).slice(0, 120)}`);
+  }
+}
+
+async function handleScreenshotCommand(env, chatId, identity) {
+  return sendChannelMessage(env, identity, chatId,
+    "SCREENSHOT\n\nNot configured — a hosted screenshot service must be set up first (SCREENSHOT_API_URL; Cloudflare Browser Rendering is not on the free Workers plan).\n\n/extract <url> reads page content today, and /monitor <url> watches a page for changes.");
+}
+
+// ---------------------------------------------------------------------
+// Multi-model research (compare / consensus)
+// ---------------------------------------------------------------------
+
+const RESEARCH_MODES = ["fast", "compare", "consensus", "deep"];
+
+/** Distinct (provider, model) pairs available right now (legacy counts as one). */
+async function availableDistinctModels(env) {
+  const models = [];
+  try {
+    const rows = await env.DB.prepare(
+      `SELECT DISTINCT c.provider_id, COALESCE(c.default_model, '') AS model
+       FROM ai_api_credentials c
+       JOIN ai_providers p ON p.id = c.provider_id
+       WHERE c.enabled = 1 AND c.status = 'valid'
+         AND (p.quota_state IS NULL OR p.quota_state != 'exhausted')
+         AND (p.circuit_state IS NULL OR p.circuit_state != 'open')`
+    ).all();
+    for (const row of rows.results || []) {
+      models.push({ providerId: row.provider_id, model: row.model });
+    }
+  } catch {
+    // fall through to legacy
+  }
+  if (env.GROQ_API_KEY) {
+    models.push({ providerId: "groq", model: resolveGroqModel(env) });
+  }
+  // Deduplicate by (provider, model) and keep only usable entries.
+  const seen = new Set();
+  return models.filter(entry => {
+    const key = `${entry.providerId}:${entry.model}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * Independent analysis of the same source material by several models.
+ * Every analyst gets identical sources; the judge compares the results
+ * WITHOUT treating majority agreement as proof of truth. With one
+ * configured model the modes degrade honestly instead of pretending.
+ */
+async function multiModelResearch(env, identity, topic, mode, sources, providerUsage) {
+  const models = await availableDistinctModels(env);
+  const distinct = models.filter(entry => entry.model);
+
+  if (distinct.length < 2) {
+    return {
+      ok: false,
+      message: `The "${mode}" research mode needs at least two DIFFERENT models configured (for example two providers, or two dashboard keys with different default models). Right now ${distinct.length === 1 ? "only one model is" : "no models are"} available, so comparing would add cost without insight.\n\nAdd another free provider in the dashboard (see PROVIDERS.md), or use /research <topic> fast.`
+    };
+  }
+
+  const analysts = mode === "consensus" ? distinct.slice(0, 3) : distinct.slice(0, 2);
+  const totalCalls = analysts.length + (mode === "consensus" ? 1 : 0);
+  if (totalCalls > LIMITS.AGENT_MAX_MODEL_CALLS) {
+    return { ok: false, message: `This mode needs ${totalCalls} model calls, above the per-task budget of ${LIMITS.AGENT_MAX_MODEL_CALLS}. Use fast mode or raise the budget in settings.` };
+  }
+
+  const sourceMaterial = sources.slice(0, 8).map((source, index) =>
+    `[${index + 1}] ${source.title || source.url}\n${source.url}\n${String(source.snippet || source.content || "").slice(0, 1200)}`
+  ).join("\n\n");
+
+  const analystPrompt = mode === "consensus"
+    ? "Analyze the source material and respond with labeled sections: MAIN CONCLUSION, SUPPORTING EVIDENCE, UNSUPPORTED ASSUMPTIONS, MISSING INFORMATION, CONTRADICTIONS, CONFIDENCE (low/medium/high), SOURCES (numbers only). Use only the material; write 'not found in sources' when something is missing."
+    : "Summarize the source material in your own words with numbered citations like [2]. Use only the material.";
+
+  const analyses = await Promise.allSettled(analysts.map(entry =>
+    groqChat(env, [
+      { role: "system", content: analystPrompt },
+      { role: "user", content: `Topic: ${topic}\n\nSources:\n${sourceMaterial}` }
+    ], { temperature: 0.2, maxCompletionTokens: 900, purpose: "research_analyst" })
+  ));
+
+  const outputs = [];
+  analyses.forEach((settled, index) => {
+    if (settled.status === "fulfilled" && settled.value) {
+      outputs.push({ model: analysts[index].model, providerId: analysts[index].providerId, output: settled.value });
+      providerUsage.push({ model: analysts[index].model, providerId: analysts[index].providerId });
+    }
+  });
+
+  if (!outputs.length) {
+    return { ok: false, message: "All analysis models failed for this topic — nothing was fabricated. Try again or use /research <topic> fast." };
+  }
+
+  if (mode === "compare") {
+    return {
+      ok: true,
+      report: `COMPARISON REPORT — "${topic}"\n\n` +
+        outputs.map(output => `== ${output.model} (${output.providerId}) ==\n\n${output.output}`).join("\n\n") +
+        `\n\n(${outputs.length} independent analyses of the same ${sources.length} sources)`,
+      modelsOutput: outputs
+    };
+  }
+
+  // consensus: a separate judge model compares the analyses.
+  const judgeModel = distinct[0];
+  const judged = await groqChat(env, [
+    {
+      role: "system",
+      content:
+        "You are a judge comparing independent AI analyses of the same sources. " +
+        "Identify: AGREEMENTS (stated by all), DISAGREEMENTS (state each side), UNSUPPORTED CLAIMS, and a final VERDICT. " +
+        "Majority agreement is NOT proof of truth — say so explicitly when a claim is only supported by repetition, not by the sources. " +
+        "Cite source numbers. Never invent citations."
+    },
+    {
+      role: "user",
+      content: `Topic: ${topic}\n\nSources:\n${sourceMaterial}\n\nAnalyses to compare:\n\n` +
+        outputs.map(output => `== ${output.model} ==\n${output.output}`).join("\n\n")
+    }
+  ], { temperature: 0.1, maxCompletionTokens: 1200, purpose: "research_judge" });
+  providerUsage.push({ model: judgeModel.model, providerId: judgeModel.providerId });
+
+  return {
+    ok: true,
+    report: `CONSENSUS REPORT — "${topic}"\n\nJudge: ${judgeModel.model}\n\n${judged}\n\n== Individual analyses ==\n\n` +
+      outputs.map(output => `-- ${output.model} (${output.providerId}) --\n${output.output}`).join("\n\n") +
+      `\n\n(${outputs.length} independent analyses, 1 judge, ${sources.length} sources)`,
+    modelsOutput: outputs
+  };
+}
+
+// =====================================================================
 // V6 — TELEGRAM COMMANDS (voice, files, images, graph, skills, email)
 // =====================================================================
 
@@ -13497,7 +13247,31 @@ async function handleVoiceSettingsCommand(env, chatId, arg, identity) {
   }
 }
 
-async function handleFilesCommand(env, chatId, identity) {
+async function handleFilesCommand(env, chatId, arg, identity) {
+  const parts = arg.trim().split(/\s+/);
+
+  // /files delete <id> — ownership-checked hard delete of the file's
+  // stored text (the original bytes were never stored).
+  if (parts[0]?.toLowerCase() === "delete" && parts[1]) {
+    const shortId = parts[1].slice(0, 40);
+    const file = await env.DB.prepare(
+      `SELECT id, file_name FROM uploaded_files
+       WHERE platform = ? AND platform_user_id = ? AND (id = ? OR id LIKE ?)
+       ORDER BY created_at DESC LIMIT 1`
+    ).bind(identity.platform, identity.platformUserId, `uf-${shortId}`, `uf-%${shortId}`).first();
+
+    if (!file) {
+      return sendChannelMessage(env, identity, chatId, `FILES\n\nNo file matches "${shortId}".`);
+    }
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM document_chunks WHERE file_id = ?").bind(file.id),
+      env.DB.prepare("DELETE FROM uploaded_files WHERE id = ?").bind(file.id)
+    ]);
+    await recordSystemEvent(env, "info", "file.deleted",
+      "File deleted by user", { fileId: file.id });
+    return sendChannelMessage(env, identity, chatId, `FILE DELETED\n\n"${file.file_name}" and its extracted text were removed. (The uploaded bytes were never stored.)`);
+  }
+
   const files = (await env.DB.prepare(
     `SELECT id, file_name, title, status, size_bytes, chunk_count, created_at
      FROM uploaded_files WHERE platform = ? AND platform_user_id = ?
@@ -13702,6 +13476,126 @@ async function handleAiFailoversCommand(env, chatId, identity) {
   );
 }
 
+/**
+ * /draft to: <address> subject: <subject> body: <text> — creates a
+ * DRAFT in the user's Gmail through their adapter. A draft is never
+ * sent; sending is a separate approval-gated automation action
+ * (email_send) — this command alone never sends anything.
+ */
+async function handleDraftCommand(env, chatId, arg, identity) {
+  const text = arg.trim();
+  if (!text) {
+    return sendChannelMessage(
+      env, identity, chatId,
+      "DRAFT\n\nUsage: /draft to: <address> subject: <subject> body: <message>\n\nA DRAFT is created in your Gmail — nothing is sent. Sending email is a separate, approval-gated automation action (email_send)."
+    );
+  }
+
+  const to = text.match(/to:\s*([^\n]+?)(?:\s+subject:|\s+body:|$)/i)?.[1]?.trim();
+  const subject = text.match(/subject:\s*([^\n]+?)(?:\s+body:|$)/i)?.[1]?.trim();
+  const body = text.match(/body:\s*([\s\S]+)$/i)?.[1]?.trim();
+  if (!to || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) {
+    return sendChannelMessage(env, identity, chatId,
+      "DRAFT\n\nMissing or invalid recipient. Start with: /draft to: name@example.com subject: ... body: ...");
+  }
+
+  const missing = adapterFunctionsConfigured(env, ["gmailCreateDraft"]);
+  if (!isAdapterEnabled(env) || missing.length) {
+    return sendChannelMessage(
+      env, identity, chatId,
+      "DRAFT\n\nNot configured. Your Apps Script adapter must implement gmailCreateDraft(to, subject, body), registered in GOOGLE_SCRIPT_FUNCTIONS, with adapter actions enabled (see INTEGRATIONS.md)."
+    );
+  }
+
+  try {
+    const result = await callDriveAdapter(env, "gmailCreateDraft", {
+      to, subject: subject || "(no subject)", body: body || "(empty body)"
+    });
+    await recordSystemEvent(env, "info", "email.draftCreated",
+      "Gmail draft created (not sent)", { to });
+    return sendChannelMessage(
+      env, identity, chatId,
+      `DRAFT CREATED (NOT SENT)\n\nTo: ${to}\nSubject: ${subject || "(no subject)"}\n\nReview and send it yourself from Gmail, or create an approved email_send automation. Draft id: ${String(result.draftId || "n/a").slice(0, 40)}`
+    );
+  } catch (error) {
+    logError("email.draft", error);
+    return sendChannelMessage(env, identity, chatId,
+      `DRAFT\n\nThe adapter request failed: ${String(error.message || error).slice(0, 140)}`);
+  }
+}
+
+// ---------------------------------------------------------------------
+// Telegram command registration (§24): the bot's command menu is kept
+// in sync from the scheduler — idempotent, at most once a day.
+// ---------------------------------------------------------------------
+
+const BOT_COMMANDS = [
+  ["start", "Introduction and quick start"],
+  ["help", "Everything the assistant can do"],
+  ["status", "System and automation statistics"],
+  ["menu", "Interactive command menu"],
+  ["ai", "AI provider and routing status"],
+  ["ai_status", "Free-only gateway and circuits"],
+  ["models", "Available AI models"],
+  ["usage", "Token and quota usage"],
+  ["research", "Research a topic with citations"],
+  ["search", "Web search (needs Tavily key)"],
+  ["extract", "Read a web page"],
+  ["monitor", "Watch a page for changes"],
+  ["monitors", "List page monitors"],
+  ["tasks", "Manage tasks"],
+  ["goals", "Manage goals"],
+  ["memory", "Manage long-term memory"],
+  ["kb", "Knowledge base"],
+  ["files", "List processed files"],
+  ["automations", "List automation plans"],
+  ["voice", "Voice reply settings"],
+  ["calendar", "Today's calendar (adapter)"],
+  ["email", "Search your Gmail (adapter)"],
+  ["tools", "Registered automation tools"],
+  ["backup", "Create a data backup (operators)"],
+  ["health", "System health summary"],
+  ["emergency_stop", "Pause all AI and automations (operators)"],
+  ["resume_all", "Resume after emergency stop (operators)"]
+];
+
+async function ensureBotCommands(env) {
+  try {
+    const lastRun = await env.DB.prepare(
+      "SELECT value FROM settings WHERE key = 'bot_commands_registered_at'"
+    ).first();
+    const registeredAt = Date.parse(lastRun?.value || "");
+    const versionSignature = `${BOT_COMMANDS.length}:${BOT_COMMANDS[0][0]}`;
+    const signatureRow = await env.DB.prepare(
+      "SELECT value FROM settings WHERE key = 'bot_commands_signature'"
+    ).first();
+
+    if (Number.isFinite(registeredAt) &&
+        Date.now() - registeredAt < 20 * 86400000 &&
+        signatureRow?.value === versionSignature) {
+      return; // registered recently with the same list
+    }
+
+    const result = await telegramApi(env, "setMyCommands", {
+      commands: BOT_COMMANDS.map(([command, description]) => ({ command, description }))
+    });
+    if (result?.ok) {
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO settings (key, value, updated_at) VALUES ('bot_commands_registered_at', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+        ).bind(nowIso(), nowIso()),
+        env.DB.prepare(
+          `INSERT INTO settings (key, value, updated_at) VALUES ('bot_commands_signature', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+        ).bind(versionSignature, nowIso())
+      ]);
+    }
+  } catch (error) {
+    logError("telegram.registerCommands", error);
+  }
+}
+
 // =====================================================================
 // TEST EXPORTS — used only by the local test suite (local-tests/).
 // The Cloudflare deployment imports only the default export.
@@ -13736,6 +13630,14 @@ export const TEST_EXPORTS = {
   extractFileText,
   raiseAlert,
   extractKnowledgeGraph,
+  // V7 — production hardening
+  getEmergencyStop,
+  refreshProviderQuotas,
+  selectCredential,
+  assertSafeExternalUrl,
+  runResearchPipeline,
+  processQueueMessage,
+  ACTION_REGISTRY,
   chunkDocumentText,
   parseZip,
   inflateRaw,

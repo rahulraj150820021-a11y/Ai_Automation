@@ -1715,7 +1715,7 @@ async function testProactiveAgent() {
       suggestionMessage.body.text.includes("Failing report") &&
       suggestionMessage.body.text.includes("2 failures") &&
       suggestionMessage.body.text.includes("I never act on my own"),
-    JSON.stringify(mock.state.telegramCalls.slice(telegramBefore).map(c => c.body.text.slice(0, 40)))
+    JSON.stringify(mock.state.telegramCalls.slice(telegramBefore).map(c => String(c.body.text || c.body.method || "multipart").slice(0, 40)))
   );
 
   const suggestions = await env.DB.prepare(
@@ -1778,7 +1778,8 @@ async function testProactiveAgent() {
   await worker.scheduled({ cron: "*/5 * * * *" }, offEnv, {});
   const optedOutMessage = mock.state.telegramCalls
     .slice(telegramBefore3)
-    .find(call => call.body.text.includes("PROACTIVE OBSERVATION") || call.body.text.includes("UPCOMING DEADLINES"));
+    .find(call => typeof call.body.text === "string" &&
+      (call.body.text.includes("PROACTIVE OBSERVATION") || call.body.text.includes("UPCOMING DEADLINES")));
   check("proactive agent respects the opt-out memory", !optedOutMessage);
   mock.restore();
 }
@@ -1868,7 +1869,7 @@ async function testDriveAdapter() {
 
   // Disabled by default: the planner never offers drive actions.
   const disabledEnv = makeEnv(freshDb());
-  const draft = TEST_EXPORTS.validatePlanDraft({
+  const draft = await TEST_EXPORTS.validatePlanDraft({
     title: "Drive test",
     trigger: { kind: "daily", time: "09:00", timezone: "Asia/Kolkata" },
     actions: [{ type: "google_drive_save", title: "Report" }],

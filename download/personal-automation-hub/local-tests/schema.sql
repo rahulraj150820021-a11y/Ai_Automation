@@ -609,3 +609,32 @@ VALUES ('skl-daily-backup', 'daily-backup',
   'Creates and verifies a backup of your hub data every day.',
   '1.0.0', 'low', 1, '[]',
   '{"actions":[{"type":"backup_create"}]}', datetime('now'));
+
+-- =====================================================================
+-- v7 platform tables (mirrors schema-upgrades-v7.sql; ALTER-only columns
+-- inlined for fresh databases).
+-- =====================================================================
+ALTER TABLE ai_providers ADD COLUMN daily_request_limit INTEGER;
+ALTER TABLE ai_providers ADD COLUMN daily_token_limit INTEGER;
+ALTER TABLE ai_providers ADD COLUMN quota_state TEXT NOT NULL DEFAULT 'ok';
+ALTER TABLE ai_providers ADD COLUMN quota_resets_at TEXT;
+ALTER TABLE research_reports ADD COLUMN mode TEXT NOT NULL DEFAULT 'fast';
+ALTER TABLE research_reports ADD COLUMN models_output_json TEXT;
+ALTER TABLE uploaded_files ADD COLUMN content_hash TEXT;
+CREATE INDEX IF NOT EXISTS idx_uploaded_files_hash
+  ON uploaded_files (platform, platform_user_id, content_hash);
+
+CREATE TABLE IF NOT EXISTS website_monitors (
+  id TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  last_checked_at TEXT,
+  last_changed_at TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  UNIQUE (platform, platform_user_id, url)
+);
+CREATE INDEX IF NOT EXISTS idx_website_monitors_active
+  ON website_monitors (active, last_checked_at);

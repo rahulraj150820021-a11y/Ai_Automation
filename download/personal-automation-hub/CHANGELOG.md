@@ -1,5 +1,64 @@
 # Changelog
 
+## v7.0.0 — Production hardening (Ultimate Edition, 2026-12-10)
+
+**652 automated checks** (141 + 150 + 130 + 82 + 69 + 80) — all six
+suites green, including the four earlier ones unchanged. First modular
+release: `src/files-engine.js` and `src/dashboard-html.js` extracted
+(worker.js remains the single deployment entry point).
+
+### ₹0 cost guarantees (hard, tested)
+- **Provider quota engine**: per-provider daily request/token limits with
+  a 0.9 safety margin (configurable) — a provider is paused BEFORE the
+  free allowance can be exceeded, alerted with the reason, and
+  auto-resumed at the UTC reset. No key rotation can bypass a paused
+  provider.
+- **Emergency stop**: `/emergency_stop` (operators) + dashboard Security
+  Center — instantly pauses ALL AI requests, schedule dispatch and queued
+  execution; held runs re-dispatch automatically after `/resume_all`.
+  Every engage/release is a security event + alert; /health shows state.
+
+### Web intelligence
+- SSRF-guarded page extraction (IP-literal/private-range/port/scheme
+  blocking, per-hop redirect re-validation, size + timeout caps) with
+  direct fetch first and Jina Reader (free, keyless) as fallback.
+- `/search` (Tavily) — `/extract`/`/browse` — `/screenshot` (honestly
+  blocked without a renderer you own).
+- **Website change monitoring**: `/monitor`, `/monitors`, `/stop_monitor`
+  — hash-based, scheduler-checked, one alert per change, capped per user.
+
+### Research: multi-model modes
+- `compare` (2 models side-by-side) and `consensus` (3 analysts + judge,
+  majority ≠ proof) over the SAME sources; queue-executed; honest
+  degradation with fewer than two distinct models.
+
+### Security fixes found in audit
+- **Editing an approved plan now invalidates the approval** and removes
+  its schedules (previously the new actions could run under the old
+  approval) — security event + test.
+- Encryption-key rotation support (AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS
+  fallback during rotation).
+
+### Tools, files, Google
+- **Tool registry** (/tools + dashboard section): every ACTION_REGISTRY
+  entry with category/risk/approval metadata; disabling a tool refuses
+  it in new plans AND fails honestly in already-approved ones.
+- PPTX extraction; content-hash duplicate detection; `/files delete`;
+  configurable retention.
+- New adapter actions: `sheets_append`, `docs_create`, `email_send`
+  (approval-gated); `/draft` creates Gmail drafts — never sends.
+- Telegram command menu auto-registration (setMyCommands, idempotent).
+- New commands: /emergency_stop /resume_all /search /extract /browse
+  /screenshot /monitor /monitors /stop_monitor /tools /inbox /draft
+  /status /models /providers /provider_test /usage.
+- Dashboard: Tools + Page Monitors sections, emergency controls in the
+  Security Center, per-provider quota editing in the AI section.
+
+### Documentation
+- New: INSTALLATION, CONFIGURATION, API_PROVIDERS, INTEGRATIONS,
+  TROUBLESHOOTING, FREE_TIER_LIMITS. Updated: everything else + PowerShell
+  deployment commands.
+
 ## v6.0.0 — Free AI operating system (Phases 16–39, 2026-12-10)
 
 Built on v5 with zero regressions (all four earlier suites still pass).

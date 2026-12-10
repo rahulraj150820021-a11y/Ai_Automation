@@ -1,7 +1,16 @@
-# Roadmap / status of Phases 16–39
+# Roadmap / status of Phases 16–39 (+ v7 production hardening)
 
 | Phase | Status |
 | --- | --- |
+
+## v7 (Ultimate Edition production hardening) — completed and tested
+
+Emergency stop · provider quota hard stops · SSRF-guarded web extraction ·
+website monitors · multi-model compare/consensus research · tool registry ·
+PPTX + duplicate detection + file deletion · sheets/docs/email-send
+adapter actions · approval invalidation on plan edits · Telegram command
+registration · 652 automated checks · first modular extraction (src/).
+
 | 16 Free AI gateway + key manager | Completed and tested |
 | 17 Advanced dashboard (26 sections) | Completed and tested |
 | 18 Performance optimization | Completed and tested (+ benchmark) |
@@ -35,3 +44,13 @@
    your machine, domain allowlist, approval-gated actions).
 3. Embedding-based KB retrieval once a genuinely free embedding
    endpoint is configured (the capability registry already models it).
+
+## Remaining known gaps (honest)
+
+1. Browser automation (screenshots, form filling) — blocked on a
+   user-owned renderer; the commands explain instead of pretending.
+2. Worker.js core (13.6k lines) is sectioned but not yet fully split into
+   src/ modules — the two largest pure layers are extracted; the rest
+   follow the same pattern (see ARCHITECTURE.md).
+3. Hosted TTS — deliberately not integrated (no verified free tier);
+   self-hosted is documented and supported.

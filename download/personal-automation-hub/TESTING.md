@@ -1,6 +1,6 @@
 # Testing
 
-`npm test` runs five suites (574 checks at v6.0.0), all offline — no
+`npm test` runs six suites (652 checks at v7.0.0), all offline — no
 network, no Cloudflare account:
 
 | Suite | Covers | Result |
@@ -9,7 +9,8 @@ network, no Cloudflare account:
 | `platform-tests.mjs` | v4 platform: planning, approval, execution, scheduling, goals/tasks/KB, dashboards, cross-user | 150 |
 | `v5-tests.mjs` | AI control center: encryption, key CRUD/testing, routing/failover/rate-limits, sessions/CSRF, commands, alerts, budgets, backups, async research | 127 |
 | `v6-tests.mjs` | Free-only + circuits + key limits, voice (STT/TTS/settings), files (real DOCX/XLSX/PDF fixtures), vision, conditions, versioning, skills, restore, quiet hours, graph, email/calendar, analytics, envelope, health | 82 |
-| `migration-tests.mjs` | All migrations v2→v6 against a simulated legacy DB, idempotency, constraints | 74 |
+| `v7-tests.mjs` | Emergency stop (AI/schedule/queue gates + resume), quota hard stops + auto-resume + dashboard quota API, SSRF guard (16 attack URLs), page extraction + redirects, website monitors, multi-model compare/consensus, tool registry enforcement, PPTX + duplicate detection + delete, Gmail drafts + adapter actions, setMyCommands registration | 69 |
+| `migration-tests.mjs` | All migrations v2→v7 against a simulated legacy DB, idempotency, constraints | 80 |
 
 The voice tests mock multipart FormData (Groq audio, Telegram
 sendVoice), Telegram file downloads and the self-hosted TTS endpoint.
