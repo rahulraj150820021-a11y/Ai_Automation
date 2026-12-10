@@ -1,48 +1,63 @@
 # Local tests
 
-Offline test suite for the audited and upgraded worker. Runs the real
-`worker.js` against a real SQLite database (via a D1-compatible adapter)
-with mocked Groq/Telegram APIs and mocked Cloudflare Queue batches. No
+Offline test suites for the Personal Automation Hub worker (v4). Runs
+the real `worker.js` against a real SQLite database (via a
+D1-compatible adapter) with mocked Groq, Telegram, Tavily, WhatsApp
+Graph and Drive-adapter APIs and mocked Cloudflare Queue batches. No
 network access and no Cloudflare account required. Requires Node.js
 22.5+ (built-in `node:sqlite`).
 
 ```bash
 # from the personal-automation-hub directory
 npm test
-# or:
+# or individually:
 node local-tests/worker-tests.mjs
+node local-tests/platform-tests.mjs
 node local-tests/migration-tests.mjs
 ```
 
-Expected results: `RESULT: 141 passed, 0 failed` for the worker suite
-and `RESULT: 21 passed, 0 failed` for the migration suite, each
-followed by `ALL TESTS PASSED`.
+Expected results:
+
+| Suite | Result |
+| --- | --- |
+| `worker-tests.mjs` (v3 regression) | `RESULT: 141 passed, 0 failed` |
+| `platform-tests.mjs` (v4 platform) | `RESULT: 150 passed, 0 failed` |
+| `migration-tests.mjs` (v2-v4 migrations) | `RESULT: 38 passed, 0 failed` |
 
 Files:
 
-- `worker-tests.mjs` — the suite: the original 15 required scenarios
-  plus scenario 16 (legacy rows with NULL ids), scenario 17 (dashboard,
-  `/menu`, callback queries: unknown/malformed callbacks, callbacks
-  without a message, duplicates, rate limiting), scenario 18 (queue
-  consumer: notify/duplicate/invalid messages, retry on failure,
-  `GROQ_MODEL` override and fallback, Groq invalid-JSON handling) and
-  regression extras (privacy refusal, chunking, rate limiting, history
-  window cap, HTTP 405/413/415 routing, preserved behavior).
-- `migration-tests.mjs` — verifies `schema-upgrades.sql` against a
-  simulated legacy database: TEXT primary keys with NULL-id rows,
-  duplicate summaries, a `processed_updates` table without the lease
-  columns; also verifies the rate-limit and queue-dedupe upserts and
-  the documented re-run behavior.
-- `run-restart-check.mjs` — scenario 3 helper; launched as a fresh Node
-  process by the suite to prove history survives a Worker restart.
+- `worker-tests.mjs` — the v3 regression suite: the original 15
+  scenarios plus legacy-row, dashboard-menu, queue-consumer and
+  safety extras. Every feature that existed before v4 must keep
+  working exactly as before; this suite is the proof.
+- `platform-tests.mjs` — the v4 platform suite: intent routing,
+  timezone/DST schedule math, planning flow (creation, clarification,
+  validation, unsafe-plan rejection, timezone fallback), approval flow
+  (ownership, token forgery, expiry, idempotency, rejection),
+  cron dispatcher (idempotent execution creation, schedule
+  advancement, catch-up, lease recovery, one-time completion),
+  execution engine (atomic claims, multi-step chains, retries with
+  preserved steps, terminal failures, owner notifications),
+  management commands with ownership isolation, goals/tasks/knowledge
+  base, research engine (no-provider honesty, cited reports,
+  prompt-injection containment, empty-source honesty), dashboard
+  (sessions, API, cross-user isolation, actions, link regeneration),
+  WhatsApp (handshake, message flow, dedupe, 404 when unconfigured),
+  proactive agent (evidence, once-per-day, opt-out), usage metrics and
+  extended `/health`, and the gated Drive adapter including the
+  Apps-Script function allowlist.
+- `migration-tests.mjs` — verifies `schema-upgrades.sql` and
+  `schema-upgrades-v4.sql` against a simulated legacy database
+  (NULL-id rows, duplicate summaries, missing lease columns), plus the
+  v4 tables, version tracking, idempotency-key and suggestion-dedupe
+  constraints, and full v4 re-run idempotency.
+- `run-restart-check.mjs` — fresh-process restart proof used by
+  scenario 3.
 - `d1-adapter.mjs` — minimal D1-compatible adapter over `node:sqlite`.
-- `fetch-mock.mjs` — Groq/Telegram API mock with failure injection
-  (including HTTP 200 with `ok:false` Telegram bodies and invalid-JSON
-  Groq responses).
-- `schema.sql` — local fixture schema only; mirrors the production
-  shape (TEXT primary keys, lease columns, unique summary index,
-  `rate_limit_counters`, `queue_dedupe`). Do NOT run it against
-  production D1; production schema changes are in
-  `../schema-upgrades.sql`.
-- `artifacts/` — runtime output of the restart test; recreated on each
-  run, safe to delete.
+- `fetch-mock.mjs` — Groq/Telegram/Tavily/WhatsApp/adapter mocks with
+  failure injection.
+- `schema.sql` — local fixture schema only (mirrors production shape
+  including the v4 tables). Do NOT run against production D1;
+  production migrations are `../schema-upgrades.sql` and
+  `../schema-upgrades-v4.sql`.
+- `artifacts/` — restart-test output; recreated on each run.

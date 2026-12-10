@@ -1,0 +1,62 @@
+# =====================================================================
+# Personal Automation Hub — wrangler.toml (example)
+#
+# Adjust names, ids and queue names to your account. Secrets are NOT
+# set here — use `wrangler secret put <NAME>` for each of:
+#   TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, GROQ_API_KEY,
+#   DRIVE_ADAPTER_URL, DRIVE_SHARED_SECRET
+# Optional secrets/vars (see DEPLOYMENT.md):
+#   GROQ_MODEL, TAVILY_API_KEY, WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID,
+#   WHATSAPP_VERIFY_TOKEN, RESEARCH_RSS_FEEDS, ADAPTER_ACTIONS_ENABLED,
+#   GOOGLE_SCRIPT_FUNCTIONS
+# =====================================================================
+
+name = "personal-automation-hub"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# Cron Triggers: the scheduler/dispatcher runs every 5 minutes. The
+# worker guards every step, so a slower cadence (e.g. */15) also works —
+# recurring occurrences missed by more than 30 minutes are skipped
+# rather than caught up (see AUTOMATIONS.md, "Catch-up policy").
+[triggers]
+crons = ["*/5 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "your-d1-database-name"
+database_id = "your-d1-database-id"
+
+# Queue producer: the cron dispatcher enqueues execution messages.
+[[queues.producers]]
+binding = "JOB_QUEUE"
+queue = "personal-automation-hub-jobs"
+
+# Queue consumer: executes enqueued runs. A dead-letter queue catches
+# messages the consumer keeps failing on (the worker's own retry policy
+# runs first; see AUTOMATIONS.md, "Retries and failure handling").
+[[queues.consumers]]
+queue = "personal-automation-hub-jobs"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 8
+dead_letter_queue = "personal-automation-hub-jobs-dlq"
+
+[vars]
+# --- optional plain variables (no secrets here) ---
+
+# Override the Groq model (default: openai/gpt-oss-120b)
+# GROQ_MODEL = "openai/gpt-oss-120b"
+
+# Comma-separated https RSS feeds used by the research engine when no
+# Tavily key is configured. Example:
+# RESEARCH_RSS_FEEDS = "https://example.com/feed.xml,https://other.example.org/rss"
+
+# Set to "true" ONLY after verifying your Apps Script adapter implements
+# the contract in AUTOMATIONS.md. While "false"/absent, all
+# Google-backed automation actions are refused.
+# ADAPTER_ACTIONS_ENABLED = "false"
+
+# Comma-separated Apps Script function names allowed to be invoked by
+# the google_apps_script_run action (registered functions only).
+# GOOGLE_SCRIPT_FUNCTIONS = ""

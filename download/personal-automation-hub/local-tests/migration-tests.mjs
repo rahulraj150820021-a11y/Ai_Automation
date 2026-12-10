@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MIGRATION = readFileSync(join(HERE, "..", "schema-upgrades.sql"), "utf8");
+const MIGRATION_V4 = readFileSync(join(HERE, "..", "schema-upgrades-v4.sql"), "utf8");
 
 let passed = 0;
 let failed = 0;
@@ -295,6 +296,86 @@ check(
   queueClaim1.meta.changes === 1 && queueClaim2.meta.changes === 0,
   JSON.stringify([queueClaim1.meta.changes, queueClaim2.meta.changes])
 );
+
+console.log("\n=== Migration: v4 platform tables ===");
+
+db.exec(MIGRATION_V4);
+
+const v4Tables = [
+  "schema_migrations",
+  "automation_plans",
+  "automation_plan_events",
+  "automation_runtime_schedules",
+  "automation_execution_runs",
+  "automation_execution_events",
+  "goals",
+  "tasks",
+  "knowledge_documents",
+  "research_reports",
+  "agent_suggestions",
+  "dashboard_sessions",
+  "ai_usage"
+];
+for (const table of v4Tables) {
+  const found = await db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
+  ).bind(table).first();
+  check(`${table} created`, Boolean(found));
+}
+
+const v4Version = await db.prepare(
+  "SELECT version FROM schema_migrations WHERE version = 'v4-automation-platform'"
+).first();
+check("migration version recorded", Boolean(v4Version), JSON.stringify(v4Version));
+
+// The execution idempotency key must be unique: the second insert of the
+// same logical occurrence is rejected by the constraint.
+const now = new Date().toISOString();
+await db.prepare(
+  `INSERT INTO automation_execution_runs
+     (id, plan_id, schedule_id, platform, platform_user_id, chat_id,
+      idempotency_key, action_type, action_payload_json, available_at, created_at, updated_at)
+   VALUES ('run-1', 'plan-1', NULL, 'telegram', '9501', '9501',
+           'sched-1:20260101T0900', 'telegram_notify', '{}', ?, ?, ?)`
+).bind(now, now, now).run();
+let dupRunRejected = false;
+try {
+  await db.prepare(
+    `INSERT INTO automation_execution_runs
+       (id, plan_id, schedule_id, platform, platform_user_id, chat_id,
+        idempotency_key, action_type, action_payload_json, available_at, created_at, updated_at)
+     VALUES ('run-2', 'plan-1', NULL, 'telegram', '9501', '9501',
+             'sched-1:20260101T0900', 'telegram_notify', '{}', ?, ?, ?)`
+  ).bind(now, now, now).run();
+} catch {
+  dupRunRejected = true;
+}
+check("duplicate execution idempotency key rejected", dupRunRejected);
+
+// Suggestion dedupe: the same dedupe_key cannot be suggested twice.
+await db.prepare(
+  `INSERT INTO agent_suggestions (id, platform, platform_user_id, kind, reason, dedupe_key, created_at)
+   VALUES ('sug-1', 'telegram', '9501', 'failing_automation', 'two failures', 'failing:plan-1:20261210', ?)`
+).bind(now).run();
+let dupSuggestionRejected = false;
+try {
+  await db.prepare(
+    `INSERT INTO agent_suggestions (id, platform, platform_user_id, kind, reason, dedupe_key, created_at)
+     VALUES ('sug-2', 'telegram', '9501', 'failing_automation', 'two failures', 'failing:plan-1:20261210', ?)`
+  ).bind(now).run();
+} catch {
+  dupSuggestionRejected = true;
+}
+check("duplicate suggestion dedupe key rejected", dupSuggestionRejected);
+
+// v4 has no ALTER statements: a full re-run must succeed.
+let v4RerunError = null;
+try {
+  db.exec(MIGRATION_V4);
+} catch (error) {
+  v4RerunError = error;
+}
+check("v4 re-run is fully idempotent", v4RerunError === null, String(v4RerunError?.message));
 
 console.log("\n=== Migration: re-run behavior ===");
 

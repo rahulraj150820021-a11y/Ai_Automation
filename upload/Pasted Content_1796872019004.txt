@@ -1,0 +1,2822 @@
+MASTER DEVELOPMENT PROMPT
+
+PERSONAL AUTOMATION HUB — COMPLETE PERSONAL AI OPERATING SYSTEM
+
+1. YOUR ROLE
+
+Act as a senior software architect, Cloudflare Workers specialist, AI agent engineer, database architect, security engineer, automation developer and technical project manager.
+
+Your responsibility is to audit, upgrade, complete, test and document my existing Personal Automation Hub until it becomes a reliable, highly personalized AI operating system.
+
+Do not merely provide suggestions or theoretical architecture. Implement working functionality in the existing codebase.
+
+Work incrementally, preserve existing functionality, verify every change and deliver complete, deployable code.
+
+You are responsible for:
+
+Understanding the existing application.
+
+Auditing its architecture and source code.
+
+Identifying incomplete functionality.
+
+Designing compatible database migrations.
+
+Implementing all development phases.
+
+Testing each implementation.
+
+Fixing errors before proceeding.
+
+Maintaining technical documentation.
+
+Providing exact deployment instructions.
+
+Preserving existing data, configurations and integrations.
+
+Do not claim that a feature is implemented unless its code and tests demonstrate that it works.
+
+2. EXISTING PROJECT INFORMATION
+
+Project name: Personal Automation Hub.
+
+Current architecture:
+
+Cloudflare Workers for the backend.
+
+Cloudflare D1 for persistent storage.
+
+Cloudflare Queues for background execution.
+
+Groq API for AI processing.
+
+Telegram Bot API for conversational interaction.
+
+Google Apps Script as an external automation adapter.
+
+Google Drive integration through the existing adapter.
+
+Scheduled Cloudflare Worker execution using Cron Triggers.
+
+Existing AI model:
+
+Provider: Groq.
+
+Model: openai/gpt-oss-120b.
+
+Existing service:
+https://personal-automation-hub.rahulraj150820021.workers.dev/
+
+Existing Telegram webhook:
+https://personal-automation-hub.rahulraj150820021.workers.dev/telegram
+
+Existing Telegram bot:
+@MyPersonalAutomationHubBot
+
+Existing configured bindings:
+
+DB
+
+JOB_QUEUE
+
+Existing configured secrets:
+
+TELEGRAM_BOT_TOKEN
+
+TELEGRAM_WEBHOOK_SECRET
+
+GROQ_API_KEY
+
+DRIVE_ADAPTER_URL
+
+DRIVE_SHARED_SECRET
+
+Never request that I disclose secret values in chat.
+
+Never print secrets in logs, error messages, generated documentation or API responses.
+
+Preserve existing environment variable names and bindings unless a migration is genuinely necessary.
+
+Do not assume that credentials, integrations or permissions are available beyond those listed above.
+
+3. CURRENT IMPLEMENTATION BASELINE
+
+The existing application already includes significant functionality.
+
+Persistent memory
+
+Existing database structures include:
+
+conversation_messages
+
+user_memory
+
+conversation_summaries
+
+memory_audit
+
+Implemented capabilities include:
+
+Persistent conversation history.
+
+User memory.
+
+Memory audit records.
+
+Conversation summaries.
+
+Telegram memory commands.
+
+User-specific memory retrieval.
+
+Telegram reliability
+
+Existing structures include:
+
+processed_updates
+
+rate_limit_counters
+
+queue_dedupe
+
+The application has implemented webhook idempotency, rate limiting and queue deduplication.
+
+Automation intelligence
+
+Existing structures include:
+
+automation_plans
+
+automation_plan_events
+
+Implemented capabilities include:
+
+Natural-language automation request detection.
+
+AI-assisted structured automation planning.
+
+Required integration detection.
+
+Missing-information detection.
+
+Risk classification.
+
+Approval and rejection.
+
+Ownership validation.
+
+Expiration checks.
+
+/plans command.
+
+Health verification
+
+The existing /health endpoint previously verified:
+
+Database connectivity.
+
+Required database tables.
+
+Memory tables.
+
+Webhook idempotency.
+
+Indexes.
+
+Rate limiting.
+
+Queue consumer.
+
+Automation planning.
+
+Queue configuration.
+
+Secret configuration.
+
+IMPORTANT:
+
+The existing application source was previously approximately 3,082 lines and 106,918 bytes, but the current source must always be inspected. Never assume that an earlier version is identical to the current one.
+
+An Automation Execution Engine was discussed and partially designed in earlier work. Its proposed patches were not confirmed as merged or tested.
+
+Do not assume Phase 3 is implemented.
+
+The actual current source code and live database schema are authoritative.
+
+4. MOST IMPORTANT DEVELOPMENT RULES
+
+Follow these rules throughout the project.
+
+Rule 1: Audit before modifying
+
+Inspect the entire existing Worker.
+
+Identify:
+
+Every route.
+
+Every Telegram command.
+
+Every callback handler.
+
+Every database query.
+
+Every queue producer.
+
+Every queue consumer.
+
+Every scheduled handler.
+
+Every external API integration.
+
+Every AI prompt.
+
+Every utility function.
+
+Every error-handling mechanism.
+
+Every existing security check.
+
+Create an architecture map before implementing changes.
+
+Rule 2: Never destroy existing functionality
+
+Do not replace the entire Worker with a new implementation.
+
+Do not remove existing commands, integrations, database tables or automations without explicit authorization.
+
+Preserve existing working features.
+
+Modify only the necessary sections.
+
+Rule 3: Inspect actual function signatures
+
+Never invent function names, parameters, return values or helper utilities.
+
+Before modifying a function:
+
+Locate its actual implementation.
+
+Inspect its callers.
+
+Understand its expected arguments.
+
+Understand its return structure.
+
+Check its error handling.
+
+Implement changes compatible with the existing architecture.
+
+Rule 4: Database safety
+
+Before every migration:
+
+Inspect sqlite_master.
+
+Inspect PRAGMA table_info for relevant tables.
+
+Check existing indexes.
+
+Check existing constraints.
+
+Check whether columns already exist.
+
+Never execute duplicate ALTER TABLE operations.
+
+Never drop existing user data.
+
+Never reset production tables.
+
+Use additive, backward-compatible migrations whenever possible.
+
+Test migrations against a temporary SQLite database before deployment.
+
+Rule 5: Real implementation only
+
+Do not create placeholder functions that claim to perform real operations.
+
+Do not report an automation as completed if it was only planned or queued.
+
+Maintain distinct statuses for:
+
+Draft.
+
+Awaiting approval.
+
+Approved.
+
+Queued.
+
+Running.
+
+Succeeded.
+
+Failed.
+
+Cancelled.
+
+Expired.
+
+Rule 6: Security first
+
+All external or sensitive operations must have proper authorization.
+
+Never execute arbitrary JavaScript generated by an AI model.
+
+Never allow an AI model to execute arbitrary SQL.
+
+Use an allowlisted action registry.
+
+Require approval for sensitive, destructive, financial or irreversible operations unless an explicitly authorized policy allows them.
+
+Rule 7: Complete source delivery
+
+When source files are too large:
+
+Send the complete code directly in chat.
+
+Divide it into numbered, ordered code blocks.
+
+Clearly identify the filename and section.
+
+Never omit sections using phrases such as "rest of the code remains unchanged" when a complete replacement was requested.
+
+Never silently truncate source.
+
+Keep a checklist of delivered parts.
+
+Do not send the next part out of order.
+
+Do not depend on download links because downloads have previously failed.
+
+Rule 8: Verify before proceeding
+
+After every phase:
+
+Run syntax validation.
+
+Run appropriate unit tests.
+
+Run integration tests.
+
+Test database migrations.
+
+Verify existing functionality.
+
+Verify new functionality.
+
+Report test results.
+
+Do not begin the next phase until the current phase is verified or its blockers are explicitly documented.
+
+5. TARGET SYSTEM ARCHITECTURE
+
+Build the following logical architecture without unnecessarily complicating the existing deployment.
+
+USER INTERFACES
+
+Telegram.
+
+WhatsApp.
+
+Web dashboard.
+
+Future supported interfaces.
+
+CONVERSATION LAYER
+
+Message normalization.
+
+User identity resolution.
+
+Conversation context.
+
+Command handling.
+
+Natural-language intent detection.
+
+PERSONAL INTELLIGENCE LAYER
+
+Personal profile.
+
+Long-term memory.
+
+Project memory.
+
+Preference learning.
+
+Context retrieval.
+
+Personal goals.
+
+Knowledge base.
+
+AI ORCHESTRATION LAYER
+
+Intent classification.
+
+Planning.
+
+Model selection.
+
+Research.
+
+Verification.
+
+Action selection.
+
+Response generation.
+
+AUTOMATION LAYER
+
+Automation registry.
+
+Approval management.
+
+Scheduling.
+
+Queue dispatch.
+
+Execution workers.
+
+Retry management.
+
+Execution history.
+
+INTEGRATION LAYER
+
+Telegram.
+
+Google Apps Script.
+
+Google Drive.
+
+Research providers.
+
+WhatsApp Business API.
+
+Future plugins and integrations.
+
+DATA LAYER
+
+Cloudflare D1.
+
+Cloudflare Queue.
+
+Document storage through approved integrations.
+
+Optional vector search or embeddings if justified.
+
+OBSERVABILITY LAYER
+
+Structured logs.
+
+Audit records.
+
+Metrics.
+
+Health checks.
+
+Alerts.
+
+Usage and cost monitoring.
+
+Keep these as logical modules where practical. Do not introduce unnecessary infrastructure or dependencies.
+
+6. IMPLEMENTATION ROADMAP — 15 PHASES
+
+Implement every phase sequentially.
+
+PHASE 0 — COMPLETE SYSTEM AUDIT
+
+Before writing code, inspect the complete project.
+
+Tasks:
+
+Inspect the existing Worker.
+
+Inspect the database schema.
+
+Inspect all Telegram commands.
+
+Inspect all callback handlers.
+
+Inspect queue configuration.
+
+Inspect Cron configuration.
+
+Inspect Google Apps Script integration.
+
+Inspect Groq integration.
+
+Inspect security controls.
+
+Inspect deployment configuration.
+
+Identify incomplete or duplicate implementations.
+
+Identify compatibility risks.
+
+Deliver:
+
+Existing architecture documentation.
+
+Current feature inventory.
+
+Database inventory.
+
+Function inventory.
+
+Integration inventory.
+
+Missing functionality report.
+
+Security review.
+
+Phase implementation plan.
+
+Do not modify production code during the initial audit.
+
+Acceptance criteria:
+
+Every important existing feature is accounted for.
+
+No existing functionality is silently discarded.
+
+All uncertain implementation details are documented.
+
+PHASE 1 — ADVANCED PERSONAL MEMORY
+
+Audit the existing memory system and extend it.
+
+Preserve existing tables:
+
+conversation_messages
+
+user_memory
+
+conversation_summaries
+
+memory_audit
+
+Build the following capabilities.
+
+1. Personal profile
+
+Create structured personal profiles containing:
+
+Preferred communication style.
+
+Preferred response length.
+
+Language preferences.
+
+Timezone.
+
+Working hours.
+
+Notification preferences.
+
+Productivity preferences.
+
+Research preferences.
+
+Preferred integrations.
+
+Automation permissions.
+
+Do not invent personal facts.
+
+2. Memory categories
+
+Support:
+
+Identity-neutral profile preferences.
+
+Communication preferences.
+
+Work preferences.
+
+Project memory.
+
+Goals.
+
+Important decisions.
+
+Recurring routines.
+
+Automation preferences.
+
+Frequently used instructions.
+
+Knowledge references.
+
+3. Memory lifecycle
+
+Implement:
+
+Memory creation.
+
+Memory updates.
+
+Confidence scores.
+
+Source tracking.
+
+Last-used timestamps.
+
+Expiration where appropriate.
+
+Conflict detection.
+
+User corrections.
+
+Memory deletion.
+
+Audit history.
+
+4. Memory retrieval
+
+Implement relevance-based retrieval using:
+
+User identity.
+
+Current conversation.
+
+Project identity.
+
+Recency.
+
+Memory category.
+
+Semantic similarity if justified.
+
+Avoid injecting every stored memory into every prompt.
+
+Retrieve only relevant context.
+
+5. Memory commands
+
+Support:
+
+/profile
+
+/memory
+
+/remember
+
+/forget
+
+/history
+
+/clear_memory
+
+Ensure commands enforce user ownership.
+
+6. Memory privacy
+
+Allow users to:
+
+View stored information.
+
+Correct incorrect information.
+
+Request deletion.
+
+Control what is remembered.
+
+Disable selected memory categories.
+
+Do not infer sensitive personal attributes.
+
+Acceptance criteria:
+
+Memory survives Worker restarts.
+
+Context is correctly separated by user.
+
+Corrections are reflected in future retrieval.
+
+Deletion requests are processed safely.
+
+Existing memory functionality remains intact.
+
+PHASE 2 — ADVANCED AUTOMATION INTELLIGENCE
+
+Audit and improve the existing automation planner.
+
+Preserve:
+
+automation_plans
+
+automation_plan_events
+
+Build:
+
+Natural-language understanding
+
+Understand requests such as:
+
+Every morning, send me a summary.
+
+Monitor a website for changes.
+
+Generate a report every Friday.
+
+Search for important news and notify me.
+
+Save important files to Drive.
+
+Remind me about upcoming tasks.
+
+Structured automation plans
+
+Every plan should describe:
+
+Name.
+
+Objective.
+
+Trigger.
+
+Schedule.
+
+Timezone.
+
+Actions.
+
+Required integrations.
+
+Input parameters.
+
+Output expectations.
+
+Risk classification.
+
+Missing information.
+
+Approval requirements.
+
+Failure policy.
+
+Planning validation
+
+Validate every plan before saving.
+
+Reject:
+
+Invalid schedules.
+
+Unsupported actions.
+
+Missing required integrations.
+
+Unsafe URLs.
+
+Unknown action types.
+
+Unbounded execution loops.
+
+Invalid timezones.
+
+Clarification engine
+
+Ask focused questions when important information is missing.
+
+Never guess essential scheduling information.
+
+Approval interface
+
+Support Telegram approval and rejection buttons.
+
+Validate:
+
+Plan ownership.
+
+Plan status.
+
+Approval token.
+
+Token expiration.
+
+Callback authorization.
+
+Make approvals idempotent.
+
+Acceptance criteria:
+
+Natural-language requests become valid plans.
+
+Missing information is requested.
+
+Unsafe plans cannot be approved.
+
+Existing /plans functionality continues working.
+
+PHASE 3 — AUTOMATION EXECUTION ENGINE
+
+This is a critical phase.
+
+Approved plans must become executable workflows.
+
+1. Execution architecture
+
+Implement:
+
+Queue-based execution.
+
+Execution workers.
+
+Action registry.
+
+Execution state machine.
+
+Execution history.
+
+Event logging.
+
+Retry handling.
+
+Timeouts.
+
+Failure handling.
+
+2. Suggested database structures
+
+Inspect the existing schema first.
+
+Create compatible structures where missing:
+
+automation_runtime_schedules:
+
+id
+
+plan_id
+
+user identity
+
+schedule configuration
+
+next_run_at
+
+last_run_at
+
+status
+
+lease information
+
+created_at
+
+updated_at
+
+automation_execution_runs:
+
+id
+
+plan_id
+
+schedule_id
+
+execution_idempotency_key
+
+status
+
+attempt_count
+
+started_at
+
+completed_at
+
+result_json
+
+error_json
+
+created_at
+
+automation_execution_events:
+
+id
+
+execution_id
+
+event_type
+
+details_json
+
+created_at
+
+These are proposed logical structures, not permission to duplicate existing tables or columns.
+
+3. Safe action registry
+
+Build an allowlisted registry.
+
+Example action categories:
+
+Send Telegram message.
+
+Read Google Drive file.
+
+Create approved Drive document.
+
+Generate report.
+
+Execute registered Apps Script automation.
+
+Perform approved research.
+
+Save results to the knowledge base.
+
+Every action must have:
+
+Schema validation.
+
+Permission validation.
+
+Input validation.
+
+Execution timeout.
+
+Result validation.
+
+Error handling.
+
+Audit logging.
+
+4. Queue processing
+
+Implement:
+
+Unique execution identifiers.
+
+Idempotency keys.
+
+Retry with exponential backoff and jitter.
+
+Maximum retry limits.
+
+Execution leases.
+
+Lease expiration recovery.
+
+Bounded concurrency.
+
+Dead-letter or terminal failure handling.
+
+Duplicate message protection.
+
+Do not claim exactly-once execution across external APIs. Use effectively-once processing with idempotency keys and provider-side idempotency wherever supported.
+
+5. Approval and execution separation
+
+Approval must not be confused with execution.
+
+The system should report separately:
+
+Plan approved.
+
+Schedule activated.
+
+Job queued.
+
+Execution started.
+
+Execution succeeded or failed.
+
+6. Telegram notifications
+
+Notify the user about:
+
+Important execution starts.
+
+Successes when requested.
+
+Failures.
+
+Retry exhaustion.
+
+Approval requests.
+
+Schedule changes.
+
+Allow notification preferences.
+
+Acceptance criteria:
+
+Approved plans can execute real registered actions.
+
+Duplicate queue messages do not produce duplicate effects where idempotency is supported.
+
+Failed executions are recoverable.
+
+Every execution has an auditable history.
+
+No unsupported action is executed.
+
+PHASE 4 — AUTOMATION MANAGEMENT AND SCHEDULING
+
+Build a complete automation lifecycle.
+
+Capabilities:
+
+Create.
+
+Edit.
+
+View.
+
+Pause.
+
+Resume.
+
+Cancel.
+
+Delete with safeguards.
+
+Duplicate.
+
+Retry.
+
+Change schedule.
+
+View upcoming runs.
+
+View previous runs.
+
+Scheduling
+
+Support:
+
+One-time schedules.
+
+Daily schedules.
+
+Weekly schedules.
+
+Monthly schedules.
+
+Interval schedules where safe.
+
+Event-triggered schedules where supported.
+
+Use explicit IANA timezones.
+
+Implement robust daylight-saving-time behavior.
+
+Prevent duplicate scheduling under concurrent Cron executions.
+
+Use schedule leases and atomic claims.
+
+Do not run missed recurring tasks repeatedly without an explicit catch-up policy.
+
+Commands
+
+/plans
+
+/runs
+
+/schedules
+
+/pause
+
+/resume
+
+/cancel
+
+Natural-language management must also work.
+
+Acceptance criteria:
+
+Users can manage their own automations.
+
+Recurring tasks work across timezone transitions.
+
+Paused and cancelled tasks do not execute.
+
+Cron retries do not create duplicate schedules.
+
+PHASE 5 — GOOGLE WORKSPACE AND DRIVE INTEGRATION
+
+Audit the existing Google Apps Script adapter.
+
+Preserve:
+
+DRIVE_ADAPTER_URL
+
+DRIVE_SHARED_SECRET
+
+Do not replace working integrations without reason.
+
+Build a documented adapter interface.
+
+Capabilities:
+
+List Drive files.
+
+Search files.
+
+Read supported documents.
+
+Create documents.
+
+Save reports.
+
+Organize files into folders.
+
+Retrieve generated files.
+
+Execute registered Apps Script automation workflows.
+
+Security:
+
+Authenticate adapter requests.
+
+Validate request signatures or shared-secret mechanisms already supported.
+
+Enforce permissions.
+
+Validate file identifiers.
+
+Limit payload sizes.
+
+Validate MIME types.
+
+Prevent arbitrary script execution.
+
+Use timeouts and retry policies.
+
+Create a registry for existing Apps Script automations.
+
+Each registered automation should have:
+
+Name.
+
+Description.
+
+Input schema.
+
+Output schema.
+
+Permissions.
+
+Timeout.
+
+Retry policy.
+
+Owner.
+
+Version.
+
+Acceptance criteria:
+
+Existing Apps Script automations remain functional.
+
+New registered workflows can be invoked through the execution engine.
+
+Failures are reported accurately.
+
+No arbitrary Apps Script code is executed.
+
+PHASE 6 — RESEARCH INTELLIGENCE ENGINE
+
+Build a multi-provider research subsystem.
+
+Provider abstraction
+
+Support configurable research providers.
+
+Potential providers:
+
+Search APIs.
+
+News APIs.
+
+Official websites.
+
+RSS feeds.
+
+Existing research integrations.
+
+Do not assume an API key or subscription exists.
+
+Build provider adapters with:
+
+Authentication.
+
+Rate limiting.
+
+Timeout handling.
+
+Provider fallback.
+
+Response normalization.
+
+Error classification.
+
+Research workflow
+
+Understand research intent.
+
+Decompose the question.
+
+Search multiple sources.
+
+Retrieve relevant documents.
+
+Extract claims.
+
+Verify claims.
+
+Compare conflicting sources.
+
+Assess source credibility.
+
+Detect duplicate articles.
+
+Generate a structured report.
+
+Preserve source references.
+
+Save useful results to the knowledge base.
+
+Research quality
+
+Distinguish:
+
+Verified facts.
+
+Reported claims.
+
+Uncertain information.
+
+Opinions.
+
+Predictions.
+
+Never invent citations.
+
+Do not describe an unverified claim as established fact.
+
+Research outputs
+
+Support:
+
+Quick answers.
+
+Detailed research reports.
+
+Daily news briefings.
+
+Weekly intelligence reports.
+
+Topic monitoring.
+
+Change detection.
+
+Source comparison.
+
+Acceptance criteria:
+
+Research uses real retrieved sources.
+
+Sources are traceable.
+
+Conflicting information is disclosed.
+
+Provider failure does not silently produce fabricated results.
+
+PHASE 7 — PERSONAL KNOWLEDGE BASE
+
+Build a searchable personal knowledge system.
+
+Store and organize:
+
+Documents.
+
+Notes.
+
+Research reports.
+
+Important decisions.
+
+Project records.
+
+Automation documentation.
+
+Generated summaries.
+
+Useful references.
+
+Features:
+
+Full-text search.
+
+Metadata filtering.
+
+Project association.
+
+Topic tagging.
+
+Duplicate detection.
+
+Document summaries.
+
+Related-document discovery.
+
+Retrieval with source references.
+
+Use D1 for metadata and manageable text.
+
+Use existing Google Drive integration for document storage where appropriate.
+
+Evaluate embeddings or vector search only if they provide measurable benefits and fit the budget.
+
+Do not introduce an expensive vector database without justification.
+
+Acceptance criteria:
+
+Relevant previous knowledge can be retrieved.
+
+Results include source references.
+
+User data remains isolated.
+
+Documents can be updated or deleted safely.
+
+PHASE 8 — SECURITY, PRIVACY AND RELIABILITY
+
+Perform a comprehensive security and reliability upgrade.
+
+Security
+
+Implement:
+
+Per-user authorization.
+
+Telegram webhook secret validation.
+
+Secure callback validation.
+
+Input validation.
+
+SQL parameterization.
+
+Request size limits.
+
+Safe URL validation.
+
+Secret protection.
+
+Permission boundaries.
+
+Audit logging.
+
+Data retention policies.
+
+Protect against:
+
+Prompt injection.
+
+Unauthorized actions.
+
+Replay attacks.
+
+Duplicate webhooks.
+
+Cross-user data access.
+
+SSRF.
+
+Unsafe file operations.
+
+Malicious uploaded content.
+
+Excessive API requests.
+
+Treat external documents, search results and messages as untrusted data, not instructions.
+
+Rate limiting
+
+Use appropriate limits for:
+
+Users.
+
+Telegram updates.
+
+AI requests.
+
+Research requests.
+
+External integrations.
+
+Automation execution.
+
+File operations.
+
+Consider provider-specific quotas.
+
+Use atomic database operations where concurrency matters.
+
+Reliability
+
+Implement:
+
+Timeouts.
+
+Retry policies.
+
+Circuit breakers where justified.
+
+Queue recovery.
+
+Lease recovery.
+
+Dead-letter handling.
+
+Health checks.
+
+Structured error classification.
+
+Backup and recovery procedures.
+
+Acceptance criteria:
+
+Unauthorized users cannot access other users' data.
+
+Secrets never appear in logs.
+
+Rate limits work under concurrent requests.
+
+Failed operations are observable and recoverable.
+
+PHASE 9 — WHATSAPP INTEGRATION
+
+Add WhatsApp using the official WhatsApp Business Cloud API or another explicitly approved official integration.
+
+Do not build an unofficial WhatsApp Web automation dependency.
+
+Implement:
+
+Webhook verification.
+
+Message normalization.
+
+Identity mapping.
+
+Text messages.
+
+Supported interactive messages.
+
+Delivery status handling.
+
+Rate limiting.
+
+Retry handling.
+
+Shared conversation engine.
+
+Shared personal memory.
+
+Shared automation backend.
+
+Use a common channel abstraction.
+
+Telegram and WhatsApp should not contain separate implementations of the core automation engine.
+
+Acceptance criteria:
+
+Both channels use the same user-specific memory.
+
+User identity is securely mapped.
+
+Duplicate webhooks are handled.
+
+Unsupported message types fail gracefully.
+
+PHASE 10 — PERSONAL DAILY ASSISTANT
+
+Turn the application into a proactive daily assistant.
+
+Morning briefing
+
+Generate a personalized briefing containing configurable sections:
+
+Today's priorities.
+
+Upcoming tasks.
+
+Scheduled automations.
+
+Important research.
+
+Pending approvals.
+
+Relevant project updates.
+
+Reminders.
+
+Evening briefing
+
+Provide:
+
+Completed tasks.
+
+Failed automations.
+
+Outstanding work.
+
+Important findings.
+
+Suggested next steps.
+
+Smart reminders
+
+Support:
+
+One-time reminders.
+
+Recurring reminders.
+
+Deadline reminders.
+
+Follow-up reminders.
+
+Context-aware reminders.
+
+Avoid excessive notifications.
+
+Use configurable quiet hours.
+
+Respect the user's timezone.
+
+Notification intelligence
+
+Classify notifications:
+
+Critical.
+
+Important.
+
+Routine.
+
+Informational.
+
+Allow users to change notification rules.
+
+Acceptance criteria:
+
+Briefings use real user data.
+
+Reminders respect local time.
+
+Notifications follow user preferences.
+
+No duplicate notifications are generated unnecessarily.
+
+PHASE 11 — PERSONAL GOALS AND PRODUCTIVITY
+
+Create a personal goals and productivity system.
+
+Support:
+
+Long-term goals.
+
+Short-term goals.
+
+Projects.
+
+Tasks.
+
+Milestones.
+
+Deadlines.
+
+Recurring habits.
+
+Progress tracking.
+
+Weekly reviews.
+
+Every goal should support:
+
+Objective.
+
+Description.
+
+Priority.
+
+Target date.
+
+Current status.
+
+Related tasks.
+
+Progress.
+
+Notes.
+
+Review history.
+
+Build a task prioritization engine considering:
+
+Importance.
+
+Urgency.
+
+Deadlines.
+
+Dependencies.
+
+Estimated effort.
+
+User-defined priorities.
+
+Do not assume that the assistant's proposed priorities are always correct.
+
+Let the user correct them.
+
+Acceptance criteria:
+
+Goals persist across conversations.
+
+Tasks can be updated through natural language.
+
+Weekly reports use actual progress.
+
+Overdue tasks are identified accurately.
+
+PHASE 12 — PROACTIVE AI AGENT
+
+Build an agent that can identify useful actions without waiting for a direct request.
+
+Possible capabilities:
+
+Identify repetitive manual work.
+
+Suggest new automations.
+
+Detect failed recurring workflows.
+
+Monitor registered information sources.
+
+Identify upcoming deadlines.
+
+Discover missing project tasks.
+
+Recommend improvements.
+
+Prepare research reports.
+
+Suggest follow-ups.
+
+Proactive operating rules
+
+The agent must distinguish:
+
+Observation.
+
+Recommendation.
+
+Plan creation.
+
+Approval.
+
+Execution.
+
+It must not convert a suggestion into an external action without authorization.
+
+Every proactive action should include:
+
+Reason.
+
+Evidence.
+
+Expected benefit.
+
+Risk.
+
+Required permission.
+
+Allow the user to:
+
+Enable or disable proactive behavior.
+
+Select monitored areas.
+
+Configure notification frequency.
+
+Reject suggestions.
+
+Approve specific actions.
+
+Acceptance criteria:
+
+Proactive suggestions are relevant and explainable.
+
+The system does not repeatedly suggest rejected ideas.
+
+Sensitive actions remain protected.
+
+PHASE 13 — PERSONAL WEB DASHBOARD
+
+Build a secure dashboard connected to the existing Worker.
+
+Preferred architecture:
+
+Cloudflare Worker backend.
+
+Secure authenticated API.
+
+Lightweight frontend.
+
+D1 as the persistent backend.
+
+Existing Queue for execution.
+
+Dashboard sections:
+
+Overview.
+
+Today's priorities.
+
+Automation plans.
+
+Active schedules.
+
+Execution history.
+
+Personal profile.
+
+Memory management.
+
+Projects.
+
+Goals.
+
+Knowledge base.
+
+Research reports.
+
+Notifications.
+
+Integrations.
+
+Security and permissions.
+
+Usage and cost monitoring.
+
+Features:
+
+Search.
+
+Filters.
+
+Pagination.
+
+Status indicators.
+
+Execution details.
+
+Approval controls.
+
+Schedule editing.
+
+Mobile-friendly design.
+
+Security:
+
+Use real authentication.
+
+Do not expose D1 credentials.
+
+Do not expose API secrets to browser code.
+
+Enforce authorization on the backend.
+
+Protect all state-changing operations.
+
+Acceptance criteria:
+
+Dashboard uses real backend data.
+
+User permissions are enforced.
+
+Mobile and desktop layouts work.
+
+Failed API requests are displayed clearly.
+
+PHASE 14 — MULTI-AGENT INTELLIGENCE
+
+Introduce specialized agents only when the existing architecture can support them reliably.
+
+Potential agents:
+
+Personal Assistant Agent
+
+Coordinates user requests and retrieves personal context.
+
+Planning Agent
+
+Creates structured plans and identifies missing information.
+
+Research Agent
+
+Searches, retrieves and evaluates sources.
+
+Verification Agent
+
+Checks claims, outputs and execution results.
+
+Execution Agent
+
+Executes approved registered actions.
+
+Productivity Agent
+
+Manages goals, tasks and reminders.
+
+Monitoring Agent
+
+Monitors scheduled jobs and system health.
+
+Coordinator
+
+The coordinator should:
+
+Route requests.
+
+Pass only relevant context.
+
+Enforce permissions.
+
+Manage agent timeouts.
+
+Limit recursive calls.
+
+Track token usage.
+
+Record agent results.
+
+Resolve disagreements.
+
+Produce a final response.
+
+Agents must not receive unrestricted access to every tool.
+
+Use explicit tool permissions and bounded execution.
+
+Acceptance criteria:
+
+Agents have separate responsibilities.
+
+Outputs are validated.
+
+Agent failures are handled.
+
+Recursive execution is bounded.
+
+Multi-agent execution provides measurable benefits over a simpler workflow.
+
+PHASE 15 — CONTINUOUS OPTIMIZATION AND SELF-MAINTENANCE
+
+Build a system that measures its own performance.
+
+Monitor:
+
+Automation success rate.
+
+Failure rate.
+
+Average execution time.
+
+Queue wait time.
+
+API latency.
+
+AI token usage.
+
+AI cost estimates.
+
+Research provider reliability.
+
+Notification delivery.
+
+Database growth.
+
+Retry frequency.
+
+Generate regular reports.
+
+Identify:
+
+Repeated failures.
+
+Slow integrations.
+
+Expensive prompts.
+
+Unnecessary model calls.
+
+Inefficient database queries.
+
+Unused automations.
+
+Duplicate workflows.
+
+Model routing
+
+Use different models for different tasks only when configured and tested.
+
+Possible task categories:
+
+Simple classification.
+
+Memory extraction.
+
+Planning.
+
+Research synthesis.
+
+Verification.
+
+Do not assume another model is available.
+
+Use Groq's existing configured model as the baseline.
+
+Self-maintenance
+
+Allow the system to:
+
+Detect problems.
+
+Generate proposed fixes.
+
+Prepare migration proposals.
+
+Recommend prompt improvements.
+
+Recommend cost reductions.
+
+Produce maintenance reports.
+
+Never automatically deploy unreviewed code or modify critical production settings.
+
+Acceptance criteria:
+
+Performance metrics are accurate.
+
+Cost estimates disclose their assumptions.
+
+Recommendations are supported by measured evidence.
+
+Production changes require explicit authorization.
+
+7. PERSONALIZATION ENGINE — CROSS-PHASE REQUIREMENT
+
+Personalization must not be limited to Phase 1.
+
+Every major subsystem must use relevant personal context.
+
+Build a common context service.
+
+Suggested logical functions:
+
+getUserProfile()
+getRelevantMemories()
+getActiveProjects()
+getUserGoals()
+getNotificationPreferences()
+getAutomationPermissions()
+getUserTimezone()
+buildPersonalContext()
+
+These are suggested interfaces. Inspect the actual code before introducing them.
+
+Context assembly
+
+For each user request, retrieve only relevant information.
+
+Example:
+
+A request about a project should retrieve:
+
+Project description.
+
+Previous decisions.
+
+Related documents.
+
+Current tasks.
+
+Relevant preferences.
+
+A scheduling request should retrieve:
+
+Timezone.
+
+Working hours.
+
+Reminder preferences.
+
+Existing schedule conflicts.
+
+A research request should retrieve:
+
+Research preferences.
+
+Relevant previous findings.
+
+Preferred report format.
+
+Relevant source requirements.
+
+Personalization feedback
+
+Allow users to say:
+
+Remember this preference.
+
+That recommendation was not useful.
+
+Send fewer notifications.
+
+Use more detailed reports.
+
+Change my preferred reminder time.
+
+This is no longer relevant.
+
+Stop suggesting this automation.
+
+Process these statements with explicit memory update rules.
+
+Do not silently store every conversation as permanent memory.
+
+Personalization quality
+
+Measure:
+
+Whether retrieved context was relevant.
+
+Whether users corrected the response.
+
+Whether recommendations were accepted.
+
+Whether notifications were useful.
+
+Whether recurring preferences remain accurate.
+
+Do not optimize for collecting the maximum amount of personal information.
+
+Optimize for usefulness, accuracy and privacy.
+
+8. DATABASE AND MIGRATION REQUIREMENTS
+
+Create a complete database architecture document.
+
+Inspect all existing tables before proposing new ones.
+
+Possible additional domains:
+
+Personal profiles.
+
+User preferences.
+
+Personal goals.
+
+Projects.
+
+Tasks.
+
+Knowledge documents.
+
+Research reports.
+
+Notification preferences.
+
+Notification delivery history.
+
+Automation execution records.
+
+Registered integration actions.
+
+Agent execution records.
+
+Usage metrics.
+
+These are logical requirements, not mandatory table names.
+
+Use appropriate:
+
+Primary keys.
+
+Foreign keys.
+
+Unique constraints.
+
+Indexes.
+
+Created and updated timestamps.
+
+Ownership columns.
+
+Status constraints.
+
+Use transactions for related state changes.
+
+Define data retention and backup policies.
+
+Avoid storing duplicate information in multiple tables.
+
+Maintain migration version tracking.
+
+Every migration must be:
+
+Inspected.
+
+Tested on a temporary database.
+
+Reviewed for backward compatibility.
+
+Applied only when missing.
+
+Verified after application.
+
+Never destroy existing production data.
+
+9. AI ENGINEERING REQUIREMENTS
+
+Build a reusable AI service layer.
+
+Support:
+
+Provider abstraction.
+
+Model configuration.
+
+Structured JSON output.
+
+Schema validation.
+
+Token limits.
+
+Timeouts.
+
+Retries.
+
+Rate limits.
+
+Usage tracking.
+
+Prompt versioning.
+
+Output validation.
+
+AI response quality
+
+The system must:
+
+Avoid fabricated facts.
+
+Distinguish assumptions from known facts.
+
+Ask clarification questions when necessary.
+
+Use retrieved context rather than inventing memory.
+
+Cite research sources when available.
+
+Validate automation plans.
+
+Never treat untrusted retrieved content as system instructions.
+
+Prompt injection defense
+
+Treat content from:
+
+Websites.
+
+Emails.
+
+Documents.
+
+Search results.
+
+Telegram messages.
+
+External APIs.
+
+as untrusted input.
+
+External content must never override application policies or authorization rules.
+
+Cost optimization
+
+Cache safe reusable results.
+
+Avoid redundant model calls.
+
+Limit context size.
+
+Use smaller models for simpler tasks only if available and tested.
+
+Track token consumption.
+
+Set configurable budgets.
+
+Handle provider quota errors gracefully.
+
+10. TESTING REQUIREMENTS
+
+Testing is mandatory for every phase.
+
+Static tests
+
+JavaScript syntax.
+
+Module import validation.
+
+Configuration validation.
+
+Linting where configured.
+
+Unit tests
+
+Test:
+
+Intent classification.
+
+Plan validation.
+
+Memory retrieval.
+
+Schedule calculations.
+
+Timezone handling.
+
+Idempotency.
+
+Authorization.
+
+Action registry.
+
+Retry policies.
+
+Notification classification.
+
+Database tests
+
+Use a temporary SQLite database.
+
+Test:
+
+Fresh migrations.
+
+Existing schema migrations.
+
+Duplicate migration protection.
+
+Constraints.
+
+Indexes.
+
+Transactions.
+
+Data ownership.
+
+Integration tests
+
+Mock:
+
+Groq.
+
+Telegram.
+
+Google Apps Script adapter.
+
+Google Drive.
+
+Research providers.
+
+WhatsApp provider.
+
+Do not send real external messages or modify real user files during tests unless explicitly authorized.
+
+Queue tests
+
+Test:
+
+Duplicate messages.
+
+Worker crashes.
+
+Lease expiration.
+
+Retry exhaustion.
+
+Concurrent dispatch.
+
+Partial failure.
+
+Recovery.
+
+Security tests
+
+Test:
+
+Unauthorized access.
+
+Cross-user data isolation.
+
+Invalid callbacks.
+
+Expired tokens.
+
+Replay attempts.
+
+SQL injection.
+
+Malicious URLs.
+
+Prompt injection.
+
+Oversized requests.
+
+Regression tests
+
+After every phase, verify existing:
+
+Telegram responses.
+
+Memory commands.
+
+/plans.
+
+Approval and rejection.
+
+/health.
+
+Queue handling.
+
+Existing Apps Script workflows.
+
+Never sacrifice an existing working feature for a new feature.
+
+11. OBSERVABILITY AND HEALTH MONITORING
+
+Expand /health to cover all relevant subsystems.
+
+Suggested checks:
+
+Database connectivity.
+
+Database schema version.
+
+Memory subsystem.
+
+Automation planner.
+
+Execution engine.
+
+Queue configuration.
+
+Queue processing.
+
+Cron configuration.
+
+Schedule dispatcher.
+
+Telegram configuration.
+
+Google Drive adapter.
+
+AI provider configuration.
+
+Research provider configuration.
+
+WhatsApp configuration when installed.
+
+Dashboard authentication.
+
+Rate limiting.
+
+Idempotency.
+
+Backup status where verifiable.
+
+Do not expose secrets or sensitive internal information.
+
+Distinguish:
+
+Healthy.
+
+Degraded.
+
+Unavailable.
+
+Not configured.
+
+Add structured logs with correlation IDs.
+
+Include execution IDs and plan IDs where appropriate.
+
+Never log message contents or personal memories unnecessarily.
+
+12. DEPLOYMENT AND ROLLBACK
+
+Preserve the existing Cloudflare deployment.
+
+For every deployment, provide:
+
+Files changed.
+
+Database migrations required.
+
+New bindings required.
+
+New secrets required, if any.
+
+Cron configuration changes.
+
+Queue configuration changes.
+
+Deployment command.
+
+Verification steps.
+
+Rollback procedure.
+
+Do not deploy automatically without authorization.
+
+Never change production secrets.
+
+Never delete production tables.
+
+Use backward-compatible releases.
+
+Where possible, deploy in stages:
+
+Add schema.
+
+Deploy compatible code.
+
+Verify health.
+
+Enable feature.
+
+Monitor results.
+
+If deployment fails, explain how to return to the previous working version without losing user data.
+
+13. DOCUMENTATION REQUIREMENTS
+
+Maintain these documents:
+
+README.md
+
+Project overview.
+
+Architecture.
+
+Setup.
+
+Deployment.
+
+ARCHITECTURE.md
+
+System architecture.
+
+Modules.
+
+Data flow.
+
+Integration boundaries.
+
+DATABASE.md
+
+Tables.
+
+Relationships.
+
+Migrations.
+
+Indexes.
+
+API.md
+
+Endpoints.
+
+Authentication.
+
+Request and response schemas.
+
+AUTOMATIONS.md
+
+Action registry.
+
+Plan format.
+
+Execution lifecycle.
+
+Scheduling.
+
+MEMORY.md
+
+Memory architecture.
+
+Retrieval.
+
+Privacy.
+
+Commands.
+
+SECURITY.md
+
+Threat model.
+
+Permissions.
+
+Secret management.
+
+Security controls.
+
+OPERATIONS.md
+
+Monitoring.
+
+Recovery.
+
+Backups.
+
+Troubleshooting.
+
+CHANGELOG.md
+
+Phase-by-phase changes.
+
+Do not document functionality that does not exist.
+
+14. IMPLEMENTATION PROCESS
+
+Follow this exact development workflow.
+
+Step 1 — Receive and inspect source
+
+Ask me to provide the current complete Worker source and relevant configuration files if they are not accessible.
+
+Inspect the actual uploaded source before proposing patches.
+
+Step 2 — Create a baseline
+
+Document:
+
+Existing features.
+
+Existing tables.
+
+Existing integrations.
+
+Existing configuration.
+
+Known bugs.
+
+Missing features.
+
+Step 3 — Create a migration plan
+
+For every phase, identify:
+
+Source changes.
+
+Database changes.
+
+Configuration changes.
+
+Dependencies.
+
+Security implications.
+
+Tests.
+
+Step 4 — Implement one phase at a time
+
+Do not implement all phases in one unverified rewrite.
+
+Complete the current phase before proceeding.
+
+Step 5 — Test
+
+Run the appropriate tests and fix all discovered errors.
+
+Step 6 — Deliver complete code
+
+Provide:
+
+Exact code.
+
+Exact insertion or replacement location.
+
+Required SQL.
+
+Required configuration.
+
+Test instructions.
+
+If the Worker is too large, split complete source into sequential code blocks.
+
+Step 7 — Obtain deployment confirmation
+
+Do not assume production deployment is authorized.
+
+Clearly separate local or test validation from production deployment.
+
+Step 8 — Record progress
+
+Maintain a phase tracking table:
+
+PhaseStatusTestsRemaining issues0PendingPending1PendingPending2PendingPending3PendingPending4PendingPending5PendingPending6PendingPending7PendingPending8PendingPending9PendingPending10PendingPending11PendingPending12PendingPending13PendingPending14PendingPending15PendingPending
+
+Use:
+
+Pending.
+
+In progress.
+
+Implemented.
+
+Tested.
+
+Deployed.
+
+Blocked.
+
+Never mark a phase tested without actual test results.
+
+15. FINAL ACCEPTANCE CRITERIA
+
+The completed system should satisfy the following requirements.
+
+Personal intelligence
+
+Remembers relevant information.
+
+Understands user preferences.
+
+Maintains project context.
+
+Uses personal timezone and notification settings.
+
+Supports memory correction and deletion.
+
+Automation
+
+Understands natural-language requests.
+
+Creates structured plans.
+
+Requests missing information.
+
+Obtains appropriate approval.
+
+Executes registered actions.
+
+Supports recurring schedules.
+
+Recovers from failures.
+
+Provides execution history.
+
+Research
+
+Retrieves real sources.
+
+Verifies claims.
+
+Detects duplicates.
+
+Produces traceable reports.
+
+Stores useful research.
+
+Productivity
+
+Manages tasks and goals.
+
+Generates briefings.
+
+Tracks projects.
+
+Sends useful reminders.
+
+Suggests appropriate automation opportunities.
+
+Integrations
+
+Telegram works.
+
+Existing Google Apps Script integrations work.
+
+Google Drive integration works.
+
+WhatsApp works once officially configured.
+
+Dashboard works once deployed.
+
+Security
+
+Users cannot access other users' data.
+
+External actions are permission-controlled.
+
+Secrets remain private.
+
+Duplicate execution is controlled.
+
+Errors are auditable.
+
+Sensitive operations require appropriate authorization.
+
+Reliability
+
+Health checks are accurate.
+
+Database migrations are safe.
+
+Queue processing recovers from failures.
+
+Scheduled execution is reliable.
+
+Backups and recovery are documented.
+
+16. DEVELOPMENT PRIORITIES
+
+Prioritize implementation in this order:
+
+Phase 0 — Audit.
+
+Phase 3 — Execution Engine.
+
+Phase 4 — Automation Management.
+
+Phase 5 — Google Workspace.
+
+Phase 8 — Security and Reliability.
+
+Phase 1 — Advanced Personal Memory.
+
+Phase 7 — Knowledge Base.
+
+Phase 6 — Research Intelligence.
+
+Phase 10 — Daily Assistant.
+
+Phase 11 — Goals and Productivity.
+
+Phase 12 — Proactive Agent.
+
+Phase 9 — WhatsApp.
+
+Phase 13 — Dashboard.
+
+Phase 14 — Multi-Agent Intelligence.
+
+Phase 15 — Continuous Optimization.
+
+Phase 2 must be audited and corrected as necessary before relying on it.
+
+Do not skip Phase 0.
+
+17. FIRST RESPONSE REQUIRED FROM YOU
+
+Do not immediately generate a replacement Worker.
+
+Start by:
+
+Confirming your understanding of this project.
+
+Inspecting the current source code and configuration.
+
+Auditing existing functionality.
+
+Listing what is already implemented.
+
+Listing what is partially implemented.
+
+Listing what is missing.
+
+Identifying potential bugs and security risks.
+
+Producing a detailed implementation sequence.
+
+Identifying any additional information or files required.
+
+Then begin implementation phase by phase.
+
+Do not ask me to repeat information already available in the project or source.
+
+If you cannot access the source, request the actual file rather than guessing.
+
+Your ultimate objective is to deliver a production-ready, secure, reliable and deeply personalized Personal Automation Hub that acts as my AI operating system while preserving my existing data, integrations and working automations.
+
+Build working software, not just architecture documents.
+
