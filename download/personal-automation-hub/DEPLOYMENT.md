@@ -37,13 +37,14 @@ If `ai_api_credentials` or other v5 tables already exist from another
 attempt, compare their columns against DATABASE.md before applying
 anything — do not force the migration over a conflicting schema.
 
-## B. Apply the migrations (v5 → v6 → v7)
+## B. Apply the migrations (v5 → v6 → v7 → v8)
 
 ```bash
 npx wrangler d1 execute <DB_NAME> --remote --file=schema-upgrades-v5.sql
 npx wrangler d1 execute <DB_NAME> --remote --file=schema-upgrades-v6.sql
 npx wrangler d1 execute <DB_NAME> --remote --file=schema-upgrades-v7.sql
-# PowerShell: npx wrangler --% d1 execute <DB_NAME> --remote --file=schema-upgrades-v7.sql
+npx wrangler d1 execute <DB_NAME> --remote --file=schema-upgrades-v8.sql
+# PowerShell: npx wrangler --% d1 execute <DB_NAME> --remote --file=schema-upgrades-v8.sql
 
 # Verify:
 npx wrangler d1 execute <DB_NAME> --remote \
@@ -69,6 +70,8 @@ and touches no v1–v4 data.
 | `PROVIDER_QUOTA_SAFETY_MARGIN` | var | quota stops | default 0.9 (stop at 90% of a provider's daily limit) |
 | `AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS` | secret | key rotation | previous encryption key during rotation |
 | `GROQ_STT_MODEL` / `GROQ_VISION_MODEL` | var | voice/vision | see CONFIGURATION.md |
+| `GOOGLE_OAUTH_CLIENT_ID` | var | google oauth | native Google Workspace (INTEGRATIONS.md §1) |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | secret | google oauth | completes the OAuth token exchange |
 
 ```bash
 npx wrangler secret put AI_CREDENTIAL_ENCRYPTION_KEY   # paste 32+ random chars

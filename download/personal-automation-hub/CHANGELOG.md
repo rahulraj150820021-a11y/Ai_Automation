@@ -1,5 +1,28 @@
 # Changelog
 
+## v8.0.0 — Google Workspace, integrations, modular architecture (2026-12-10)
+
+**733 automated checks** (141 + 150 + 130 + 82 + 69 + 74 + 87) across
+seven suites — all green, including every earlier suite unchanged.
+See RELEASE_NOTES.md for the full story.
+
+- **Native Google OAuth 2.0 + PKCE**: encrypted refresh tokens,
+  automatic refresh, invalid_grant handling, health checks, disconnect
+  with revocation, multi-account, per-tool scope enforcement.
+- **31 Google tools** (Gmail 10 / Drive 10 / Sheets 7 / Docs 6 /
+  Calendar 7) — native-first, Apps Script adapter fallback.
+- **Integrations platform**: GitHub, Notion, Todoist, Slack, Discord,
+  generic webhooks — encrypted credentials, health checks, 9 tools.
+- **Weather**: keyless Open-Meteo — /weather + morning briefing.
+- **Modular architecture**: 514-line entry + 14 modules, fidelity-
+  checked split, zero npm dependencies.
+- **12-step mocked E2E** (§19) + reliability scenarios; four real bugs
+  found and fixed by the new tests.
+- Dashboard: Integrations, OAuth Connections, Agent Activity, tool
+  testing (read-only). 31 sections.
+- Commands: /weather /integrations /history /run /ask /compare
+  /consensus; /email /calendar /draft native-first.
+
 ## v7.0.0 — Production hardening (Ultimate Edition, 2026-12-10)
 
 **652 automated checks** (141 + 150 + 130 + 82 + 69 + 80) — all six

@@ -34,6 +34,9 @@ put NAME` (encrypted); "var" = wrangler.toml `[vars]` (plain, non-sensitive).
 | VOICE_TTS_BASE_URL / VOICE_TTS_SHARED_SECRET | var/secret | unset | Your self-hosted TTS (Kokoro/Indic-TTS) |
 | FREE_ONLY_STRICT | var | true | Exclude paid providers from routing (₹0 guarantee) |
 | PROVIDER_QUOTA_SAFETY_MARGIN | var | 0.9 | Stop at 90% of each configured provider daily limit |
+| GOOGLE_OAUTH_CLIENT_ID | var | unset | Google OAuth client id (native Gmail/Drive/Sheets/Docs/Calendar) |
+| GOOGLE_OAUTH_CLIENT_SECRET | secret | unset | Google OAuth client secret (needed for the token exchange) |
+| GOOGLE_OAUTH_REDIRECT_URI | var | auto | Override when the callback lives on a custom domain |
 | WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID / WHATSAPP_VERIFY_TOKEN | secrets | unset | WhatsApp channel |
 | AI_ROUTING_* / settings | — | dashboard | Rotation strategy, budgets (see AI_GATEWAY.md) |
 
@@ -44,3 +47,9 @@ daily request/token quotas, notification prefs, quiet hours.
 **Not read by the code (documented as blocked)**: SCREENSHOT_API_URL —
 screenshots need a renderer you own; the command explains instead of
 pretending.
+
+## Integration credentials (dashboard-stored, encrypted)
+
+GitHub / Notion / Todoist / Slack / Discord / webhook tokens are added
+in the dashboard Integrations section — never in wrangler or chat —
+and are stored AES-256-GCM encrypted. Weather needs nothing.

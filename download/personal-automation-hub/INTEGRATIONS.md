@@ -1,5 +1,25 @@
 # Integrations
 
+## Google Workspace — native OAuth 2.0 (v8, recommended)
+
+One-time setup (free):
+1. Google Cloud Console → create a project → enable the Gmail, Drive,
+   Sheets, Docs and Calendar APIs for it.
+2. OAuth consent screen (External, your account as test user).
+3. Create an OAuth Client ID (Web application). Add the redirect URI:
+   `https://<your-worker>.workers.dev/dashboard/oauth/google/callback`
+4. `wrangler secret put GOOGLE_OAUTH_CLIENT_SECRET` and set the
+   `GOOGLE_OAUTH_CLIENT_ID` var.
+5. Dashboard → OAuth Connections → Connect a Google account. Scopes are
+   least-privilege; omit gmail.send at the consent step to make
+   sending impossible.
+
+31 tools become available (TOOLS.md) with encrypted refresh tokens,
+automatic refresh, health checks, disconnect (token revoked), and
+multi-account support. The Apps Script adapter path below remains as a
+fallback and works independently.
+
+
 ## Google Workspace (via YOUR Apps Script adapter)
 
 All Google access runs through your own Apps Script web app — your

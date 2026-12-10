@@ -91,6 +91,44 @@ REQUEST → INTENT → AI PLAN → INPUT VALIDATION → MISSING-INFO CHECK
 - Platform identities (`telegram:12345` vs `whatsapp:9199…`) are
   never merged; all data is keyed by platform + platform_user_id.
 
+## v8 module layout (the full split, verified)
+
+worker.js is a **514-line entry point**: fetch/queue/cron routing, the
+worker-level health check, the tool-registry merge (evaluated after all
+imports) and TEST_EXPORTS. Everything else lives in 14 modules:
+
+```
+src/core.js          constants + helpers (time, ids, JSON, logging,
+                     bounded fetch, rate limiting) — no dependencies
+src/telegram.js      webhook parsing, delivery, chunking, idempotency,
+                     WhatsApp channel
+src/gateway.js       AI providers: encrypted credentials, routing,
+                     circuits, quotas, free-only gateway
+src/memory.js        history, summaries, long-term memory, knowledge
+                     base + graph
+src/automation.js   schedules, planning, approval, ACTION_REGISTRY,
+                     execution engine, queues, builder
+src/agent.js        intent routing, chat pipeline, reports, goals,
+                     proactive scan, voice/vision/attachments
+src/research.js     research engine (real sources, scoring, cache)
+src/hardening.js    emergency stop, quota hard stops, SSRF-guarded
+                     web tools, website monitors
+src/dashboard.js    dashboard API (session + CSRF protected)
+src/commands.js     Telegram commands + inline keyboards
+src/google.js       native Google OAuth 2.0 + the Google tools
+src/integrations.js GitHub/Notion/Todoist/Slack/Discord/webhooks +
+                     keyless weather
+src/files-engine.js pure extraction (ZIP/DEFLATE, DOCX/XLSX/PPTX/PDF)
+src/dashboard-html.js the complete dashboard UI
+```
+
+Zero npm dependencies; wrangler bundles the ES module graph from the
+`main = "worker.js"` entry automatically. The split was produced by
+`scripts/split-modules.py` with a line-level fidelity check (every
+original line present exactly once) and verified by the full 733-check
+battery. Import cycles are function-level only (safe in ESM); the one
+module-eval-order dependency (the registry merge) lives in the entry.
+
 ## v7 module layout
 
 The deployment entry point stays `worker.js` (wrangler `main`), which

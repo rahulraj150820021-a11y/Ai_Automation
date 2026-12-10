@@ -198,3 +198,26 @@ encryption-at-rest in D1.
   Rotate, re-test keys, then remove the previous secret.
 - **Tool registry disablement**: a disabled tool is refused in new plans
   and fails honestly in already-approved ones (permanent error, recorded).
+
+## v8 additions (Google OAuth + integrations)
+
+- **OAuth 2.0 with PKCE**: single-use, TTL-bound, user-bound state;
+  the code_verifier never appears in any URL; forged/replayed/expired
+  states are refused (tested).
+- **Tokens**: only AES-256-GCM envelopes touch the database; access +
+  refresh tokens never appear in logs, API responses or Telegram
+  messages (dashboard shows scopes/status only).
+- **Scope enforcement per tool**: a tool whose required scope was not
+  granted refuses honestly — no silent downgrade (tested).
+- **invalid_grant** marks the account expired, alerts once, and
+  requires an explicit reconnect.
+- **Disconnect** revokes the refresh token at Google AND deletes the
+  row (best-effort revocation, guaranteed deletion).
+- **Integration credentials** share the AI-credential encryption
+  envelope; health checks never echo tokens; webhooks are SSRF-guarded
+  on EVERY call (not just at registration).
+- **webhook_call / slack_post_message / discord_send / gmail_send** are
+  high-risk (approval-gated); the tool-test button executes read-only
+  tools only.
+- **Multi-account**: accounts are strictly user-scoped; one user can
+  never see or use another user's Google connections.

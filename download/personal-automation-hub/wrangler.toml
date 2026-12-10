@@ -93,6 +93,14 @@ dead_letter_queue = "personal-automation-hub-jobs-dlq"
 # request/token limit (dashboard-configurable per provider).
 # PROVIDER_QUOTA_SAFETY_MARGIN = "0.9"
 
+# --- v8 Google Workspace native OAuth (optional, free to set up) ---
+# Create an OAuth client in Google Cloud (INTEGRATIONS.md §1) and set:
+#   wrangler secret put GOOGLE_OAUTH_CLIENT_SECRET
+# The client id is not secret and can be a var:
+# GOOGLE_OAUTH_CLIENT_ID = ""
+# Redirect URI to register: https://<your-worker>.workers.dev/dashboard/oauth/google/callback
+# (or override with the GOOGLE_OAUTH_REDIRECT_URI var)
+
 # --- required for the dashboard API Key Manager (SECRET, not a var) ---
 #   wrangler secret put AI_CREDENTIAL_ENCRYPTION_KEY
 # (32+ random characters). API keys added in the dashboard are encrypted

@@ -11,7 +11,11 @@ and since v7 production-hardened: provider **quota hard stops** before
 any free allowance is exceeded, a global **emergency stop**, SSRF-guarded
 **web tools** with **website change monitoring**, **multi-model
 consensus research**, a **tool registry**, and **approval invalidation**
-on plan edits — a 28-section dashboard, still ₹0.
+on plan edits — a 31-section dashboard, still ₹0. v8 adds **native Google Workspace
+OAuth 2.0** (31 Gmail/Drive/Sheets/Docs/Calendar tools), the
+**integrations platform** (GitHub, Notion, Todoist, Slack, Discord,
+webhooks + keyless weather), and a **fully modular architecture** —
+a 514-line entry point over 14 src/ modules.
 
 ## What it does
 
