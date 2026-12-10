@@ -1,15 +1,14 @@
-# Personal Automation Hub — Deployment Guide (v4)
+# Personal Automation Hub — Deployment Guide (v5)
 
-The complete platform: persistent memory, automation planning with
-approvals, timezone-aware scheduled execution, management commands,
-goals/tasks, knowledge base, research pipeline, proactive agent, web
-dashboard and an optional WhatsApp channel — on your existing
-Cloudflare Worker, D1 database, queue and secrets.
+The v5 upgrade adds the **AI Provider Control Center** (dashboard-managed,
+encrypted API keys with automatic health-aware rotation), a 20-section
+dashboard, monitoring, alerts, security center, backups and performance
+work — on top of the v4 platform, preserving everything.
 
-**Local verification already performed** (no network needed):
-`node --check` clean; 141 regression + 150 platform + 38 migration
-tests pass. Nothing below is "verified in production" until you run
-the live checks in section H.
+**Local verification already performed** (offline, no network):
+`node --check` clean; **477 tests pass** (141 regression + 150 platform +
+127 v5 + 59 migration). Nothing below is "verified in production" until
+you run the live checks in section H.
 
 ## Package contents
 
@@ -18,153 +17,119 @@ the live checks in section H.
 | `worker.js` | The complete Worker (drop-in, single file) |
 | `wrangler.toml` | Configuration template — edit names/ids/queues |
 | `schema-upgrades.sql` | v2/v3 migration (already applied; keep for history) |
-| `schema-upgrades-v4.sql` | **New** v4 migration — additive, idempotent |
-| `local-tests/` | Regression, platform and migration test suites |
-| `README.md` … `OPERATIONS.md` | Documentation set (see README) |
+| `schema-upgrades-v4.sql` | v4 platform migration (additive, idempotent) |
+| `schema-upgrades-v5.sql` | **New** v5 migration — AI control center, monitoring, alerts, security, backups, settings |
+| `local-tests/` | All four test suites |
+| `README.md` … `OPERATIONS.md` | Documentation set |
 
 ## A. Pre-flight (inspect, never assume)
 
 ```bash
-# What tables exist in production right now?
 npx wrangler d1 execute <DB_NAME> --remote \
   --command "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-
-# If automation_plans/automation_execution_runs etc. already exist from
-# another attempt, compare their columns before applying anything:
 npx wrangler d1 execute <DB_NAME> --remote \
-  --command "PRAGMA table_info(automation_plans)"
+  --command "SELECT version, applied_at FROM schema_migrations"
 ```
 
-The v4 migration only uses `CREATE TABLE IF NOT EXISTS`, so existing
-tables are left untouched. If a pre-existing `automation_plans` has
-different columns than DATABASE.md, stop and reconcile manually
-first — do not force the migration over a conflicting schema.
+If `ai_api_credentials` or other v5 tables already exist from another
+attempt, compare their columns against DATABASE.md before applying
+anything — do not force the migration over a conflicting schema.
 
-## B. Apply the v4 migration
+## B. Apply the v5 migration
 
 ```bash
-npx wrangler d1 execute <DB_NAME> --remote --file=schema-upgrades-v4.sql
+npx wrangler d1 execute <DB_NAME> --remote --file=schema-upgrades-v5.sql
 
 # Verify:
 npx wrangler d1 execute <DB_NAME> --remote \
-  --command "SELECT version, applied_at FROM schema_migrations"
+  --command "SELECT version FROM schema_migrations"
 npx wrangler d1 execute <DB_NAME> --remote \
-  --command "SELECT name FROM sqlite_master WHERE type='index' AND name IN ('idx_runtime_schedules_due','idx_execution_runs_idem','idx_agent_suggestions_dedupe')"
-
-# Optional (memory last-used tracking; check PRAGMA first — DATABASE.md):
-npx wrangler d1 execute <DB_NAME> --remote \
-  --command "PRAGMA table_info(user_memory)"
+  --command "SELECT COUNT(*) FROM ai_providers WHERE id IN ('groq','openai')"
 ```
 
-## C. Configure wrangler
+The migration is fully idempotent (`IF NOT EXISTS` / `OR IGNORE` seeds)
+and touches no v1–v4 data.
 
-Copy the provided `wrangler.toml` and adjust:
+## C. New secrets and variables (v5)
 
-1. `database_name` / `database_id` — your existing D1.
-2. Queue names — keep your existing queue for the producer binding
-   `JOB_QUEUE`, and **add the consumer** (it was previously optional):
+| Name | Kind | Required for | Effect |
+| --- | --- | --- | --- |
+| `AI_CREDENTIAL_ENCRYPTION_KEY` | **secret** (32+ random chars) | dashboard key storage | AES-256-GCM encryption of stored API keys; without it the key manager **fails closed** (legacy `GROQ_API_KEY` keeps working) |
+| `AI_OPERATOR_USER_IDS` | var | multi-user bots | comma list `"<platform>:<id>"` allowed to manage keys / run `/ai_test`, `/backup`, change routing; unset = any dashboard session (single-user default) |
+| `TAVILY_API_KEY` | secret | research provider | optional |
 
-   ```toml
-   [[queues.consumers]]
-   queue = "<your-job-queue>"
-   max_batch_size = 10
-   max_batch_timeout = 5
-   max_retries = 8
-   dead_letter_queue = "<your-job-queue>-dlq"   # create it if missing
-   ```
+```bash
+npx wrangler secret put AI_CREDENTIAL_ENCRYPTION_KEY   # paste 32+ random chars
+# optional:
+npx wrangler secret put TAVILY_API_KEY
+npx wrangler secret put AI_OPERATOR_USER_IDS  # (or set it in [vars] in wrangler.toml)
+```
 
-3. **Cron trigger** (new, required for scheduled automations):
+All v4 configuration (queue consumer, `*/5` cron, WhatsApp,
+adapter gates) is unchanged.
 
-   ```toml
-   [triggers]
-   crons = ["*/5 * * * *"]
-   ```
-
-   Create the dead-letter queue if it does not exist:
-   `npx wrangler queues create <your-job-queue>-dlq`
-
-## D. Secrets and optional variables
-
-Existing secrets are unchanged and sufficient for the core platform:
-`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `GROQ_API_KEY`,
-`DRIVE_ADAPTER_URL`, `DRIVE_SHARED_SECRET`.
-
-Optional additions (each enables a specific feature):
-
-| Name | Kind | Effect |
-| --- | --- | --- |
-| `GROQ_MODEL` | var/secret | override `openai/gpt-oss-120b` |
-| `TAVILY_API_KEY` | secret | enables the Tavily research provider |
-| `RESEARCH_RSS_FEEDS` | var | comma-separated https RSS feeds for research |
-| `ADAPTER_ACTIONS_ENABLED` | var `"true"` | enables Google-backed actions (only after verifying the adapter contract in AUTOMATIONS.md) |
-| `GOOGLE_SCRIPT_FUNCTIONS` | var | comma-separated allowlist of Apps Script functions |
-| `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN` | secrets | enables the WhatsApp webhook |
-
-Never paste secret values into chat; use
-`npx wrangler secret put <NAME>`.
-
-## E. Deploy
+## D. Deploy
 
 ```bash
 npx wrangler deploy
-```
-
-Then verify `/health` (it must be `ok: true` with `queue: configured`):
-
-```bash
 curl -s https://personal-automation-hub.rahulraj150820021.workers.dev/health | python3 -m json.tool
 ```
 
-The Telegram webhook URL is unchanged
-(`/telegram`), so Telegram keeps working without any action.
-WhatsApp (optional) requires the Meta webhook subscription in
-section G.
+`/health` now also reports `aiControlCenter`, `credentialEncryption`,
+`aiRouting`, `systemMonitoring`, `alerting`, `backups` and
+`operatorRestriction`. It must be `ok: true`.
 
-## F. Staged rollout (recommended)
+## E. Staged rollout (recommended)
 
-1. Apply schema (B) → deploy (E) → check `/health`.
-2. Exercise read-only surfaces: `/plans` (empty), `/status`, `/menu`,
-   `/history`.
-3. Create a test automation and approve it (section H).
-4. Only then enable the optional gates (adapter actions, WhatsApp).
+1. Migration (B) → secrets (C) → deploy (D) → `/health` green.
+2. Verify the v4 live checks (Telegram chat, memory, an approved plan).
+3. In Telegram: `/dashboard` → open the link → the dashboard loads with
+   a short-lived cookie session (the link token is only the bootstrap).
+4. Dashboard → AI Control Center → add your first API key (it is
+   encrypted and masked immediately; test it once — one cheap
+   `/models` request per test).
+5. Send a chat message: the reply now runs through the managed key
+   (check Provider Health → request counts). Disable the key and
+   confirm the router falls back to the legacy secret.
+6. Only then: set `AI_OPERATOR_USER_IDS`, budgets, notification
+   preferences, backups.
 
-## G. WhatsApp setup (optional, when you have Meta credentials)
+## F. Encryption-key rotation (safe procedure)
 
-1. Set the three secrets (D).
-2. In Meta's WhatsApp Business settings, subscribe a webhook to
-   `https://<your-worker>/whatsapp` with your verify token.
-3. Test the handshake (it echoes the challenge) and send a text
-   message; replies arrive through the Graph API. Non-text messages are
-   ignored gracefully. Statuses are acknowledged only.
+1. Dashboard → API Key Manager → note the keys you will re-add (names,
+   providers, priorities — the key values themselves are never shown).
+2. `wrangler secret put AI_CREDENTIAL_ENCRYPTION_KEY` with the new value.
+3. Old stored keys can no longer be decrypted (the router logs a
+   `router.decrypt` system event and skips them; legacy secret path
+   keeps serving). Delete the old entries and re-add the key values.
+4. Test each re-added key once.
 
-## H. Live verification checklist (do these in Telegram)
+## G. Rollback
 
-1. `/start` → welcome message (regression).
-2. `/remember Timezone: Asia/Kolkata` → saved; `/memory` shows it.
-3. "Send me a daily briefing every morning at 8" → plan summary with
-   Approve/Reject buttons → press Approve → "PLAN APPROVED … next
-   run: …".
-4. `/plans` shows it active; `/schedules` shows the next run time.
-5. Wait for the scheduled run (or temporarily test with a `once` plan
-   a few minutes out) → you receive the briefing → `/runs` shows
-   `succeeded` → the dashboard Runs tab shows it too.
-6. `/dashboard` → open the link → overview shows 1 active automation.
-7. "pause my daily briefing" → paused; `/resume` → active again.
-8. `/cancel <plan id> confirm` → cancelled, schedule stops.
-9. `/research <topic>` (with a provider configured) → cited report.
-10. `wrangler tail` while doing the above: watch
-    `cron.dispatch`/`execution.*` events at the scheduled time — the
-    cron trigger is the one component `/health` cannot verify.
+1. `npx wrangler rollback` (or redeploy the v4 worker file).
+2. The v5 tables are additive and unused by the v4 worker — no schema
+   rollback needed, **no data is lost**.
+3. `/health` returns to the v4 shape. If you also want the v5 rows
+   gone (not required), see DATABASE.md "Rollback notes".
 
-## I. Rollback
+## H. Live verification checklist (v5)
 
-1. Deploy the previous worker version:
-   `npx wrangler deployments list` →
-   `npx wrangler rollback` (or redeploy the v3 file).
-2. The v4 tables are additive and unused by the v3 worker — no schema
-   rollback is required and **no user data is lost**.
-3. Optionally remove the cron trigger from wrangler.toml before
-   redeploying v3 (v3 has no `scheduled` handler; an extra trigger is
-   harmless but noisy).
-4. `/health` returns to the v3 shape. The migration version rows are
-   informational only.
+1. All v4 checks still pass (chat, memory, plan approval, a scheduled
+   run, dashboard sections).
+2. `/ai` in Telegram shows the routing overview; `/ai_keys` shows only
+   masked keys.
+3. Dashboard → API Key Manager: add → test (Valid) → the key never
+   reappears in plaintext anywhere (Telegram, API, logs).
+4. Provider Health shows request counts and latency increasing with use.
+5. Break a key (revoke it at the provider): the next chat request
+   fails over to the next healthy key or the legacy secret; an alert
+   appears (Alerts section + Telegram if operators are configured).
+6. Trigger a rate limit: the key gets a cooldown; the request is NOT
+   retried on another key of the same provider.
+7. Security & Audit: your session is listed; Revoke sessions works;
+   failed auth attempts are recorded.
+8. Backup & Recovery: create a backup (verified), download it, confirm
+   it contains no credentials.
+9. `wrangler tail` during the above: watch `router.*`, `ai.*` events.
+
+<!-- v4 deployment guide superseded by the v5 section above; v4 steps still apply to a v4 baseline. -->

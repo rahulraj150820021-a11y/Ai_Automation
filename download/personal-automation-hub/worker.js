@@ -325,8 +325,22 @@ const HELP_MESSAGE =
   "1. /start shows the welcome message and feature overview.\n" +
   "2. /help shows this command overview.\n" +
   "3. /menu opens the interactive dashboard with buttons.\n" +
-  "4. /usage shows AI and execution usage statistics.\n" +
+  "4. /usage and /ai_usage show AI and execution usage statistics.\n" +
   "5. /dashboard creates a private web dashboard link.\n\n" +
+  "AI control:\n\n" +
+  "1. /ai shows the AI provider and routing overview.\n" +
+  "2. /ai_keys lists stored keys (masked — keys are managed in the web dashboard only).\n" +
+  "3. /ai_health shows provider and key health.\n" +
+  "4. /ai_models lists models discovered from provider responses.\n" +
+  "5. /ai_route shows the routing configuration and the next eligible key.\n" +
+  "6. /ai_test confirm tests every enabled key (operators only).\n\n" +
+  "System:\n\n" +
+  "1. /system shows monitoring statistics.\n" +
+  "2. /alerts shows recent alerts.\n" +
+  "3. /logs shows recent system events.\n" +
+  "4. /settings shows your settings and notification preferences.\n" +
+  "5. /backup confirm creates a verified data backup (operators only).\n" +
+  "6. /backup_status lists recent backups.\n\n" +
   "Examples:\n\n" +
   "1. Remind me every evening at 6 to review my tasks.\n" +
   "2. Send me a daily briefing every morning at 8.\n" +
@@ -529,6 +543,41 @@ async function healthCheck(env) {
     // reported separately (see DATABASE.md for the guarded procedure).
     const missingV4Tables = REQUIRED_V4_TABLES.filter(name => !existing.has(name));
 
+    // v5 AI control center tables.
+    const REQUIRED_V5_TABLES = [
+      "ai_providers",
+      "ai_api_credentials",
+      "ai_routing_config",
+      "ai_usage_events",
+      "ai_provider_audit",
+      "system_events",
+      "alerts",
+      "notification_preferences",
+      "security_events",
+      "backups",
+      "settings"
+    ];
+    const missingV5Tables = REQUIRED_V5_TABLES.filter(name => !existing.has(name));
+
+    // The router reports its live state when the tables exist.
+    let aiRouting;
+    try {
+      const config = await getRoutingConfig(env);
+      const eligible = await env.DB.prepare(
+        `SELECT COUNT(*) AS c FROM ai_api_credentials
+         WHERE enabled = 1 AND status IN ('valid', 'untested')
+           AND (rate_limit_reset_at IS NULL OR rate_limit_reset_at <= ?)`
+      ).bind(nowIso()).first();
+      aiRouting = {
+        autoRotation: config.autoRotationEnabled ? "enabled" : "disabled",
+        strategy: config.strategy,
+        eligibleKeys: eligible?.c ?? 0,
+        legacySecret: env.GROQ_API_KEY ? "configured (fallback)" : "missing"
+      };
+    } catch {
+      aiRouting = missingV5Tables.length ? "missing" : "unavailable";
+    }
+
     let memoryTrackingColumns = "verified";
     if (!missingMemoryTables.length) {
       try {
@@ -576,6 +625,19 @@ async function healthCheck(env) {
       aiUsageMetrics: missingV4Tables.includes("ai_usage") ? "missing" : "verified",
       memoryTrackingColumns,
 
+      // v5 AI control center and platform services
+      aiControlCenter: missingV5Tables.length ? "missing" : "verified",
+      credentialEncryption: isEncryptionConfigured(env)
+        ? "configured (AES-256-GCM)"
+        : "not configured (dashboard key storage disabled; legacy secret path only)",
+      aiRouting,
+      systemMonitoring: missingV5Tables.includes("system_events") ? "missing" : "verified",
+      alerting: missingV5Tables.includes("alerts") ? "missing" : "verified",
+      backups: missingV5Tables.includes("backups") ? "missing" : "verified",
+      operatorRestriction: parseOperatorIds(env).length
+        ? "configured"
+        : "not set (any dashboard user can manage keys — see SECURITY.md)",
+
       // Optional integrations: configured is deliberately NOT
       // "verified" — a secret's existence proves nothing about the
       // external service.
@@ -600,6 +662,7 @@ async function healthCheck(env) {
       missingAddonTables.length === 0 &&
       missingIndexes.length === 0 &&
       missingV4Tables.length === 0 &&
+      missingV5Tables.length === 0 &&
       !!env.JOB_QUEUE?.send;
 
     return Response.json({
@@ -614,7 +677,8 @@ async function healthCheck(env) {
       ...(missingIdempotencyColumns.length ? { missingIdempotencyColumns } : {}),
       ...(missingAddonTables.length ? { missingAddonTables } : {}),
       ...(missingIndexes.length ? { missingIndexes } : {}),
-      ...(missingV4Tables.length ? { missingV4Tables } : {})
+      ...(missingV4Tables.length ? { missingV4Tables } : {}),
+      ...(missingV5Tables.length ? { missingV5Tables } : {})
     }, {
       status: ok ? 200 : 503
     });
@@ -1095,6 +1159,61 @@ async function handleCommand(env, chatId, chatKey, command, arg, identity, origi
     case "/dashboard":
       return withAutomationDbGuard(env, chatId, identity, () =>
         handleDashboardCommand(env, chatId, identity, origin)
+      );
+    // -----------------------------------------------------------------
+    // V5: AI control center, monitoring, backup, settings
+    // -----------------------------------------------------------------
+    case "/ai":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleAiCommand(env, chatId, chatKey, identity)
+      );
+    case "/ai_keys":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleAiKeysCommand(env, chatId, identity)
+      );
+    case "/ai_health":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleAiHealthCommand(env, chatId, identity)
+      );
+    case "/ai_models":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleAiModelsCommand(env, chatId, identity)
+      );
+    case "/ai_route":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleAiRouteCommand(env, chatId, identity)
+      );
+    case "/ai_test":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleAiTestCommand(env, chatId, arg, identity)
+      );
+    case "/ai_usage":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleUsageCommand(env, chatId, identity)
+      );
+    case "/system":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleSystemCommand(env, chatId, identity)
+      );
+    case "/alerts":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleAlertsCommand(env, chatId, identity)
+      );
+    case "/backup":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleBackupCommand(env, chatId, arg, identity)
+      );
+    case "/backup_status":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleBackupStatusCommand(env, chatId, identity)
+      );
+    case "/settings":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleSettingsCommand(env, chatId, chatKey, identity)
+      );
+    case "/logs":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleLogsCommand(env, chatId, arg, identity)
       );
     default:
       return null;
@@ -1903,6 +2022,10 @@ async function handleAiMessage(env, ctx, chatId, chatKey, userText, identity) {
     answer = await askGroq(env, messages);
   } catch (error) {
     logError("groq.chat", error, { chatId: chatKey, userId: identity.platformUserId });
+    // Budget and rate-limit refusals carry a specific, friendly reason.
+    if (error.userMessage) {
+      return sendTelegram(env, chatId, error.userMessage);
+    }
     return sendTelegram(env, chatId, AI_UNAVAILABLE_MESSAGE);
   }
 
@@ -2552,7 +2675,151 @@ function resolveGroqModel(env) {
  * errors fail fast, Retry-After is honored when it is short, and every
  * retry uses exponential backoff with jitter.
  */
-async function groqChat(env, messages, { temperature, maxCompletionTokens, purpose = "chat" }) {
+/**
+ * Unified AI chat entry point (V5).
+ *
+ * 1. Enforces the configurable daily token budget (soft alert, hard
+ *    refusal with a friendly message).
+ * 2. Uses a managed, encrypted, dashboard-configured API key through
+ *    the health-aware rotation router when one is eligible.
+ * 3. Falls back to the legacy GROQ_API_KEY Worker secret (unchanged
+ *    v4 behavior) when no managed key is available — unless the
+ *    provider itself is rate-limited, in which case the cooldown is
+ *    respected instead of being bypassed.
+ */
+async function groqChat(env, messages, options = {}) {
+  const budget = await checkDailyTokenBudget(env);
+  if (!budget.allowed) {
+    throw Object.assign(new Error(budget.reason), { userMessage: budget.reason });
+  }
+
+  try {
+    const managed = await groqChatWithCredentials(env, messages, options);
+    if (managed !== null) return managed;
+  } catch (error) {
+    // Budget/rate-limit errors are user-facing; rethrow as-is.
+    throw error;
+  }
+
+  return groqChatLegacy(env, messages, options);
+}
+
+/**
+ * Managed-credential path. Returns the model output, or null when no
+ * eligible managed credential exists (caller falls back to legacy).
+ * Failover is bounded (at most 3 credentials per request) and quota
+ * aware: a 429 never moves the request to another key of the same
+ * provider — only to a genuinely separate configured provider.
+ */
+async function groqChatWithCredentials(env, messages, options) {
+  const excludeIds = [];
+  const rateLimitedProviders = [];
+  let sawEligibleCredential = false;
+  let lastError = null;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const credential = await selectCredential(env, {
+      excludeIds,
+      excludeProviders: rateLimitedProviders
+    });
+    if (!credential) break;
+    sawEligibleCredential = true;
+    excludeIds.push(credential.id);
+
+    let apiKey;
+    try {
+      apiKey = await decryptSecret(env, credential.encrypted_key);
+    } catch {
+      // Fail closed for stored credentials: this key cannot be used,
+      // and the reason is recorded (never the key material).
+      await recordSystemEvent(env, "error", "router.decrypt",
+        "Stored credential could not be decrypted", { credentialId: credential.id });
+      continue;
+    }
+
+    try {
+      const result = await callProviderChat(env, credential, apiKey, messages, options);
+      await recordCredentialResult(env, credential, { ok: true, latencyMs: result.latencyMs });
+      await recordAiUsage(env, {
+        purpose: options.purpose || "chat",
+        model: result.model,
+        usage: result.usage,
+        credentialId: credential.id,
+        providerId: credential.provider_id,
+        latencyMs: result.latencyMs,
+        success: true
+      });
+      envCacheDelete(env, "ai:tokens:today");
+      return result.content;
+    } catch (error) {
+      lastError = error;
+      const kind = error.kind || "network";
+      await recordCredentialResult(env, credential, {
+        ok: false,
+        result: kind,
+        latencyMs: null,
+        rateLimitResetAt: error.rateLimitResetAt || null
+      });
+      await recordAiUsage(env, {
+        purpose: options.purpose || "chat",
+        model: resolveGroqModel(env),
+        credentialId: credential.id,
+        providerId: credential.provider_id,
+        success: false,
+        errorKind: kind
+      });
+      envCacheDelete(env, "ai:tokens:today");
+
+      if (kind === "auth_failed") {
+        await raiseAlert(env, "key_invalid", "critical",
+          `API key "${credential.name}" failed authentication and was marked invalid.`,
+          { credentialId: credential.id },
+          `key-invalid:${credential.id}`);
+        await recordFailover(env, credential.id, null, credential.provider_id, "auth_failed");
+        continue; // A key problem: the next key is a legitimate failover.
+      }
+
+      if (kind === "rate_limited") {
+        // Provider-level quota: never retry this request on another key
+        // of the same provider. Only a genuinely separate provider may
+        // take over.
+        rateLimitedProviders.push(credential.provider_id);
+        await recordFailover(env, credential.id, null, credential.provider_id, "rate_limited");
+        continue;
+      }
+
+      // Transient (timeout / 5xx / network): failover to the next key
+      // is legitimate; the next loop iteration claims it.
+      await recordFailover(env, credential.id, null, credential.provider_id, kind);
+      continue;
+    }
+  }
+
+  // Every eligible managed provider is rate-limited. If the legacy
+  // secret belongs to one of those providers, respect the cooldown
+  // instead of bypassing it.
+  if (rateLimitedProviders.length && rateLimitedProviders.includes("groq") && env.GROQ_API_KEY) {
+    throw Object.assign(
+      new Error("AI provider is rate limited"),
+      { userMessage: "The AI provider is rate limited right now. The cooldown is being respected — please try again shortly." }
+    );
+  }
+
+  // Auth/transient failures (or no decryptable key): let the caller
+  // fall back to the legacy secret.
+  if (sawEligibleCredential && lastError) {
+    await recordFailover(env, null, null, lastError.kind || "network",
+      "managed credentials exhausted; falling back to legacy secret");
+  }
+  return null;
+}
+
+/**
+ * Legacy path: the GROQ_API_KEY Worker secret, exactly as before (same
+ * retry, timeout and error semantics — the v4 regression suite pins
+ * this behavior).
+ */
+async function groqChatLegacy(env, messages, { temperature, maxCompletionTokens, purpose = "chat" }) {
   if (!env.GROQ_API_KEY || typeof env.GROQ_API_KEY !== "string") {
     throw new Error("GROQ_API_KEY is not configured");
   }
@@ -2570,6 +2837,8 @@ async function groqChat(env, messages, { temperature, maxCompletionTokens, purpo
   for (let attempt = 0; attempt <= LIMITS.GROQ_RETRY_ATTEMPTS; attempt++) {
     if (attempt > 0) await sleep(retryDelayMs(attempt));
 
+    const startedAt = Date.now();
+
     try {
       const response = await fetchWithTimeout(url, {
         method: "POST",
@@ -2586,6 +2855,8 @@ async function groqChat(env, messages, { temperature, maxCompletionTokens, purpo
           status: response.status,
           body: errorText.slice(0, 500)
         });
+        await recordSystemEvent(env, "error", "groq.http",
+          "Groq legacy request failed", { status: response.status });
 
         const error = new Error("Groq API request failed");
         error.status = response.status;
@@ -2622,29 +2893,16 @@ async function groqChat(env, messages, { temperature, maxCompletionTokens, purpo
       // which the caller reports to the user as "no response".
       const content = data?.choices?.[0]?.message?.content;
 
-      // Usage metrics (Phase 15): token counts only, fully best
-      // effort — a metrics failure never breaks the chat response.
-      try {
-        const usage = data?.usage;
-        if (env?.DB?.prepare && usage &&
-            (usage.prompt_tokens || usage.completion_tokens || usage.total_tokens)) {
-          env.DB.prepare(
-            `INSERT INTO ai_usage
-               (id, purpose, model, prompt_tokens, completion_tokens, total_tokens, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
-          ).bind(
-            generateId("use"),
-            String(purpose).slice(0, 40),
-            resolveGroqModel(env),
-            Number(usage.prompt_tokens) || 0,
-            Number(usage.completion_tokens) || 0,
-            Number(usage.total_tokens) || 0,
-            nowIso()
-          ).run().catch(() => {});
-        }
-      } catch {
-        // Metrics are never worth failing a response over.
-      }
+      // Usage metrics: legacy table (v4 /usage) + attributed events
+      // (v5 provider metrics). Fully best effort.
+      await recordAiUsage(env, {
+        purpose,
+        model: resolveGroqModel(env),
+        usage: data?.usage,
+        providerId: "groq",
+        latencyMs: Date.now() - startedAt,
+        success: true
+      });
 
       return typeof content === "string" ? content.trim() : "";
     } catch (error) {
@@ -2657,6 +2915,64 @@ async function groqChat(env, messages, { temperature, maxCompletionTokens, purpo
   }
 
   throw lastError || new Error("Groq API request failed");
+}
+
+/**
+ * Central usage recording (Phase 15/23). Writes the v4 ai_usage
+ * table (only when the provider reported usage — /usage totals stay
+ * honest, never invented) and the v5 ai_usage_events table (always,
+ * with credential attribution, latency and success). Best effort: a
+ * metrics failure never breaks a response.
+ */
+async function recordAiUsage(env, { purpose, model, usage, credentialId = null, providerId = null, latencyMs = null, success = true, errorKind = null }) {
+  try {
+    if (!env?.DB?.prepare) return;
+
+    const hasUsage = usage &&
+      (usage.prompt_tokens || usage.completion_tokens || usage.total_tokens);
+
+    if (hasUsage) {
+      await env.DB.prepare(
+        `INSERT INTO ai_usage
+           (id, purpose, model, prompt_tokens, completion_tokens, total_tokens, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        generateId("use"),
+        String(purpose || "chat").slice(0, 40),
+        String(model || "unknown").slice(0, 120),
+        Number(usage.prompt_tokens) || 0,
+        Number(usage.completion_tokens) || 0,
+        Number(usage.total_tokens) || 0,
+        nowIso()
+      ).run();
+    }
+
+    await env.DB.prepare(
+      `INSERT INTO ai_usage_events
+         (id, created_at, credential_id, provider_id, purpose, model,
+          prompt_tokens, completion_tokens, total_tokens, latency_ms, success, error_kind)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      generateId("aue"),
+      nowIso(),
+      credentialId,
+      providerId,
+      String(purpose || "chat").slice(0, 40),
+      String(model || "unknown").slice(0, 120),
+      Number(usage?.prompt_tokens) || 0,
+      Number(usage?.completion_tokens) || 0,
+      Number(usage?.total_tokens) || 0,
+      Number.isFinite(latencyMs) ? Math.round(latencyMs) : null,
+      success ? 1 : 0,
+      errorKind ? String(errorKind).slice(0, 40) : null
+    ).run();
+
+    // The daily-token counter just changed: drop its cache so budget
+    // checks on the next request see the real value.
+    envCacheDelete(env, "ai:tokens:today");
+  } catch {
+    // Metrics are never worth failing a response over.
+  }
 }
 
 // =====================================================================
@@ -2960,6 +3276,13 @@ async function processQueueMessage(env, message) {
     // queue_dedupe marker is not needed for them — duplicate
     // deliveries simply lose the claim race.
     await processExecuteMessage(env, message);
+    return true;
+  }
+
+  if (body.type === "research") {
+    // Async research requested from the dashboard or chat: runs in the
+    // background so the webhook response is never blocked by it.
+    await processResearchMessage(env, message);
     return true;
   }
 
@@ -4485,6 +4808,26 @@ async function recordExecutionEvent(env, executionId, eventType, details) {
 
 /** Notifies the owner about an important execution outcome. */
 async function notifyRunOutcome(env, execution, plan, succeeded, errorMessage) {
+  // Notification preferences (Phase 20): each outcome category can be
+  // disabled per user. Failures are additionally recorded as alerts
+  // (deduplicated per run) so they appear in the dashboard Alerts
+  // center even when delivery is disabled.
+  const category = succeeded ? "automation_success" : "automation_failure";
+  const pref = await getNotificationPref(env, execution.identity, category);
+
+  if (!succeeded) {
+    await raiseAlert(env, "automation_failure", "critical",
+      `Automation "${plan.title}" failed: ${String(errorMessage || "unknown error").slice(0, 150)}`,
+      { planId: plan.id },
+      `run-failed:${plan.id}:${Date.now()}`);
+    await recordSystemEvent(env, "error", "execution.failed",
+      `Automation run failed: ${plan.title}`, { planId: plan.id });
+  }
+
+  if (!pref) {
+    return; // Suppressed by the user's notification preferences.
+  }
+
   const text = succeeded
     ? `AUTOMATION COMPLETED\n\n"${plan.title}" finished successfully.`
     : `AUTOMATION FAILED\n\n"${plan.title}" could not complete.\n\n` +
@@ -4522,6 +4865,7 @@ function withTimeout(promise, timeoutMs, message) {
  *  3. Dispatch due schedules: claim atomically, create the execution
  *     run idempotently, advance the schedule, enqueue.
  *  4. Run the daily proactive-agent scan.
+ *  5. Probabilistic retention cleanup (events, metrics, old backups).
  */
 async function scheduledHandler(event, env) {
   try {
@@ -4547,6 +4891,49 @@ async function scheduledHandler(event, env) {
   } catch (error) {
     logError("cron.proactive", error);
   }
+
+  try {
+    await maybeRunRetentionCleanup(env);
+  } catch (error) {
+    logError("cron.cleanup", error);
+  }
+}
+
+/**
+ * Automated cleanup (Phase 15). Runs on ~2% of cron ticks to keep the
+ * tables lean without extra scheduling. User data (plans, runs,
+ * memories, history) is NEVER deleted automatically — only
+ * diagnostics: system events, alerts, usage metrics, provider audit
+ * entries and old backups beyond their retention.
+ */
+async function maybeRunRetentionCleanup(env) {
+  if (Math.random() > 0.02) return;
+
+  const cutoffs = {
+    "system_events": 30,
+    "ai_usage_events": 90,
+    "ai_provider_audit": 180,
+    "alerts": 30
+  };
+
+  for (const [table, days] of Object.entries(cutoffs)) {
+    await env.DB.prepare(
+      `DELETE FROM ${table} WHERE created_at < datetime('now', '-' || ? || ' day')`
+    ).bind(days).run().catch(() => {});
+  }
+
+  // Delivered alerts older than 30 days; undelivered ones are kept.
+  await env.DB.prepare(
+    "DELETE FROM alerts WHERE delivered_at IS NOT NULL AND created_at < datetime('now', '-30 day')"
+  ).run().catch(() => {});
+
+  // Keep the 10 most recent backups.
+  await env.DB.prepare(
+    `DELETE FROM backups WHERE id NOT IN (
+       SELECT id FROM backups ORDER BY created_at DESC LIMIT 10)`
+  ).run().catch(() => {});
+
+  logInfo("cron.cleanup", { ranAt: nowIso() });
 }
 
 async function recoverExpiredExecutionLeases(env) {
@@ -5776,6 +6163,34 @@ async function runResearchPipeline(env, identity, topic) {
     return { ok: false, error: "No research topic was provided." };
   }
 
+  // Result cache (Phase 6/23): a recent report for the exact same
+  // topic is reused instead of repeating the expensive pipeline.
+  // This also works when providers were later disabled.
+  try {
+    const cacheCutoff = new Date(Date.now() - LIMITS.RESEARCH_CACHE_HOURS * 3600000).toISOString();
+    const cachedReport = await env.DB.prepare(
+      `SELECT id, report, sources_json, providers_used_json, created_at
+       FROM research_reports
+       WHERE topic = ? AND status = 'completed' AND created_at >= ?
+       ORDER BY created_at DESC LIMIT 1`
+    ).bind(trimmedTopic, cacheCutoff).first();
+
+    if (cachedReport) {
+      const cachedSources = safeJsonParse(cachedReport.sources_json, []);
+      return {
+        ok: true,
+        cached: true,
+        report: cachedReport.report,
+        reportId: cachedReport.id,
+        sourceCount: cachedSources.length,
+        providersUsed: safeJsonParse(cachedReport.providers_used_json, []),
+        createdAt: cachedReport.created_at
+      };
+    }
+  } catch (error) {
+    logError("research.cache", error, { topic: trimmedTopic.slice(0, 60) });
+  }
+
   if (!researchProviders(env).length) {
     return {
       ok: false,
@@ -5942,7 +6357,57 @@ async function handleResearchRequest(env, ctx, chatId, chatKey, userText, identi
   return sendChannelMessage(
     env, identity, chatId,
     research.report +
-    `\n\n(${research.sourceCount} sources via ${research.providersUsed.join(", ")})`
+    `\n\n(${research.sourceCount} sources via ${research.providersUsed.join(", ")})` +
+    (research.cached ? "\n\n(Served from cache — the same topic was researched recently.)" : "")
+  );
+}
+
+/**
+ * Background research (queue message type "research"), requested from
+ * the dashboard Research Center. Runs the full pipeline off the
+ * request path and delivers the result to the owner's chat.
+ */
+async function processResearchMessage(env, message) {
+  const body = message.body || {};
+
+  const platform = typeof body.platform === "string" ? body.platform : null;
+  const platformUserId = typeof body.platformUserId === "string" ? body.platformUserId : null;
+  const chatId = typeof body.chatId === "string" ? body.chatId : platformUserId;
+  const topic = typeof body.topic === "string" ? body.topic.trim().slice(0, 200) : "";
+
+  if (!platform || !platformUserId || !topic) {
+    logInfo("queue.research.ignored", { messageId: message.id, reason: "invalid payload" });
+    return;
+  }
+
+  // Idempotency: a redelivered queue message must not duplicate the work.
+  try {
+    const claim = await env.DB.prepare(
+      "INSERT OR IGNORE INTO queue_dedupe (message_id, processed_at) VALUES (?, ?)"
+    ).bind(`research:${message.id}`, nowIso()).run();
+    if (claim?.meta?.changes === 0) return;
+  } catch {
+    // At-least-once: proceed even if the dedupe table is unavailable.
+  }
+
+  const identity = { platform, platformUserId };
+  let research;
+  try {
+    research = await runResearchPipeline(env, identity, topic);
+  } catch (error) {
+    logError("queue.research.pipeline", error, { messageId: message.id });
+    await sendChannelRaw(env, identity, chatId, AI_UNAVAILABLE_MESSAGE).catch(() => {});
+    return;
+  }
+
+  const text = research.ok
+    ? research.report +
+      `\n\n(${research.sourceCount} sources via ${research.providersUsed.join(", ")})` +
+      (research.cached ? "\n\n(Served from cache.)" : "")
+    : research.message;
+
+  await sendChannelRaw(env, identity, chatId, text).catch(error =>
+    logError("queue.research.deliver", error, { messageId: message.id })
   );
 }
 
@@ -6332,42 +6797,161 @@ async function handleDashboardCommand(env, chatId, identity, origin) {
   );
 }
 
-async function handleDashboardRequest(request, env, ctx) {
-  const url = new URL(request.url);
-  const token = url.searchParams.get("t") || "";
+const DASHBOARD_COOKIE = "hub_session";
+const DASHBOARD_COOKIE_TTL_MS = 12 * 3600000; // short-lived access
 
-  if (url.pathname === "/dashboard" || url.pathname === "/dashboard/") {
-    const identity = token ? await verifyDashboardToken(env, token).catch(() => null) : null;
-    return new Response(dashboardHtml(Boolean(identity)), {
-      status: 200,
-      headers: { "Content-Type": "text/html; charset=utf-8" }
-    });
+/**
+ * Authenticates a dashboard request.
+ *
+ * Two supported credentials, in order:
+ *  1. The short-lived HttpOnly session cookie (set by exchanging a
+ *     link token; the browser never exposes it to JavaScript).
+ *  2. The long-lived link token (?t=…) from /dashboard — kept for
+ *     API compatibility and as the bootstrap step.
+ *
+ * Returns { identity, via } where via is "cookie", "link" or null.
+ */
+async function authenticateDashboard(request, env) {
+  const cookie = request.headers.get("Cookie") || "";
+  const cookieMatch = cookie.match(new RegExp(`${DASHBOARD_COOKIE}=([0-9a-f]{64})`));
+  if (cookieMatch) {
+    const identity = await verifyDashboardToken(env, cookieMatch[1]).catch(() => null);
+    if (identity) return { identity, via: "cookie" };
   }
 
-  // API endpoints under /dashboard/api/*
-  const section = url.pathname.replace(/^\/dashboard\/api\//, "");
+  const url = new URL(request.url);
+  const linkToken = url.searchParams.get("t") || "";
+  if (linkToken) {
+    const identity = await verifyDashboardToken(env, linkToken).catch(() => null);
+    if (identity) return { identity, via: "link" };
+  }
+  return { identity: null, via: null };
+}
+
+/** Bounded login-abuse protection for the dashboard endpoints. */
+async function dashboardAuthRateLimited(env, request) {
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  try {
+    return !(await checkRateLimit(env, `dash-auth:${ip}`));
+  } catch {
+    return false;
+  }
+}
+
+async function handleDashboardRequest(request, env, ctx) {
+  const url = new URL(request.url);
+
+  if (url.pathname === "/dashboard" || url.pathname === "/dashboard/") {
+    const { identity: authenticated, via } = await authenticateDashboard(request, env);
+    let identity = authenticated;
+    const headers = {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer"
+    };
+
+    // Link-token bootstrap: a page load authenticated by the long-lived
+    // link token exchanges it for a short-lived HttpOnly cookie. The
+    // link keeps working for API calls, but the browser uses the cookie
+    // from here on.
+    const linkToken = url.searchParams.get("t") || "";
+    if (linkToken && via === "link") {
+      if (await dashboardAuthRateLimited(env, request)) {
+        return new Response("Too Many Requests", { status: 429 });
+      }
+
+      const cookieValue = randomHex(64);
+      const cookieHash = await sha256Hex(cookieValue);
+      const now = nowIso();
+      await env.DB.prepare(
+        `INSERT INTO dashboard_sessions
+           (token_hash, platform, platform_user_id, created_at, expires_at, last_used_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).bind(
+        cookieHash,
+        identity.platform,
+        identity.platformUserId,
+        now,
+        new Date(Date.now() + DASHBOARD_COOKIE_TTL_MS).toISOString(),
+        now
+      ).run().catch(() => {});
+
+      headers["Set-Cookie"] =
+        `${DASHBOARD_COOKIE}=${cookieValue}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200`;
+      await recordSecurityEvent(env, "dashboard_login", { method: "link_token_exchange" });
+    } else if (linkToken && via === null) {
+      if (await dashboardAuthRateLimited(env, request)) {
+        return new Response("Too Many Requests", { status: 429 });
+      }
+      await recordSecurityEvent(env, "dashboard_auth_failed", { method: "link_token", path: "/dashboard" });
+    }
+
+    return new Response(dashboardHtml(Boolean(identity)), { status: 200, headers });
+  }
+
   if (!url.pathname.startsWith("/dashboard/api/")) {
     return new Response("Not Found", { status: 404 });
   }
 
-  const identity = await verifyDashboardToken(env, token).catch(() => null);
+  if (await dashboardAuthRateLimited(env, request)) {
+    return new Response("Too Many Requests", { status: 429 });
+  }
+
+  const { identity } = await authenticateDashboard(request, env);
   if (!identity) {
+    await recordSecurityEvent(env, "dashboard_auth_failed", {
+      path: url.pathname,
+      method: request.method
+    });
     return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
   }
 
-  if (request.method === "POST" && url.pathname === "/dashboard/api/action") {
-    let body = null;
-    try {
-      body = await request.json();
-    } catch {
-      body = null;
+  const path = url.pathname.slice("/dashboard/api/".length);
+
+  // Backup download is a GET with a query parameter.
+  if (request.method === "GET" && path === "backups/download") {
+    const backupId = url.searchParams.get("id") || "";
+    const backup = await env.DB.prepare(
+      "SELECT data_json, checksum, verified, status FROM backups WHERE id = ?"
+    ).bind(backupId).first();
+
+    if (!backup) {
+      return Response.json({ ok: false, error: "backup not found" }, { status: 404 });
     }
-    if (!body || typeof body.action !== "string" || typeof body.planId !== "string") {
+    return new Response(backup.data_json, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Disposition": `attachment; filename="personal-automation-hub-backup-${backupId}.json"`,
+        "X-Backup-Verified": backup.verified === 1 ? "true" : "false"
+      }
+    });
+  }
+
+  if (request.method === "POST") {
+    // CSRF defense: same-origin (when an Origin is present) plus a
+    // custom header a cross-site form cannot set.
+    const origin = request.headers.get("Origin");
+    if (origin && origin !== `${url.protocol}//${url.host}`) {
+      return Response.json({ ok: false, error: "cross-origin request refused" }, { status: 403 });
+    }
+    if (request.headers.get("X-Hub-CSRF") !== "1") {
+      return Response.json({ ok: false, error: "missing CSRF header" }, { status: 403 });
+    }
+
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
       return Response.json({ ok: false, error: "invalid payload" }, { status: 400 });
     }
 
-    const result = await applyDashboardAction(env, identity, body.action, body.planId);
-    return Response.json(result, { status: result.ok ? 200 : 400 });
+    try {
+      const result = await handleDashboardPost(env, identity, path, body);
+      return Response.json(result.body, { status: result.status });
+    } catch (error) {
+      logError("dashboard.post", error, { path });
+      return Response.json({ ok: false, error: "operation failed" }, { status: 500 });
+    }
   }
 
   if (request.method !== "GET") {
@@ -6375,12 +6959,442 @@ async function handleDashboardRequest(request, env, ctx) {
   }
 
   try {
-    const data = await dashboardApiSection(env, identity, section);
-    return Response.json({ ok: true, data });
+    const data = await dashboardApiSection(env, identity, path, url);
+    return Response.json(
+      { ok: true, data },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (error) {
-    logError("dashboard.api", error, { section });
+    logError("dashboard.api", error, { path });
     return Response.json({ ok: false, error: "section unavailable" }, { status: 500 });
   }
+}
+
+/**
+ * POST endpoints. Sensitive operations (key management, routing,
+ * providers, backups) additionally require operator status.
+ */
+async function handleDashboardPost(env, identity, path, body) {
+  const requireOperator = () => {
+    if (!isOperator(env, identity)) {
+      return {
+        status: 403,
+        body: { ok: false, error: "Only configured operators may manage AI provider credentials (AI_OPERATOR_USER_IDS)." }
+      };
+    }
+    return null;
+  };
+
+  switch (path) {
+    case "action": {
+      if (typeof body.action !== "string" || typeof body.planId !== "string") {
+        return { status: 400, body: { ok: false, error: "invalid payload" } };
+      }
+      const result = await applyDashboardAction(env, identity, body.action, body.planId);
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    // ---------------- AI key management ----------------
+    case "ai/keys": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const result = await addCredential(env, {
+        providerId: body.providerId,
+        name: body.name,
+        apiKey: body.apiKey,
+        defaultModel: body.defaultModel,
+        priority: body.priority,
+        enabled: body.enabled
+      }, "dashboard");
+
+      if (!result.ok) return { status: 400, body: result };
+
+      let testResult = null;
+      if (body.testNow === true) {
+        testResult = await testCredential(env, result.credentialId, "dashboard");
+      }
+
+      const created = await loadCredential(env, result.credentialId);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          credential: created ? credentialPublicView(created) : null,
+          test: testResult
+            ? { result: testResult.result, label: testResult.label }
+            : "not tested",
+          message: `Key stored (encrypted). ${testResult ? `Test: ${testResult.label}.` : "It was not tested yet — use Test."}`
+        }
+      };
+    }
+
+    case "ai/keys/test": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      if (body.all === true) {
+        if (body.confirm !== true) {
+          return {
+            status: 400,
+            body: { ok: false, error: "Testing all keys sends one cheap request per enabled key. Send { all: true, confirm: true } to proceed." }
+          };
+        }
+        const results = await testAllEnabledCredentials(env, "dashboard");
+        return { status: 200, body: { ok: true, results } };
+      }
+
+      if (typeof body.credentialId !== "string") {
+        return { status: 400, body: { ok: false, error: "credentialId required" } };
+      }
+      const result = await testCredential(env, body.credentialId, "dashboard");
+      if (!result.ok) return { status: 400, body: result };
+      return { status: 200, body: { ok: true, result: result.result, label: result.label } };
+    }
+
+    case "ai/keys/update": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      if (typeof body.credentialId !== "string") {
+        return { status: 400, body: { ok: false, error: "credentialId required" } };
+      }
+      const result = await renameCredential(env, body.credentialId, {
+        name: body.name,
+        priority: body.priority,
+        defaultModel: body.defaultModel
+      }, "dashboard");
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    case "ai/keys/status": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const allowed = ["enable", "disable", "quarantine", "unquarantine"];
+      if (typeof body.credentialId !== "string" || !allowed.includes(body.status)) {
+        return { status: 400, body: { ok: false, error: "credentialId and a valid status action required" } };
+      }
+      if (body.status === "disable" && body.confirm !== true) {
+        return {
+          status: 400,
+          body: { ok: false, error: "Disabling removes this key from automatic selection. Send confirm: true." }
+        };
+      }
+      const result = await setCredentialStatus(env, body.credentialId, body.status, "dashboard");
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    case "ai/keys/delete": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      if (typeof body.credentialId !== "string") {
+        return { status: 400, body: { ok: false, error: "credentialId required" } };
+      }
+      if (body.confirm !== true) {
+        return {
+          status: 400,
+          body: { ok: false, error: "Deletion is permanent. Send { confirm: true } to delete the key." }
+        };
+      }
+      const result = await deleteCredential(env, body.credentialId, "dashboard");
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    case "ai/routing": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const config = await updateRoutingConfig(env, {
+        autoRotationEnabled: typeof body.autoRotationEnabled === "boolean"
+          ? body.autoRotationEnabled
+          : undefined,
+        strategy: body.strategy,
+        dailySoftTokenLimit: body.dailySoftTokenLimit,
+        dailyHardTokenLimit: body.dailyHardTokenLimit
+      });
+      return { status: 200, body: { ok: true, config } };
+    }
+
+    case "ai/providers": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
+      if (!/^[\w -]{2,40}$/.test(name) || !/^https:\/\/[^\s]+$/i.test(baseUrl) || baseUrl.length > 300) {
+        return { status: 400, body: { ok: false, error: "A name (2-40 chars) and an https base URL are required." } };
+      }
+
+      const providerId = `custom-${slugify(name)}`;
+      if (await getProviderById(env, providerId)) {
+        return { status: 400, body: { ok: false, error: "A provider with this name already exists." } };
+      }
+
+      await env.DB.prepare(
+        `INSERT INTO ai_providers (id, display_name, base_url, status, created_at)
+         VALUES (?, ?, ?, 'unknown', ?)`
+      ).bind(providerId, name, baseUrl.replace(/\/$/, ""), nowIso()).run();
+      envCacheDelete(env, "ai:providers");
+      await credentialAudit(env, "dashboard", "provider_added", null, providerId, { name });
+
+      return { status: 200, body: { ok: true, providerId } };
+    }
+
+    // ---------------- Automation builder (Phase 21) ----------------
+    case "automations/create": {
+      const validation = validatePlanDraft({
+        title: body.title,
+        description: body.description,
+        trigger: body.trigger,
+        actions: body.actions,
+        riskLevel: body.riskLevel,
+        notifyOnSuccess: body.notifyOnSuccess
+      }, env, null);
+
+      if (!validation.ok) {
+        return { status: 400, body: { ok: false, error: validation.errors.join(" ") } };
+      }
+
+      const plan = validation.plan;
+      const planId = generateId("pln");
+      const now = nowIso();
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO automation_plans
+             (id, platform, platform_user_id, chat_id, title, description,
+              trigger_type, trigger_config_json, actions_json,
+              required_integrations_json, missing_info_json, risk_level,
+              status, approval_token, approval_expires_at, notify_on_success,
+              created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'schedule', ?, ?, '[]', '[]', ?, 'awaiting_approval', NULL, NULL, ?, ?, ?)`
+        ).bind(
+          planId, identity.platform, identity.platformUserId, identity.platformUserId,
+          plan.title, plan.description,
+          JSON.stringify(plan.trigger), JSON.stringify(plan.actions),
+          plan.riskLevel, plan.notifyOnSuccess ? 1 : 0, now, now
+        ),
+        planEventStatement(env, planId, "created", { by: "dashboard_builder", riskLevel: plan.riskLevel })
+      ]);
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          planId,
+          message: `Plan "${plan.title}" created and is awaiting your approval (Approve in the Plans section). Nothing runs until then.`
+        }
+      };
+    }
+
+    case "automations/update": {
+      if (typeof body.planId !== "string") {
+        return { status: 400, body: { ok: false, error: "planId required" } };
+      }
+      const plan = await loadOwnedPlan(env, identity, body.planId);
+      if (!plan) return { status: 404, body: { ok: false, error: "Plan not found or not yours." } };
+
+      const nextTitle = typeof body.title === "string" && body.title.trim()
+        ? body.title.trim().slice(0, 80)
+        : plan.title;
+      const nextDescription = typeof body.description === "string"
+        ? body.description.trim().slice(0, 500)
+        : plan.description;
+
+      // Schedule edit (for approved plans: recompute the next run).
+      let triggerConfig = safeJsonParse(plan.trigger_config_json, {});
+      if (body.trigger && typeof body.trigger === "object") {
+        const schedule = normalizeScheduleFromTrigger({
+          ...triggerConfig,
+          ...body.trigger,
+          timezone: body.trigger.timezone || triggerConfig.timezone
+        });
+        if (!schedule) {
+          return { status: 400, body: { ok: false, error: "The new schedule is invalid (kind/time/timezone checked server-side)." } };
+        }
+        triggerConfig = {
+          kind: schedule.kind,
+          timezone: schedule.timezone,
+          time: schedule.config.time,
+          runAt: schedule.config.runAt,
+          days: schedule.config.days,
+          day: schedule.config.day
+        };
+      }
+
+      const actions = Array.isArray(body.actions)
+        ? JSON.stringify(body.actions)
+        : plan.actions_json;
+
+      // If actions were replaced, validate them against the registry.
+      if (Array.isArray(body.actions)) {
+        const validation = validatePlanDraft({
+          title: nextTitle,
+          trigger: triggerConfig,
+          actions: body.actions,
+          riskLevel: plan.risk_level
+        }, env, null);
+        if (!validation.ok) {
+          return { status: 400, body: { ok: false, error: validation.errors.join(" ") } };
+        }
+      }
+
+      await env.DB.prepare(
+        `UPDATE automation_plans
+         SET title = ?, description = ?, trigger_config_json = ?, actions_json = ?, updated_at = ?
+         WHERE id = ?`
+      ).bind(nextTitle, nextDescription, JSON.stringify(triggerConfig), actions, nowIso(), plan.id).run();
+      await planEventStatementSafe(env, plan.id, "plan_edited", { by: "dashboard_builder" });
+
+      // Approved plans: apply the schedule change immediately.
+      if (plan.status === "approved" && body.trigger) {
+        const config = safeJsonParse(JSON.stringify(triggerConfig), {});
+        const nextAtMs = nextScheduleOccurrence(
+          { kind: triggerConfig.kind, config, timezone: triggerConfig.timezone },
+          Date.now() - 1
+        );
+        await env.DB.prepare(
+          `UPDATE automation_runtime_schedules
+           SET schedule_kind = ?, schedule_config_json = ?, timezone = ?, next_run_at = ?,
+               status = 'active', updated_at = ?
+           WHERE plan_id = ? AND status IN ('active', 'paused')`
+        ).bind(
+          triggerConfig.kind,
+          JSON.stringify(config),
+          triggerConfig.timezone,
+          nextAtMs === null ? null : new Date(nextAtMs).toISOString(),
+          nowIso(),
+          plan.id
+        ).run().catch(() => {});
+        await planEventStatementSafe(env, plan.id, "schedule_updated", { by: "dashboard_builder" });
+      }
+
+      return { status: 200, body: { ok: true, message: `Plan "${nextTitle}" updated.` } };
+    }
+
+    case "automations/duplicate": {
+      if (typeof body.planId !== "string") {
+        return { status: 400, body: { ok: false, error: "planId required" } };
+      }
+      const plan = await loadOwnedPlan(env, identity, body.planId);
+      if (!plan) return { status: 404, body: { ok: false, error: "Plan not found or not yours." } };
+
+      const planId = generateId("pln");
+      const now = nowIso();
+      await env.DB.prepare(
+        `INSERT INTO automation_plans
+           (id, platform, platform_user_id, chat_id, title, description,
+            trigger_type, trigger_config_json, actions_json,
+            required_integrations_json, missing_info_json, risk_level,
+            status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'schedule', ?, ?, '[]', '[]', ?, 'awaiting_approval', ?, ?)`
+      ).bind(
+        planId, plan.platform, plan.platform_user_id, plan.chat_id,
+        `${plan.title} (copy)`, plan.description,
+        plan.trigger_config_json, plan.actions_json, plan.risk_level, now, now
+      ).run();
+      await planEventStatementSafe(env, planId, "created", { by: "dashboard_duplicate", copiedFrom: plan.id });
+
+      return { status: 200, body: { ok: true, planId, message: "Duplicated as a new plan awaiting approval." } };
+    }
+
+    // ---------------- Research (async) ----------------
+    case "research/start": {
+      const topic = typeof body.topic === "string" ? body.topic.trim().slice(0, 200) : "";
+      if (!topic) return { status: 400, body: { ok: false, error: "topic required" } };
+      if (!env.JOB_QUEUE?.send) {
+        return { status: 503, body: { ok: false, error: "The background queue is not configured; async research is unavailable." } };
+      }
+
+      await env.JOB_QUEUE.send({
+        type: "research",
+        platform: identity.platform,
+        platformUserId: identity.platformUserId,
+        chatId: identity.platformUserId,
+        topic
+      });
+      return {
+        status: 200,
+        body: { ok: true, message: `Research on "${topic}" queued. The report will be delivered to your chat when it is ready.` }
+      };
+    }
+
+    // ---------------- Alerts and preferences ----------------
+    case "alerts/preferences": {
+      if (!ALERT_CATEGORIES.includes(body.category) || typeof body.enabled !== "boolean") {
+        return { status: 400, body: { ok: false, error: "Valid category and enabled flag required." } };
+      }
+      await setNotificationPref(env, identity, body.category, body.enabled);
+      return { status: 200, body: { ok: true } };
+    }
+
+    // ---------------- Security center ----------------
+    case "security/revoke-sessions": {
+      const currentCookie = null; // revocation is identity-wide
+      await env.DB.prepare(
+        "DELETE FROM dashboard_sessions WHERE platform = ? AND platform_user_id = ?"
+      ).bind(identity.platform, identity.platformUserId).run();
+      await recordSecurityEvent(env, "sessions_revoked", {
+        platform: identity.platform,
+        platformUserId: identity.platformUserId
+      });
+      return {
+        status: 200,
+        body: { ok: true, message: "All dashboard sessions revoked. Generate a new link with /dashboard in chat." }
+      };
+    }
+
+    // ---------------- Backup ----------------
+    case "backup/run": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const result = await createBackup(env);
+      if (!result.ok) {
+        return { status: 500, body: { ok: false, error: "Backup verification failed; nothing was marked as successful." } };
+      }
+      return { status: 200, body: { ok: true, ...result } };
+    }
+
+    // ---------------- Settings ----------------
+    case "settings": {
+      const updates = body.updates && typeof body.updates === "object" ? body.updates : null;
+      if (!updates) return { status: 400, body: { ok: false, error: "updates object required" } };
+
+      const errors = [];
+      const validators = {
+        morning_briefing_time: value => TIME_PATTERN.test(value) ? null : "HH:MM required.",
+        evening_summary_time: value => TIME_PATTERN.test(value) ? null : "HH:MM required.",
+        timezone: value => isValidTimezone(value) ? null : "Invalid IANA timezone.",
+        proactive_agent: value => ["on", "off"].includes(value) ? null : "on/off required."
+      };
+
+      for (const [key, value] of Object.entries(updates)) {
+        const validator = validators[key];
+        if (!validator || typeof value !== "string") {
+          errors.push(`Unknown or invalid setting: ${key}`);
+          continue;
+        }
+        const error = validator(value);
+        if (error) { errors.push(`${key}: ${error}`); continue; }
+        await env.DB.prepare(
+          `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+        ).bind(key, value, nowIso()).run();
+      }
+
+      if (errors.length) return { status: 400, body: { ok: false, error: errors.join(" ") } };
+      return { status: 200, body: { ok: true } };
+    }
+
+    default:
+      return { status: 404, body: { ok: false, error: "unknown endpoint" } };
+  }
+}
+
+function slugify(text) {
+  return String(text).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 }
 
 async function applyDashboardAction(env, identity, action, planId) {
@@ -6424,7 +7438,7 @@ async function applyDashboardAction(env, identity, action, planId) {
   }
 }
 
-async function dashboardApiSection(env, identity, section) {
+async function dashboardApiSection(env, identity, section, url) {
   switch (section) {
     case "overview":
       return dashboardOverview(env, identity);
@@ -6462,13 +7476,24 @@ async function dashboardApiSection(env, identity, section) {
       return rows.results || [];
     }
     case "runs": {
+      // Pagination: ?page=1.. (25 per page), optional status filter.
+      const page = Math.max(1, Number(url?.searchParams?.get("page")) || 1);
+      const filter = url?.searchParams?.get("filter") || "";
+      const filterClause = ["failed", "succeeded", "queued", "running", "cancelled"]
+        .includes(filter) ? "AND status = ?" : "";
+      const filterParams = filterClause ? [filter] : [];
+
       const rows = await env.DB.prepare(
         `SELECT id, plan_id, status, attempt_count, max_attempts, created_at,
                 completed_at, last_error
          FROM automation_execution_runs
-         WHERE platform = ? AND platform_user_id = ?
-         ORDER BY created_at DESC LIMIT 50`
-      ).bind(identity.platform, identity.platformUserId).all();
+         WHERE platform = ? AND platform_user_id = ? ${filterClause}
+         ORDER BY created_at DESC LIMIT 25 OFFSET ?`
+      ).bind(
+        identity.platform, identity.platformUserId,
+        ...filterParams,
+        (page - 1) * 25
+      ).all();
       return rows.results || [];
     }
     case "memory": {
@@ -6506,6 +7531,187 @@ async function dashboardApiSection(env, identity, section) {
     }
     case "usage":
       return buildUsageSummary(env);
+    case "ai/keys": {
+      const rows = await env.DB.prepare(
+        `SELECT * FROM ai_api_credentials ORDER BY priority ASC, created_at ASC LIMIT 100`
+      ).all();
+      return (rows.results || []).map(credentialPublicView);
+    }
+    case "ai/routing": {
+      const config = await getRoutingConfig(env);
+      const preview = await previewNextCredential(env);
+      return {
+        ...config,
+        nextEligibleKey: preview
+          ? { name: preview.name, providerId: preview.provider_id, maskedHint: preview.masked_hint, priority: preview.priority }
+          : null,
+        legacySecretActive: Boolean(env.GROQ_API_KEY)
+      };
+    }
+    case "ai/health": {
+      const dayStart = new Date();
+      dayStart.setUTCHours(0, 0, 0, 0);
+
+      const [providers, keys, metrics, failovers] = await Promise.all([
+        listProviders(env),
+        env.DB.prepare(
+          `SELECT id, provider_id, name, masked_hint, status, enabled, priority,
+                  last_used_at, last_tested_at, last_error, request_count,
+                  error_count, avg_latency_ms, rate_limit_reset_at
+           FROM ai_api_credentials ORDER BY priority ASC`
+        ).all(),
+        env.DB.prepare(
+          `SELECT
+             COUNT(*) AS requestsToday,
+             COALESCE(SUM(prompt_tokens), 0) AS promptTokensToday,
+             COALESCE(SUM(completion_tokens), 0) AS completionTokensToday,
+             SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END) AS failuresToday,
+             AVG(latency_ms) AS avgLatencyMs
+           FROM ai_usage_events WHERE created_at >= ?`
+        ).bind(dayStart.toISOString()).first(),
+        env.DB.prepare(
+          `SELECT COUNT(*) AS failoversToday FROM ai_provider_failovers
+           WHERE created_at >= ?`
+        ).bind(dayStart.toISOString()).first()
+      ]);
+
+      const credentials = keys.results || [];
+      return {
+        providers: providers.map(provider => ({
+          ...provider,
+          keyCount: credentials.filter(credential => credential.provider_id === provider.id).length,
+          healthyKeys: credentials.filter(credential =>
+            credential.provider_id === provider.id && credential.status === "valid" && credential.enabled === 1
+          ).length
+        })),
+        keys: credentials.map(credential => ({
+          id: credential.id,
+          providerId: credential.provider_id,
+          name: credential.name,
+          maskedHint: credential.masked_hint,
+          status: credential.status,
+          enabled: credential.enabled === 1,
+          priority: credential.priority,
+          lastUsedAt: credential.last_used_at,
+          lastTestedAt: credential.last_tested_at,
+          lastError: credential.last_error,
+          requestCount: credential.request_count,
+          errorCount: credential.error_count,
+          avgLatencyMs: credential.avg_latency_ms,
+          rateLimitedUntil: credential.rate_limit_reset_at
+        })),
+        metrics: {
+          totalKeys: credentials.length,
+          enabledKeys: credentials.filter(credential => credential.enabled === 1).length,
+          healthyKeys: credentials.filter(credential => credential.status === "valid").length,
+          invalidKeys: credentials.filter(credential => credential.status === "invalid").length,
+          quarantinedKeys: credentials.filter(credential => credential.status === "quarantined").length,
+          untestedKeys: credentials.filter(credential => credential.status === "untested").length,
+          requestsToday: metrics?.requestsToday ?? 0,
+          // Provider-reported token counts only; never invented.
+          promptTokensToday: metrics?.promptTokensToday ?? 0,
+          completionTokensToday: metrics?.completionTokensToday ?? 0,
+          failuresToday: metrics?.failuresToday ?? 0,
+          avgLatencyMs: metrics?.avgLatencyMs ?? null,
+          failoversToday: failovers?.failoversToday ?? 0
+        }
+      };
+    }
+    case "ai/models": {
+      const rows = await env.DB.prepare(
+        `SELECT provider_id, model, seen_at FROM ai_model_catalog
+         ORDER BY provider_id, model LIMIT 300`
+      ).all();
+      const catalog = {};
+      for (const row of rows.results || []) {
+        if (!catalog[row.provider_id]) catalog[row.provider_id] = [];
+        catalog[row.provider_id].push({ model: row.model, seenAt: row.seen_at });
+      }
+      return { catalog, note: "Models are recorded from provider responses during key tests — never invented." };
+    }
+    case "alerts": {
+      const rows = await env.DB.prepare(
+        `SELECT id, created_at, kind, severity, message, delivered_at
+         FROM alerts ORDER BY created_at DESC LIMIT 50`
+      ).all();
+      return rows.results || [];
+    }
+    case "alerts/preferences": {
+      const rows = await env.DB.prepare(
+        `SELECT category, enabled FROM notification_preferences
+         WHERE platform = ? AND platform_user_id = ?`
+      ).bind(identity.platform, identity.platformUserId).all();
+      const saved = Object.fromEntries(
+        (rows.results || []).map(row => [row.category, row.enabled === 1])
+      );
+      return ALERT_CATEGORIES.map(category => ({
+        category,
+        enabled: saved[category] !== undefined ? saved[category] : true
+      }));
+    }
+    case "security/overview": {
+      const [sessions, securityEvents, audit] = await Promise.all([
+        env.DB.prepare(
+          `SELECT token_hash, platform, platform_user_id, created_at, expires_at, last_used_at
+           FROM dashboard_sessions ORDER BY last_used_at DESC LIMIT 20`
+        ).all(),
+        env.DB.prepare(
+          `SELECT id, created_at, kind, details_json FROM security_events
+           ORDER BY created_at DESC LIMIT 30`
+        ).all(),
+        env.DB.prepare(
+          `SELECT id, created_at, actor, action, credential_id, provider_id, details_json
+           FROM ai_provider_audit ORDER BY created_at DESC LIMIT 50`
+        ).all()
+      ]);
+
+      const configChecks = [
+        { name: "Telegram webhook secret", status: env.TELEGRAM_WEBHOOK_SECRET ? "configured" : "missing" },
+        { name: "Groq legacy secret (GROQ_API_KEY)", status: env.GROQ_API_KEY ? "configured (fallback credential)" : "missing" },
+        { name: "Credential encryption (AI_CREDENTIAL_ENCRYPTION_KEY)", status: isEncryptionConfigured(env) ? "configured" : "not configured (dashboard key storage disabled)" },
+        { name: "Operator restriction (AI_OPERATOR_USER_IDS)", status: parseOperatorIds(env).length ? "configured" : "not set (any dashboard user can manage keys)" },
+        { name: "Queue consumer (JOB_QUEUE)", status: env.JOB_QUEUE?.send ? "configured" : "missing" },
+        { name: "WhatsApp channel", status: isWhatsAppEnabled(env) ? "configured" : "disabled" },
+        { name: "Google adapter actions", status: isAdapterEnabled(env) ? "enabled" : "disabled" }
+      ];
+
+      return {
+        sessions: (sessions.results || []).map(session => ({
+          // Only a short prefix of the hash; the full value is a
+          // credential and is never displayed.
+          id: String(session.token_hash).slice(0, 12) + "…",
+          platform: session.platform,
+          platformUserId: session.platform_user_id,
+          createdAt: session.created_at,
+          expiresAt: session.expires_at,
+          lastUsedAt: session.last_used_at
+        })),
+        securityEvents: securityEvents.results || [],
+        credentialAudit: (audit.results || []).map(row => ({
+          id: row.id,
+          createdAt: row.created_at,
+          actor: row.actor,
+          action: row.action,
+          credentialId: row.credential_id,
+          providerId: row.provider_id,
+          details: safeJsonParse(row.details_json, {})
+        })),
+        configChecks
+      };
+    }
+    case "backups":
+      return listBackups(env);
+    case "monitoring/summary":
+      return monitoringSummary(env);
+    case "monitoring/events": {
+      const level = url?.searchParams?.get("level") || "";
+      const limit = url?.searchParams?.get("limit") || 30;
+      return recentSystemEvents(env, limit, level);
+    }
+    case "settings": {
+      const rows = await env.DB.prepare("SELECT key, value, updated_at FROM settings").all();
+      return rows.results || [];
+    }
     default:
       throw new Error("unknown section");
   }
@@ -6563,148 +7769,722 @@ function dashboardHtml(authorized) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Personal Automation Hub — Dashboard</title>
+<meta name="referrer" content="no-referrer">
+<title>Personal Automation Hub — Control Center</title>
 <style>
-:root { --bg:#0f1420; --card:#171e2e; --text:#e8ecf4; --muted:#8b96ab; --accent:#4f8cff; --ok:#2ecc71; --warn:#e6a23c; --bad:#e05252; }
-* { box-sizing:border-box; margin:0; padding:0; }
-body { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }
-.wrap { max-width:1000px; margin:0 auto; padding:1rem; }
-h1 { font-size:clamp(1.2rem,4vw,1.8rem); padding:1rem 0 .4rem; }
-nav { display:flex; flex-wrap:wrap; gap:.4rem; padding:.6rem 0; }
-nav button { flex:1 1 auto; min-width:5.5rem; padding:.5rem .6rem; border:0; border-radius:.5rem; background:var(--card); color:var(--text); font-size:.85rem; cursor:pointer; }
-nav button.active { background:var(--accent); color:#fff; }
-.stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:.6rem; padding:.4rem 0 1rem; }
-.stat { background:var(--card); border-radius:.6rem; padding:.8rem; }
-.stat .num { font-size:1.4rem; font-weight:700; }
-.stat .label { color:var(--muted); font-size:.75rem; }
-.tablewrap { overflow-x:auto; background:var(--card); border-radius:.6rem; }
-table { width:100%; border-collapse:collapse; font-size:.85rem; min-width:520px; }
-th,td { text-align:left; padding:.55rem .6rem; border-bottom:1px solid #222b40; vertical-align:top; }
-th { color:var(--muted); font-weight:600; font-size:.75rem; text-transform:uppercase; }
-.badge { display:inline-block; padding:.1rem .5rem; border-radius:1rem; font-size:.72rem; font-weight:600; }
-.b-ok { background:rgba(46,204,113,.15); color:var(--ok); }
-.b-warn { background:rgba(230,162,60,.15); color:var(--warn); }
-.b-bad { background:rgba(224,82,82,.15); color:var(--bad); }
-.b-muted { background:rgba(139,150,171,.15); color:var(--muted); }
-.actions button { margin:.15rem .15rem 0 0; padding:.25rem .55rem; border:0; border-radius:.4rem; font-size:.72rem; cursor:pointer; color:#fff; }
-.a-approve { background:var(--ok); } .a-reject { background:var(--bad); }
-.a-pause { background:var(--warn); } .a-resume { background:var(--accent); } .a-cancel { background:var(--bad); }
-.msg { background:var(--card); border-radius:.6rem; padding:.7rem .9rem; margin:.4rem 0; font-size:.85rem; display:none; }
-.note { color:var(--muted); font-size:.8rem; padding:.6rem 0; }
-.error { color:var(--bad); }
-@media (max-width:640px){ th,td{ padding:.4rem .35rem; font-size:.78rem; } }
+:root{--bg:#0e131f;--card:#161d2e;--card2:#1c2540;--text:#e8ecf4;--muted:#8b96ab;--accent:#4f8cff;--ok:#2ecc71;--warn:#e6a23c;--bad:#e05252;--radius:.7rem}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.55}
+a{color:var(--accent)}
+button{font:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.layout{display:flex;min-height:100vh}
+aside{width:230px;flex:0 0 auto;background:var(--card);padding:1rem .7rem;display:flex;flex-direction:column;gap:.15rem;position:sticky;top:0;height:100vh;overflow-y:auto}
+aside h1{font-size:1rem;padding:.2rem .4rem 1rem}
+aside .health{font-size:.72rem;color:var(--muted);padding:.1rem .4rem .8rem;cursor:pointer;background:none;border:0;text-align:left}
+aside nav{display:flex;flex-direction:column;gap:.1rem}
+aside nav button{display:flex;align-items:center;gap:.5rem;padding:.45rem .6rem;border:0;border-radius:.45rem;background:transparent;color:var(--text);font-size:.85rem;cursor:pointer;text-align:left}
+aside nav button:hover{background:var(--card2)}
+aside nav button.active{background:var(--accent);color:#fff}
+main{flex:1 1 auto;min-width:0;padding:1rem;max-width:1100px;margin:0 auto;width:100%}
+main header{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;padding:.2rem 0 1rem}
+main h2{font-size:1.15rem;flex:1 1 auto}
+.hbtn{padding:.4rem .8rem;border:0;border-radius:.5rem;background:var(--card);color:var(--text);font-size:.8rem;cursor:pointer}
+.hbtn:hover{background:var(--card2)}
+#toast{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);max-width:min(92vw,34rem);background:var(--card2);border-radius:.6rem;padding:.7rem 1rem;font-size:.85rem;display:none;z-index:10;box-shadow:0 .3rem 1.2rem rgba(0,0,0,.5)}
+#toast.error{color:var(--bad)}
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:.6rem;padding-bottom:1rem}
+.stat{background:var(--card);border-radius:var(--radius);padding:.8rem}
+.stat .num{font-size:1.35rem;font-weight:700}
+.stat .label{color:var(--muted);font-size:.72rem}
+.tablewrap{overflow-x:auto;background:var(--card);border-radius:var(--radius)}
+table{width:100%;border-collapse:collapse;font-size:.82rem;min-width:540px}
+th,td{text-align:left;padding:.5rem .6rem;border-bottom:1px solid #222b40;vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:.7rem;text-transform:uppercase}
+.badge{display:inline-block;padding:.08rem .5rem;border-radius:1rem;font-size:.7rem;font-weight:600}
+.b-ok{background:rgba(46,204,113,.15);color:var(--ok)}
+.b-warn{background:rgba(230,162,60,.15);color:var(--warn)}
+.b-bad{background:rgba(224,82,82,.15);color:var(--bad)}
+.b-muted{background:rgba(139,150,171,.15);color:var(--muted)}
+.b-info{background:rgba(79,140,255,.15);color:var(--accent)}
+.rowbtns button{margin:.15rem .25rem .15rem 0;padding:.28rem .6rem;border:0;border-radius:.45rem;font-size:.72rem;cursor:pointer;color:#fff}
+.r-ok{background:var(--ok)}.r-bad{background:var(--bad)}.r-warn{background:var(--warn)}.r-accent{background:var(--accent)}.r-muted{background:#4a556c}
+.note{color:var(--muted);font-size:.78rem;padding:.5rem 0}
+.loading,.err{padding:1.2rem;color:var(--muted);font-size:.9rem}
+.err{color:var(--bad)}
+form.card{background:var(--card);border-radius:var(--radius);padding:1rem;display:grid;gap:.7rem;margin-bottom:1rem}
+form.card .row{display:grid;gap:.7rem;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+label{font-size:.78rem;color:var(--muted);display:block;padding-bottom:.2rem}
+input,select{width:100%;padding:.5rem .6rem;border-radius:.5rem;border:1px solid #2a3550;background:#0d1322;color:var(--text);font-size:.85rem}
+textarea{width:100%;min-height:3.2rem;padding:.5rem .6rem;border-radius:.5rem;border:1px solid #2a3550;background:#0d1322;color:var(--text);font-size:.85rem;resize:vertical}
+.submit{justify-self:start;padding:.5rem 1rem;border:0;border-radius:.5rem;background:var(--accent);color:#fff;font-size:.85rem;cursor:pointer}
+.submit.danger{background:var(--bad)}
+.pager{display:flex;gap:.5rem;align-items:center;padding:.6rem 0}
+.pager button{padding:.3rem .8rem;border:0;border-radius:.45rem;background:var(--card);color:var(--text);cursor:pointer;font-size:.8rem}
+.pager button:disabled{opacity:.4;cursor:default}
+.switch{display:inline-flex;align-items:center;gap:.4rem}
+@media (max-width:900px){
+  .layout{flex-direction:column}
+  aside{width:100%;height:auto;position:static;padding:.5rem}
+  aside h1{padding:.4rem .4rem .6rem}
+  aside .health{padding-bottom:.6rem}
+  aside nav{flex-direction:row;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:.4rem}
+  aside nav button{white-space:nowrap;flex:0 0 auto}
+  main{padding:.6rem}
+  th,td{padding:.4rem .35rem;font-size:.74rem}
+}
 </style>
 </head>
 <body>
-<div class="wrap">
-<h1>Personal Automation Hub</h1>
-<div id="message" class="msg"></div>
-<nav id="nav"></nav>
-<div id="content"><p class="note">Loading…</p></div>
-<p class="note">Session is private. Generate a fresh link anytime with /dashboard in Telegram.</p>
+<div class="layout">
+<aside>
+  <h1>Automation Hub</h1>
+  <button class="health" id="globalHealth" title="Global system health">● health: checking…</button>
+  <nav id="nav" aria-label="Dashboard sections"></nav>
+</aside>
+<main>
+  <header>
+    <h2 id="sectionTitle">Overview</h2>
+    <button class="hbtn" id="refreshBtn" title="Reload the current section">Refresh</button>
+  </header>
+  <div id="content" aria-live="polite"><div class="loading">Loading…</div></div>
+</main>
 </div>
+<div id="toast" role="status"></div>
 <script>
-const token = new URLSearchParams(location.search).get("t");
-const sections = [["overview","Overview"],["plans","Plans"],["schedules","Schedules"],["runs","Runs"],["memory","Memory"],["goals","Goals"],["tasks","Tasks"],["knowledge","Knowledge"],["research","Research"],["usage","Usage"]];
-const nav = document.getElementById("nav");
+"use strict";
+const SECTIONS = [
+  ["overview","Overview"],
+  ["ai","AI Control Center"],
+  ["keys","API Key Manager"],
+  ["provider-health","Provider Health"],
+  ["models","Model Manager"],
+  ["automations","Automations"],
+  ["plans","Plans"],
+  ["schedules","Schedules"],
+  ["runs","Execution History"],
+  ["memory","Memory"],
+  ["knowledge","Knowledge Base"],
+  ["goals","Goals"],
+  ["tasks","Tasks"],
+  ["research","Research Center"],
+  ["usage","Usage Analytics"],
+  ["alerts","Alerts & Notifications"],
+  ["security","Security & Audit"],
+  ["backup","Backup & Recovery"],
+  ["settings","Settings"],
+  ["monitoring","System Monitoring"]
+];
+const NAV_TARGETS = {
+  overview:"overview", ai:"ai/routing", keys:"ai/keys", "provider-health":"ai/health",
+  models:"ai/models", automations:"plans", plans:"plans", schedules:"schedules",
+  runs:"runs", memory:"memory", knowledge:"knowledge", goals:"goals", tasks:"tasks",
+  research:"research", usage:"usage", alerts:"alerts", security:"security/overview",
+  backup:"backups", settings:"settings", monitoring:"monitoring/summary"
+};
 let current = "overview";
-for (const [id,label] of sections) {
+let page = 1;
+let inflight = null;
+
+const nav = document.getElementById("nav");
+for (const [id, label] of SECTIONS) {
   const b = document.createElement("button");
-  b.textContent = label; b.dataset.section = id;
-  b.onclick = () => { current = id; renderNav(); load(); };
+  b.textContent = label;
+  b.dataset.section = id;
+  b.setAttribute("aria-label", label);
   nav.appendChild(b);
 }
-function renderNav(){ [...nav.children].forEach(b => b.classList.toggle("active", b.dataset.section === current)); }
-function showMessage(text, isError){
-  const m = document.getElementById("message");
-  m.textContent = text; m.style.display = "block";
-  m.className = "msg " + (isError ? "error" : "");
-  setTimeout(() => { m.style.display = "none"; }, 4000);
+function renderNav(){
+  [...nav.children].forEach(b => b.classList.toggle("active", b.dataset.section === current));
+  document.getElementById("sectionTitle").textContent =
+    (SECTIONS.find(s => s[0] === current) || ["","Overview"])[1];
 }
-function statusBadge(status){
-  const map = { succeeded:"b-ok", approved:"b-ok", active:"b-ok", done:"b-ok", queued:"b-warn", running:"b-warn", awaiting_approval:"b-warn", paused:"b-muted", pending:"b-warn", open:"b-warn", failed:"b-bad", rejected:"b-bad", cancelled:"b-bad", expired:"b-bad", dropped:"b-bad" };
-  return '<span class="badge ' + (map[status] || "b-muted") + '">' + status + "</span>";
+function esc(v){ return String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function toast(text, isError){
+  const t = document.getElementById("toast");
+  t.textContent = text;
+  t.className = isError ? "error" : "";
+  t.style.display = "block";
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => { t.style.display = "none"; }, 4500);
 }
-function esc(value){
-  return String(value ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
+async function api(path, options = {}, body){
+  const headers = { "X-Hub-CSRF": "1" };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (inflight) inflight.abort();
+  inflight = new AbortController();
+  const response = await fetch("/dashboard/api/" + path, {
+    ...options, headers, credentials: "same-origin",
+    signal: inflight.signal,
+    body: body !== undefined ? JSON.stringify(body) : undefined
+  });
+  inflight = null;
+  if (response.status === 401) {
+    throw Object.assign(new Error("Session expired. Generate a new link with /dashboard in chat."), { unauthorized: true });
+  }
+  const data = await response.json().catch(() => ({ ok: false, error: "Invalid server response" }));
+  if (!data.ok && !options._raw) throw new Error(data.error || "Request failed");
+  return data;
 }
-async function action(planId, act){
+async function post(path, body){
   try {
-    const response = await fetch("/dashboard/api/action?t=" + encodeURIComponent(token), {
-      method: "POST", headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({ action: act, planId })
-    });
-    const data = await response.json();
-    showMessage(data.message || (data.ok ? "Done." : "Action failed."), !data.ok);
-    load();
-  } catch { showMessage("Network error — please retry.", true); }
+    return await api(path, { method: "POST" }, body);
+  } catch (error) {
+    if (error.unauthorized) { toast(error.message, true); return null; }
+    toast(error.message, true);
+    return null;
+  }
 }
+function confirmDialog(question){
+  return window.confirm(question);
+}
+function badge(status){
+  const map = {succeeded:"b-ok",valid:"b-ok",approved:"b-ok",active:"b-ok",done:"b-ok",ok:"b-ok",verified:"b-ok",
+    enabled:"b-ok",queued:"b-warn",running:"b-warn",awaiting_approval:"b-warn",pending:"b-warn",open:"b-warn",
+    rate_limited:"b-warn",untested:"b-warn",degraded:"b-warn",warning:"b-warn",
+    paused:"b-muted",disabled:"b-muted",unknown:"b-muted",dismissed:"b-muted",info:"b-info",
+    failed:"b-bad",invalid:"b-bad",rejected:"b-bad",cancelled:"b-bad",expired:"b-bad",dropped:"b-bad",quarantined:"b-bad",critical:"b-bad"};
+  return '<span class="badge ' + (map[status] || "b-muted") + '">' + esc(status) + "</span>";
+}
+function when(value){ return value ? String(value).replace("T"," ").slice(0,16) + " UTC" : "—"; }
+function statsGrid(items, data){
+  return '<div class="stats">' + items.map(([label,key]) =>
+    '<div class="stat"><div class="num">' + esc(data[key] ?? 0) + '</div><div class="label">' + label + "</div></div>"
+  ).join("") + "</div>";
+}
+function table(head, rows){
+  return '<div class="tablewrap"><table>' +
+    "<tr>" + head.map(h => "<th>" + h + "</th>").join("") + "</tr>" +
+    rows.map(r => "<tr>" + r.map(c => "<td>" + c + "</td>").join("") + "</tr>").join("") +
+    "</table></div>";
+}
+function emptyNote(text){ return '<p class="note">' + esc(text) + "</p>"; }
+
+// ---------------------------- renderers ----------------------------
+function renderOverview(d){
+  let html = statsGrid([
+    ["Active automations","activePlans"],["Awaiting approval","pendingPlans"],["Active schedules","activeSchedules"],
+    ["Succeeded runs","succeededRuns"],["Failed runs","failedRuns"],["Memories","memories"],
+    ["Open tasks","openTasks"],["Active goals","activeGoals"],["Knowledge docs","knowledgeDocs"]
+  ], d);
+  html += d.nextRun
+    ? '<p class="note">Next run: ' + esc(d.nextRun.title) + " at " + when(d.nextRun.at) + "</p>"
+    : emptyNote("No upcoming scheduled runs.");
+  html += emptyNote("Everything here is live data. Approvals, pausing and key management live in their own sections.");
+  return html;
+}
+function renderAi(metrics){
+  const m = metrics || {};
+  return statsGrid([
+    ["Total keys","totalKeys"],["Enabled","enabledKeys"],["Healthy","healthyKeys"],
+    ["Invalid","invalidKeys"],["Quarantined","quarantinedKeys"],["Untested","untestedKeys"],
+    ["Requests today","requestsToday"],["Prompt tokens today","promptTokensToday"],
+    ["Completion tokens today","completionTokensToday"],["Failures today","failuresToday"],
+    ["Failovers today","failoversToday"]
+  ], m);
+}
+function renderKeys(d){
+  if (!Array.isArray(d) || !d.length) return emptyNote("No API keys stored. Add one below — it is encrypted before it is saved and never shown again.");
+  return table(
+    ["Key","Provider","Status","Priority","Requests","Errors","Last used","Actions"],
+    d.map(k => [
+      "<b>" + esc(k.name) + "</b><br><span class='note'>" + esc(k.maskedHint) + "</span>",
+      esc(k.providerId),
+      badge(k.status) + (k.enabled ? "" : ' <span class="badge b-muted">disabled</span>'),
+      esc(k.priority),
+      esc(k.requestCount), esc(k.errorCount), when(k.lastUsedAt),
+      '<span class="rowbtns">' +
+      '<button class="r-accent" data-act="test" data-id="' + esc(k.id) + '">Test</button>' +
+      (k.enabled
+        ? '<button class="r-warn" data-act="disable" data-id="' + esc(k.id) + '">Disable</button>'
+        : '<button class="r-ok" data-act="enable" data-id="' + esc(k.id) + '">Enable</button>') +
+      '<button class="r-bad" data-act="delete" data-id="' + esc(k.id) + '">Delete</button>' +
+      "</span>"
+    ])
+  );
+}
+function renderProviderHealth(d){
+  const p = table(["Provider","Status","Keys","Healthy"], (d.providers || []).map(prov => [
+    esc(prov.display_name) + "<br><span class='note'>" + esc(prov.base_url) + "</span>",
+    badge(prov.status), esc(prov.keyCount), esc(prov.healthyKeys)
+  ]));
+  const k = table(["Key","Status","Avg latency","Rate-limited until","Last tested","Last error"], (d.keys || []).map(key => [
+    esc(key.name) + " <span class='note'>" + esc(key.maskedHint) + "</span>",
+    badge(key.status), key.avgLatencyMs ? esc(key.avgLatencyMs) + "ms" : "—",
+    key.rateLimitedUntil && key.rateLimitedUntil > new Date().toISOString() ? when(key.rateLimitedUntil) : "—",
+    when(key.lastTestedAt), esc((key.lastError || "").slice(0, 80))
+  ]));
+  return (d.providers || []).length ? p + k : emptyNote("No providers configured.");
+}
+function renderModels(d){
+  const catalog = d.catalog || {};
+  const providers = Object.keys(catalog);
+  if (!providers.length) return emptyNote("No models recorded yet. Models are discovered when a key is tested — never invented.");
+  return providers.map(provider =>
+    table(["Model","Seen"], catalog[provider].map(entry => [esc(entry.model), when(entry.seenAt)])) +
+    '<p class="note">Provider: ' + esc(provider) + "</p>"
+  ).join("");
+}
+function renderPlans(d, sectionId){
+  if (!Array.isArray(d) || !d.length) return emptyNote("No plans yet. Create one in Automations, or ask in chat: \\"Remind me every evening at 6 to review my tasks\\".");
+  return table(["Plan","Status","Schedule","Actions"], d.map(p => [
+    "<b>" + esc(p.title) + "</b>" + (p.description ? "<br><span class='note'>" + esc(p.description.slice(0,100)) + "</span>" : "") +
+    "<br><span class='note'>" + esc(p.id) + "</span>",
+    badge(p.status),
+    esc(p.trigger) + "<br><span class='note'>" + (p.actions || []).map(a => esc(a)).join("; ") + "</span>",
+    '<span class="rowbtns">' +
+    (p.status === "awaiting_approval"
+      ? '<button class="r-ok" data-act="approve" data-id="' + esc(p.id) + '">Approve</button> <button class="r-bad" data-act="reject" data-id="' + esc(p.id) + '">Reject</button>'
+      : p.status === "approved"
+        ? '<button class="r-warn" data-act="pause" data-id="' + esc(p.id) + '">Pause</button> <button class="r-bad" data-act="cancel" data-id="' + esc(p.id) + '">Cancel</button> <button class="r-muted" data-act="duplicate" data-id="' + esc(p.id) + '">Duplicate</button>'
+        : '<button class="r-muted" data-act="duplicate" data-id="' + esc(p.id) + '">Duplicate</button>') +
+    "</span>"
+  ]));
+}
+function renderSchedules(d){
+  if (!Array.isArray(d) || !d.length) return emptyNote("No active schedules. Approve a plan to create one.");
+  return table(["Automation","Kind","Timezone","Next run","Status"], d.map(s => [
+    esc(s.title), esc(s.schedule_kind), esc(s.timezone),
+    s.next_run_at ? when(s.next_run_at) : "—", badge(s.status)
+  ]));
+}
+function renderRuns(d){
+  if (!Array.isArray(d) || !d.length) return emptyNote("No execution runs on this page.");
+  const t = table(["Run","Status","Attempts","Created","Last error"], d.map(r => [
+    "<span class='note'>" + esc(r.id) + "</span>", badge(r.status),
+    esc(r.attempt_count) + "/" + esc(r.max_attempts),
+    when(r.created_at), esc((r.last_error || "").slice(0, 110))
+  ]));
+  return t + '<div class="pager">' +
+    '<button id="prevPage" ' + (page <= 1 ? "disabled" : "") + '>&#8592; Newer</button>' +
+    '<button id="nextPage" ' + (d.length < 25 ? "disabled" : "") + '>Older &#8594;</button>' +
+    '<span class="note">Page ' + page + " · 25 per page</span></div>";
+}
+function renderMemory(d){
+  if (!Array.isArray(d) || !d.length) return emptyNote("No memories saved. Use /remember in chat.");
+  return table(["Key","Value","Category","Updated"], d.map(m => [
+    esc(m.memory_key), esc(String(m.memory_value).slice(0, 200)), esc(m.category), when(m.updated_at)
+  ]));
+}
+function renderKnowledge(d){
+  if (!Array.isArray(d) || !d.length) return emptyNote("No knowledge documents. Save with /kb save <title>: <content>.");
+  return table(["Title","Type","Updated"], d.map(k => [esc(k.title), esc(k.source_type), when(k.updated_at)]));
+}
+function renderGoals(d){
+  if (!Array.isArray(d) || !d.length) return emptyNote("No goals. Create with /goal add <title>.");
+  return table(["Goal","Priority","Target","Status"], d.map(g => [
+    esc(g.title), esc(g.priority), esc(g.target_date || "—"), badge(g.status)
+  ]));
+}
+function renderTasks(d){
+  if (!Array.isArray(d) || !d.length) return emptyNote("No tasks. Create with /task add <title>.");
+  return table(["Task","Due","Status","Priority"], d.map(t => [
+    esc(t.title), t.due_at ? when(t.due_at) : "—", badge(t.status),
+    esc("I" + (t.importance || 3) + "/U" + (t.urgency || 3))
+  ]));
+}
+function renderResearch(d){
+  if (!Array.isArray(d) || !d.length) return emptyNote("No research reports yet. Start one below — it runs in the background and delivers to your chat.");
+  return table(["Topic","Status","Created"], d.map(r => [esc(r.topic), badge(r.status), when(r.created_at)]));
+}
+function renderUsage(d){
+  const u = table(["Day","Purpose","Model","Prompt tokens","Completion tokens","Calls"], (d.dailyUsage || []).map(row => [
+    esc(row.day), esc(row.purpose), esc(row.model), esc(row.prompt_tokens), esc(row.completion_tokens), esc(row.calls)
+  ]));
+  return (d.dailyUsage || []).length ? u : emptyNote("No AI usage recorded in the last 7 days.") +
+    '<p class="note">' + esc(d.costNote || "") + "</p>";
+}
+function renderAlerts(d){
+  const prefs = (d && d.prefs) || [];
+  let html = "";
+  if (Array.isArray(d) ? d.length : false) {
+    html += table(["Severity","Kind","Message","Created"], d.map(a => [
+      badge(a.severity), esc(a.kind), esc(String(a.message).slice(0, 160)), when(a.created_at)
+    ]));
+  } else {
+    html += emptyNote("No alerts recorded.");
+  }
+  return html;
+}
+function renderSecurity(d){
+  let html = table(["Config check","Status"], (d.configChecks || []).map(c => [esc(c.name), badge(c.status)]));
+  html += "<p class='note'>Active sessions</p>";
+  html += (d.sessions || []).length
+    ? table(["Session","Platform","User","Expires","Last used"], d.sessions.map(s => [
+        "<span class='note'>" + esc(s.id) + "</span>", esc(s.platform), esc(s.platformUserId), when(s.expiresAt), when(s.lastUsedAt)
+      ]))
+    : emptyNote("No active sessions.");
+  html += "<p class='note'>Recent security events</p>";
+  html += (d.securityEvents || []).length
+    ? table(["When","Event","Details"], d.securityEvents.map(e => [
+        when(e.created_at), esc(e.kind), esc(String(JSON.stringify(e.details_json)).slice(0, 90))
+      ]))
+    : emptyNote("No security events.");
+  html += "<p class='note'>API key audit history</p>";
+  html += (d.credentialAudit || []).length
+    ? table(["When","Actor","Action","Provider"], d.credentialAudit.map(e => [
+        when(e.createdAt), esc(e.actor), esc(e.action), esc(e.providerId || "—")
+      ]))
+    : emptyNote("No credential changes recorded.");
+  html += '<button class="hbtn" data-act="revoke-sessions" style="margin-top:.6rem">Revoke all dashboard sessions</button>';
+  return html;
+}
+function renderBackups(d){
+  if (!Array.isArray(d) || !d.length) return emptyNote("No backups yet. Create one below — it is verified before being marked successful.");
+  return table(["Created","Status","Size","Checksum","Download"], d.map(b => [
+    when(b.created_at),
+    badge(b.verified === 1 ? "verified" : b.status),
+    Math.round(b.size_bytes / 1024) + " KB",
+    "<span class='note'>" + esc(String(b.checksum || "").slice(0, 16)) + "…</span>",
+    '<a href="/dashboard/api/backups/download?id=' + encodeURIComponent(b.id) + '">Download</a>'
+  ]));
+}
+function renderSettings(d){
+  const rows = Array.isArray(d) ? d : [];
+  return rows.length
+    ? table(["Setting","Value","Updated"], rows.map(s => [esc(s.key), esc(s.value), when(s.updated_at)]))
+    : emptyNote("No settings stored yet.");
+}
+function renderMonitoring(d){
+  let html = statsGrid([
+    ["Errors 24h","errors24h"],["Warnings 24h","warnings24h"],["Telegram errors 24h","telegramErrors24h"],
+    ["Failed runs 24h","failedRuns24h"],["Queued runs","queuedRuns"],["Rate limits 24h","rateLimitEvents24h"],
+    ["Failovers 7d","providerFailures7d"]
+  ], d);
+  const latency = d.providerLatency || [];
+  if (latency.length) {
+    html += table(["Provider","Avg latency","Requests"], latency.map(l => [
+      esc(l.provider_id), Math.round(Number(l.latency) || 0) + "ms", esc(l.requests)
+    ]));
+  }
+  html += '<div id="eventsHere"></div>';
+  return html;
+}
+
+// ---------------------------- forms ----------------------------
+function keysForm(){
+  return '<form class="card" id="addKeyForm">' +
+    '<div class="row">' +
+    '<div><label for="kProvider">Provider</label><select id="kProvider" required><option value="groq">Groq</option><option value="openai">OpenAI</option></select></div>' +
+    '<div><label for="kName">Key name</label><input id="kName" maxlength="60" placeholder="Groq primary" required></div>' +
+    '<div><label for="kKey">API key</label><input id="kKey" type="password" autocomplete="off" placeholder="gsk_…" required></div>' +
+    "</div>" +
+    '<div class="row">' +
+    '<div><label for="kModel">Default model (optional)</label><input id="kModel" maxlength="120" placeholder="openai/gpt-oss-120b"></div>' +
+    '<div><label for="kPriority">Priority (0 = highest)</label><input id="kPriority" type="number" min="0" max="1000" value="100"></div>' +
+    '<div><label for="kTest">Test after saving</label><select id="kTest"><option value="yes">Yes</option><option value="no">No</option></select></div>' +
+    "</div>" +
+    '<button class="submit" type="submit">Add key (encrypted)</button>' +
+    '<p class="note">The key is encrypted with AES-256-GCM before it is stored and never displayed again. Nothing is sent through Telegram.</p>' +
+    "</form>";
+}
+function automationForm(){
+  return '<form class="card" id="addPlanForm">' +
+    '<div class="row">' +
+    '<div><label for="pTitle">Title</label><input id="pTitle" maxlength="80" required placeholder="Evening review"></div>' +
+    '<div><label for="pDesc">Description</label><input id="pDesc" maxlength="200" placeholder="Sends my evening summary"></div>' +
+    "</div>" +
+    '<div class="row">' +
+    '<div><label for="pKind">Schedule kind</label><select id="pKind"><option>daily</option><option>weekdays</option><option>weekly</option><option>monthly</option><option>once</option></select></div>' +
+    '<div><label for="pTime">Time (HH:MM local)</label><input id="pTime" placeholder="18:00" value="18:00"></div>' +
+    '<div><label for="pDate">Date (once only, YYYY-MM-DD)</label><input id="pDate" placeholder="2026-12-24"></div>' +
+    '<div><label for="pTz">Timezone (IANA)</label><input id="pTz" placeholder="Asia/Kolkata" value="Asia/Kolkata"></div>' +
+    "</div>" +
+    '<div><label for="pActions">Actions (JSON list — validated server-side)</label><textarea id="pActions">[{"type":"report_generate","sections":["evening"]},{"type":"telegram_notify"}]</textarea></div>' +
+    '<button class="submit" type="submit">Create plan</button>' +
+    '<p class="note">Every plan is created "awaiting approval" — nothing runs until you approve it in the Plans section. Actions are validated against the server-side registry.</p>' +
+    "</form>";
+}
+function researchForm(){
+  return '<form class="card" id="researchForm">' +
+    '<div class="row"><div><label for="rTopic">Research topic</label><input id="rTopic" maxlength="200" required placeholder="latest developments in fusion energy"></div></div>' +
+    '<button class="submit" type="submit">Start background research</button>' +
+    '<p class="note">Runs asynchronously; the cited report is delivered to your chat when ready.</p></form>';
+}
+function settingsForm(){
+  return '<form class="card" id="settingsForm">' +
+    '<div class="row">' +
+    '<div><label for="sMorning">Morning briefing time (HH:MM)</label><input id="sMorning" placeholder="08:00"></div>' +
+    '<div><label for="sEvening">Evening summary time (HH:MM)</label><input id="sEvening" placeholder="19:00"></div>' +
+    '<div><label for="sTz">Default timezone (IANA)</label><input id="sTz" placeholder="Asia/Kolkata"></div>' +
+    '<div><label for="sProactive">Proactive agent</label><select id="sProactive"><option value="">—</option><option value="on">on</option><option value="off">off</option></select></div>' +
+    "</div>" +
+    '<button class="submit" type="submit">Save settings</button></form>';
+}
+function routingForm(d){
+  return '<form class="card" id="routingForm">' +
+    '<div class="row">' +
+    '<div><label for="rotSwitch">Automatic rotation</label><select id="rotSwitch"><option value="on"' + (d.autoRotationEnabled ? " selected" : "") + '>ON</option><option value="off"' + (!d.autoRotationEnabled ? " selected" : "") + '>OFF</option></select></div>' +
+    '<div><label for="rotStrategy">Strategy</label><select id="rotStrategy"><option value="priority-rr"' + (d.strategy === "priority-rr" ? " selected" : "") + '>Priority + round-robin</option><option value="strict-priority"' + (d.strategy === "strict-priority" ? " selected" : "") + '>Strict priority</option></select></div>' +
+    '<div><label for="softLimit">Daily soft token limit</label><input id="softLimit" type="number" min="1" placeholder="unlimited" value="' + esc(d.dailySoftTokenLimit || "") + '"></div>' +
+    '<div><label for="hardLimit">Daily hard token limit</label><input id="hardLimit" type="number" min="1" placeholder="unlimited" value="' + esc(d.dailyHardTokenLimit || "") + '"></div>' +
+    "</div>" +
+    '<button class="submit" type="submit">Save routing</button>' +
+    '<p class="note">Next eligible key: ' + (d.nextEligibleKey ? esc(d.nextEligibleKey.name) + " (" + esc(d.nextEligibleKey.maskedHint) + ")" : "none — legacy secret only") +
+    " · Rate-limited providers are never bypassed with another key of the same provider.</p></form>";
+}
+function alertsPrefsForm(prefs){
+  return '<form class="card" id="prefsForm"><div class="row">' +
+    prefs.map(p =>
+      '<div><label for="pref_' + esc(p.category) + '">' + esc(p.category) + '</label>' +
+      '<select id="pref_' + esc(p.category) + '" data-category="' + esc(p.category) + '">' +
+      '<option value="on"' + (p.enabled ? " selected" : "") + '>notify</option>' +
+      '<option value="off"' + (!p.enabled ? " selected" : "") + '>silent</option></select></div>'
+    ).join("") +
+    "</div><button class=\"submit\" type=\"submit\">Save notification preferences</button></form>";
+}
+
+// ---------------------------- section loader ----------------------------
 async function load(){
   const content = document.getElementById("content");
-  content.innerHTML = '<p class="note">Loading…</p>';
+  content.innerHTML = '<div class="loading">Loading…</div>';
+  const target = NAV_TARGETS[current];
   try {
-    const response = await fetch("/dashboard/api/" + current + "?t=" + encodeURIComponent(token));
-    if (response.status === 401) { content.innerHTML = '<p class="note error">Session expired. Generate a new link with /dashboard in Telegram.</p>'; return; }
-    const data = await response.json();
-    if (!data.ok) throw new Error();
-    render(current, data.data, content);
-  } catch { content.innerHTML = '<p class="note error">Could not load this section.</p>'; }
-}
-function render(section, data, root){
-  if (section === "overview") {
-    const items = [["Active automations","activePlans"],["Awaiting approval","pendingPlans"],["Active schedules","activeSchedules"],["Succeeded runs","succeededRuns"],["Failed runs","failedRuns"],["Memories","memories"],["Open tasks","openTasks"],["Active goals","activeGoals"],["Knowledge docs","knowledgeDocs"]];
-    let html = '<div class="stats">';
-    for (const [label,key] of items) html += '<div class="stat"><div class="num">' + esc(data[key] ?? 0) + '</div><div class="label">' + label + "</div></div>";
-    html += "</div>";
-    html += data.nextRun ? '<p class="note">Next run: ' + esc(data.nextRun.title) + " at " + esc(data.nextRun.at).replace("T"," ").slice(0,16) + " UTC</p>" : '<p class="note">No upcoming scheduled runs.</p>';
-    root.innerHTML = html; return;
-  }
-  if (!Array.isArray(data) || !data.length) { root.innerHTML = '<p class="note">Nothing here yet.</p>'; return; }
-  let html = '<div class="tablewrap"><table>';
-  if (section === "plans") {
-    html += "<tr><th>Plan</th><th>Status</th><th>Schedule</th><th>Actions</th></tr>";
-    for (const p of data) {
-      html += "<tr><td><b>" + esc(p.title) + "</b><br><span class=\"note\">" + esc(p.id) + "</span></td><td>" + statusBadge(p.status) + "</td><td>" + esc(p.trigger) + "</td><td>";
-      if (p.status === "awaiting_approval") html += '<button class="a-approve" data-plan="' + esc(p.id) + '" data-action="approve">Approve</button> <button class="a-reject" data-plan="' + esc(p.id) + '" data-action="reject">Reject</button>';
-      else if (p.status === "approved") html += '<button class="a-pause" data-plan="' + esc(p.id) + '" data-action="pause">Pause</button> <button class="a-cancel" data-plan="' + esc(p.id) + '" data-action="cancel">Cancel</button>';
-      else if (p.status === "cancelled" || p.status === "rejected") html += '<button class="a-resume" data-plan="' + esc(p.id) + '" data-action="approve">Re-approve</button>';
-      html += "</td></tr>";
+    const suffix = current === "runs" ? "?page=" + page : "";
+    const data = await api(target + suffix);
+    let html = "";
+    switch (current) {
+      case "overview": html = renderOverview(data.data); break;
+      case "ai": {
+        const [health, routing] = await Promise.all([
+          api("ai/health"), api("ai/routing")
+        ]);
+        html = renderAi(health.data.metrics) + routingForm(routing.data);
+        break;
+      }
+      case "keys": html = keysForm() + renderKeys(data.data); break;
+      case "provider-health": html = renderProviderHealth(data.data); break;
+      case "models": html = renderModels(data.data); break;
+      case "automations": html = automationForm() + renderPlans(data.data, current); break;
+      case "plans": html = renderPlans(data.data, current); break;
+      case "schedules": html = renderSchedules(data.data); break;
+      case "runs": html = renderRuns(data.data); break;
+      case "memory": html = renderMemory(data.data); break;
+      case "knowledge": html = renderKnowledge(data.data); break;
+      case "goals": html = renderGoals(data.data); break;
+      case "tasks": html = renderTasks(data.data); break;
+      case "research": html = researchForm() + renderResearch(data.data); break;
+      case "usage": html = renderUsage(data.data); break;
+      case "alerts": {
+        const [alerts, prefs] = await Promise.all([
+          api("alerts"), api("alerts/preferences")
+        ]);
+        html = alertsPrefsForm(prefs.data) + renderAlerts(alerts.data);
+        break;
+      }
+      case "security": html = renderSecurity(data.data); break;
+      case "backup": html = renderBackups(data.data) +
+        '<button class="hbtn" data-act="backup-run" style="margin:.2rem 0 .8rem">Create verified backup now</button>'; break;
+      case "settings": html = settingsForm() + renderSettings(data.data); break;
+      case "monitoring": {
+        html = renderMonitoring(data.data);
+        content.innerHTML = html;
+        try {
+          const events = await api("monitoring/events?limit=30");
+          const holder = document.getElementById("eventsHere");
+          if (holder) {
+            holder.innerHTML = "<p class='note'>Recent events</p>" +
+              (events.data.length
+                ? table(["When","Level","Scope","Message"], events.data.map(e => [
+                    when(e.created_at), badge(e.level), esc(e.scope), esc(String(e.message).slice(0,110))
+                  ]))
+                : emptyNote("No events recorded."));
+          }
+        } catch { /* events are secondary */ }
+        return;
+      }
     }
-  } else if (section === "schedules") {
-    html += "<tr><th>Automation</th><th>Kind</th><th>Timezone</th><th>Next run</th><th>Status</th></tr>";
-    for (const s of data) html += "<tr><td>" + esc(s.title) + "</td><td>" + esc(s.schedule_kind) + "</td><td>" + esc(s.timezone) + "</td><td>" + esc(s.next_run_at).replace("T"," ").slice(0,16) + " UTC</td><td>" + statusBadge(s.status) + "</td></tr>";
-  } else if (section === "runs") {
-    html += "<tr><th>Run</th><th>Status</th><th>Attempts</th><th>Created</th><th>Last error</th></tr>";
-    for (const r of data) html += "<tr><td><span class=\"note\">" + esc(r.id) + "</span></td><td>" + statusBadge(r.status) + "</td><td>" + esc(r.attempt_count) + "/" + esc(r.max_attempts) + "</td><td>" + esc(r.created_at).replace("T"," ").slice(0,16) + "</td><td>" + esc((r.last_error||"").slice(0,120)) + "</td></tr>";
-  } else if (section === "memory") {
-    html += "<tr><th>Key</th><th>Value</th><th>Category</th><th>Updated</th></tr>";
-    for (const m of data) html += "<tr><td>" + esc(m.memory_key) + "</td><td>" + esc(m.memory_value).slice(0,200) + "</td><td>" + esc(m.category) + "</td><td>" + esc(m.updated_at).replace("T"," ").slice(0,16) + "</td></tr>";
-  } else if (section === "goals") {
-    html += "<tr><th>Goal</th><th>Priority</th><th>Target</th><th>Status</th></tr>";
-    for (const g of data) html += "<tr><td>" + esc(g.title) + "</td><td>" + esc(g.priority) + "</td><td>" + esc(g.target_date || "—") + "</td><td>" + statusBadge(g.status) + "</td></tr>";
-  } else if (section === "tasks") {
-    html += "<tr><th>Task</th><th>Due</th><th>Status</th></tr>";
-    for (const t of data) html += "<tr><td>" + esc(t.title) + "</td><td>" + esc(t.due_at ? t.due_at.replace("T"," ").slice(0,16) : "—") + "</td><td>" + statusBadge(t.status) + "</td></tr>";
-  } else if (section === "knowledge") {
-    html += "<tr><th>Title</th><th>Type</th><th>Updated</th></tr>";
-    for (const k of data) html += "<tr><td>" + esc(k.title) + "</td><td>" + esc(k.source_type) + "</td><td>" + esc(k.updated_at).replace("T"," ").slice(0,16) + "</td></tr>";
-  } else if (section === "research") {
-    html += "<tr><th>Topic</th><th>Status</th><th>Created</th></tr>";
-    for (const r of data) html += "<tr><td>" + esc(r.topic) + "</td><td>" + statusBadge(r.status) + "</td><td>" + esc(r.created_at).replace("T"," ").slice(0,16) + "</td></tr>";
-  } else if (section === "usage") {
-    html += "<tr><th>Day</th><th>Purpose</th><th>Model</th><th>Prompt tokens</th><th>Completion tokens</th></tr>";
-    for (const u of (data.dailyUsage || [])) html += "<tr><td>" + esc(u.day) + "</td><td>" + esc(u.purpose) + "</td><td>" + esc(u.model) + "</td><td>" + esc(u.prompt_tokens) + "</td><td>" + esc(u.completion_tokens) + "</td></tr>";
-    html += "</table></div><p class=\"note\">" + esc(data.costNote || "") + "</p>"; root.innerHTML = html; return;
+    content.innerHTML = html;
+    bindSection();
+  } catch (error) {
+    if (error.unauthorized) {
+      content.innerHTML = '<div class="err">Session expired. Generate a new link with /dashboard in chat.</div>';
+      return;
+    }
+    content.innerHTML = '<div class="err">Could not load this section: ' + esc(error.message) + '</div>';
   }
-  html += "</table></div>";
-  root.innerHTML = html;
 }
-renderNav();
-// Event delegation for the plan action buttons (no inline handlers).
-document.addEventListener("click", event => {
-  const button = event.target.closest("button[data-plan]");
-  if (button) action(button.dataset.plan, button.dataset.action);
+function bindSection(){
+  const pagerPrev = document.getElementById("prevPage");
+  if (pagerPrev) pagerPrev.onclick = () => { if (page > 1) { page -= 1; load(); } };
+  const pagerNext = document.getElementById("nextPage");
+  if (pagerNext) pagerNext.onclick = () => { page += 1; load(); };
+
+  const addKeyForm = document.getElementById("addKeyForm");
+  if (addKeyForm) addKeyForm.onsubmit = async event => {
+    event.preventDefault();
+    const result = await post("ai/keys", {
+      providerId: document.getElementById("kProvider").value,
+      name: document.getElementById("kName").value,
+      apiKey: document.getElementById("kKey").value,
+      defaultModel: document.getElementById("kModel").value || null,
+      priority: Number(document.getElementById("kPriority").value) || 100,
+      testNow: document.getElementById("kTest").value === "yes"
+    });
+    if (result) {
+      document.getElementById("kKey").value = "";
+      toast(result.message || "Key stored (encrypted).");
+      load();
+    }
+  };
+
+  const addPlanForm = document.getElementById("addPlanForm");
+  if (addPlanForm) addPlanForm.onsubmit = async event => {
+    event.preventDefault();
+    const kind = document.getElementById("pKind").value;
+    let actions;
+    try { actions = JSON.parse(document.getElementById("pActions").value); }
+    catch { toast("The actions list is not valid JSON.", true); return; }
+    const trigger = { kind, timezone: document.getElementById("pTz").value };
+    if (kind === "once") { trigger.runAt = document.getElementById("pDate").value + "T" + document.getElementById("pTime").value; }
+    else { trigger.time = document.getElementById("pTime").value; }
+    const result = await post("automations/create", {
+      title: document.getElementById("pTitle").value,
+      description: document.getElementById("pDesc").value,
+      trigger, actions
+    });
+    if (result) { toast(result.message); load(); }
+  };
+
+  const researchForm = document.getElementById("researchForm");
+  if (researchForm) researchForm.onsubmit = async event => {
+    event.preventDefault();
+    const result = await post("research/start", { topic: document.getElementById("rTopic").value });
+    if (result) { toast(result.message); document.getElementById("rTopic").value = ""; }
+  };
+
+  const settingsFormEl = document.getElementById("settingsForm");
+  if (settingsFormEl) settingsFormEl.onsubmit = async event => {
+    event.preventDefault();
+    const updates = {};
+    const map = { sMorning: "morning_briefing_time", sEvening: "evening_summary_time", sTz: "timezone", sProactive: "proactive_agent" };
+    for (const [field, key] of Object.entries(map)) {
+      const value = document.getElementById(field).value.trim();
+      if (value) updates[key] = value;
+    }
+    const result = await post("settings", { updates });
+    if (result) { toast("Settings saved."); load(); }
+  };
+
+  const routingFormEl = document.getElementById("routingForm");
+  if (routingFormEl) routingFormEl.onsubmit = async event => {
+    event.preventDefault();
+    const soft = document.getElementById("softLimit").value;
+    const hard = document.getElementById("hardLimit").value;
+    const result = await post("ai/routing", {
+      autoRotationEnabled: document.getElementById("rotSwitch").value === "on",
+      strategy: document.getElementById("rotStrategy").value,
+      dailySoftTokenLimit: soft ? Number(soft) : null,
+      dailyHardTokenLimit: hard ? Number(hard) : null
+    });
+    if (result) { toast("Routing configuration saved."); load(); }
+  };
+
+  const prefsFormEl = document.getElementById("prefsForm");
+  if (prefsFormEl) prefsFormEl.onsubmit = async event => {
+    event.preventDefault();
+    let allOk = true;
+    for (const select of prefsFormEl.querySelectorAll("select[data-category]")) {
+      const result = await post("alerts/preferences", {
+        category: select.dataset.category,
+        enabled: select.value === "on"
+      });
+      if (!result) allOk = false;
+    }
+    if (allOk) toast("Notification preferences saved.");
+  };
+}
+
+// ---------------------------- action delegation ----------------------------
+document.addEventListener("click", async event => {
+  const button = event.target.closest("button[data-act], button[data-section]");
+  if (!button) return;
+
+  if (button.dataset.section) {
+    current = button.dataset.section;
+    page = 1;
+    renderNav();
+    load();
+    return;
+  }
+
+  const id = button.dataset.id;
+  switch (button.dataset.act) {
+    case "approve": case "reject": case "pause": case "cancel": {
+      if (button.dataset.act === "cancel" &&
+          !confirmDialog("Cancel this automation permanently? The schedule stops immediately.")) return;
+      const result = await post("action", { action: button.dataset.act, planId: id });
+      if (result) { toast(result.message); load(); }
+      break;
+    }
+    case "duplicate": {
+      const result = await post("automations/duplicate", { planId: id });
+      if (result) { toast(result.message); load(); }
+      break;
+    }
+    case "test": {
+      toast("Testing key (one cheap request)…");
+      const result = await post("ai/keys/test", { credentialId: id });
+      if (result) { toast("Test result: " + result.label); load(); }
+      break;
+    }
+    case "enable": {
+      const result = await post("ai/keys/status", { credentialId: id, status: "enable" });
+      if (result) { toast("Key enabled."); load(); }
+      break;
+    }
+    case "disable": {
+      if (!confirmDialog("Disable this key? It will no longer be selected for AI requests.")) return;
+      const result = await post("ai/keys/status", { credentialId: id, status: "disable", confirm: true });
+      if (result) { toast("Key disabled."); load(); }
+      break;
+    }
+    case "delete": {
+      if (!confirmDialog("Delete this API key permanently? It can never be recovered or displayed again.")) return;
+      const result = await post("ai/keys/delete", { credentialId: id, confirm: true });
+      if (result) { toast(result.message); load(); }
+      break;
+    }
+    case "revoke-sessions": {
+      if (!confirmDialog("Revoke all dashboard sessions (including this one)? You will need a new /dashboard link.")) return;
+      const result = await post("security/revoke-sessions", {});
+      if (result) { toast(result.message); setTimeout(() => location.reload(), 1200); }
+      break;
+    }
+    case "backup-run": {
+      if (!confirmDialog("Create and verify a backup now?")) return;
+      toast("Creating backup…");
+      const result = await post("backup/run", {});
+      if (result) { toast("Backup completed and verified (" + Math.round(result.sizeBytes / 1024) + " KB)."); load(); }
+      break;
+    }
+  }
 });
+document.getElementById("refreshBtn").onclick = () => load();
+document.getElementById("globalHealth").onclick = async () => {
+  try {
+    const response = await fetch("/health");
+    const data = await response.json();
+    const h = document.getElementById("globalHealth");
+    h.textContent = "● health: " + (data.ok ? "ok" : "degraded");
+    h.style.color = data.ok ? "var(--ok)" : "var(--bad)";
+  } catch {
+    document.getElementById("globalHealth").textContent = "● health: unreachable";
+  }
+};
+document.getElementById("globalHealth").click();
+
+nav.addEventListener("keydown", event => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    const buttons = [...nav.children];
+    const index = buttons.indexOf(document.activeElement);
+    if (index >= 0) {
+      event.preventDefault();
+      buttons[(index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length].focus();
+    }
+  }
+});
+renderNav();
 load();
 </script>
 </body>
@@ -6715,16 +8495,15 @@ load();
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Personal Automation Hub — Dashboard</title>
 <style>
-body{font-family:system-ui,sans-serif;background:#0f1420;color:#e8ecf4;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:1rem;}
-.card{max-width:34rem;background:#171e2e;border-radius:.8rem;padding:2rem;line-height:1.6;}
-a{color:#4f8cff;}
+body{font-family:system-ui,sans-serif;background:#0e131f;color:#e8ecf4;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:1rem;}
+.card{max-width:34rem;background:#161d2e;border-radius:.8rem;padding:2rem;line-height:1.6;}
 </style>
 </head>
 <body>
 <div class="card">
 <h1>Personal Automation Hub</h1>
-<p>This dashboard requires a private session link.</p>
-<p>Open Telegram, send <b>/dashboard</b> to your hub bot, and open the link it replies with.</p>
+<p>This control center requires a private session link.</p>
+<p>Open Telegram (or WhatsApp), send <b>/dashboard</b> to your hub bot, and open the link it replies with. The link exchanges for a short-lived secure session cookie automatically.</p>
 <p>Session links expire after 7 days and can be regenerated anytime — generating a new one invalidates the previous link.</p>
 </div>
 </body>
@@ -7104,6 +8883,1590 @@ async function handleMemoryFeedback(env, chatId, chatKey, userText, identity) {
 }
 
 // =====================================================================
+// V5 — AI PROVIDER CONTROL CENTER
+// =====================================================================
+//
+// Multiple providers, dashboard-managed API keys encrypted at rest
+// (AES-256-GCM with the AI_CREDENTIAL_ENCRYPTION_KEY Worker secret),
+// health-aware automatic key rotation with priority + round-robin,
+// provider failover that respects quotas, usage attribution, alerts
+// and audit. The existing GROQ_API_KEY secret keeps working as the
+// legacy fallback credential — no redeploy needed to add a key.
+
+// ---------------------------------------------------------------------
+// Micro-caches (per isolate, short TTL).
+//   - moduleCache: process-global values (nothing user-specific).
+//   - envCache: values derived from a specific environment (routing
+//     config, providers, usage counters). Keyed by the env object via
+//     WeakMap so different configurations never contaminate each other.
+// ---------------------------------------------------------------------
+const moduleCache = new Map();
+const envCache = new WeakMap();
+
+function cacheGet(key) {
+  const entry = moduleCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expires <= Date.now()) {
+    moduleCache.delete(key);
+    return undefined;
+  }
+  return entry.value;
+}
+
+function cacheSet(key, value, ttlMs) {
+  // Bound the cache so it can never grow without limit.
+  if (moduleCache.size > 200) {
+    const oldest = moduleCache.keys().next().value;
+    moduleCache.delete(oldest);
+  }
+  moduleCache.set(key, { value, expires: Date.now() + ttlMs });
+}
+
+function envCacheGet(env, key) {
+  const store = envCache.get(env);
+  if (!store) return undefined;
+  const entry = store.get(key);
+  if (!entry) return undefined;
+  if (entry.expires <= Date.now()) {
+    store.delete(key);
+    return undefined;
+  }
+  return entry.value;
+}
+
+function envCacheSet(env, key, value, ttlMs) {
+  let store = envCache.get(env);
+  if (!store) {
+    store = new Map();
+    envCache.set(env, store);
+  }
+  if (store.size > 50) {
+    const oldest = store.keys().next().value;
+    store.delete(oldest);
+  }
+  store.set(key, { value, expires: Date.now() + ttlMs });
+}
+
+function envCacheDelete(env, key) {
+  const store = envCache.get(env);
+  if (store) store.delete(key);
+}
+
+// ---------------------------------------------------------------------
+// Credential encryption (AES-256-GCM, versioned envelope)
+// ---------------------------------------------------------------------
+//
+// Envelope format: "v1:<base64(iv)>:<base64(ciphertext+tag)>".
+// The AES key is derived from the AI_CREDENTIAL_ENCRYPTION_KEY Worker
+// secret (SHA-256 → 256-bit key). Plaintext keys are never written to
+// D1, never logged, never returned by any API. If the secret is
+// missing the credential system fails closed: adding keys is refused
+// and stored keys cannot be decrypted (the legacy GROQ_API_KEY path
+// still works because it is a Worker secret, not a stored credential).
+
+const ENCRYPTION_ENVELOPE_PATTERN = /^v1:([A-Za-z0-9+/=]+):([A-Za-z0-9+/=]+)$/;
+const encryptionKeyCache = new Map();
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (const byte of new Uint8Array(bytes)) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function isEncryptionConfigured(env) {
+  return typeof env.AI_CREDENTIAL_ENCRYPTION_KEY === "string" &&
+    env.AI_CREDENTIAL_ENCRYPTION_KEY.length >= 16;
+}
+
+/** Derives (and caches per isolate) the AES-GCM key from the secret. */
+async function getCredentialEncryptionKey(env) {
+  if (!isEncryptionConfigured(env)) return null;
+
+  const secret = env.AI_CREDENTIAL_ENCRYPTION_KEY;
+  let key = encryptionKeyCache.get(secret);
+  if (key) return key;
+
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(secret)
+  );
+  key = await crypto.subtle.importKey("raw", digest, "AES-GCM", false, [
+    "encrypt", "decrypt"
+  ]);
+  encryptionKeyCache.set(secret, key);
+  return key;
+}
+
+async function encryptSecret(env, plaintext) {
+  const key = await getCredentialEncryptionKey(env);
+  if (!key) {
+    throw new Error("AI_CREDENTIAL_ENCRYPTION_KEY is not configured");
+  }
+
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    new TextEncoder().encode(plaintext)
+  );
+
+  // Versioned envelope so the scheme can be rotated safely later.
+  return `v1:${bytesToBase64(iv)}:${bytesToBase64(ciphertext)}`;
+}
+
+async function decryptSecret(env, envelope) {
+  const match = typeof envelope === "string" ? envelope.match(ENCRYPTION_ENVELOPE_PATTERN) : null;
+  if (!match) {
+    throw new Error("unsupported credential envelope");
+  }
+
+  const key = await getCredentialEncryptionKey(env);
+  if (!key) {
+    throw new Error("AI_CREDENTIAL_ENCRYPTION_KEY is not configured");
+  }
+
+  const plaintext = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: base64ToBytes(match[1]) },
+    key,
+    base64ToBytes(match[2])
+  );
+  return new TextDecoder().decode(plaintext);
+}
+
+/** Constant, non-reversible display form: `gsk_••••••••7x2p`. */
+function maskApiKey(key) {
+  const value = String(key || "");
+  if (value.length < 12) return "••••••••";
+  return `${value.slice(0, 4)}••••••••${value.slice(-4)}`;
+}
+
+// ---------------------------------------------------------------------
+// Providers and routing configuration (cached briefly)
+// ---------------------------------------------------------------------
+
+async function getProviderById(env, providerId) {
+  try {
+    return await env.DB.prepare(
+      "SELECT * FROM ai_providers WHERE id = ?"
+    ).bind(String(providerId)).first();
+  } catch (error) {
+    logError("providers.lookup", error, { providerId });
+    return null;
+  }
+}
+
+async function listProviders(env) {
+  const cached = envCacheGet(env, "ai:providers");
+  if (cached) return cached;
+  const rows = await env.DB.prepare(
+    "SELECT id, display_name, base_url, status, last_checked_at FROM ai_providers ORDER BY id"
+  ).all();
+  const providers = rows.results || [];
+  envCacheSet(env, "ai:providers", providers, 5000);
+  return providers;
+}
+
+const DEFAULT_ROUTING_CONFIG = Object.freeze({
+  autoRotationEnabled: true,
+  strategy: "priority-rr",
+  dailySoftTokenLimit: null,
+  dailyHardTokenLimit: null
+});
+
+async function getRoutingConfig(env) {
+  try {
+    const cached = envCacheGet(env, "ai:routing");
+    if (cached) return cached;
+
+    const row = await env.DB.prepare(
+      "SELECT * FROM ai_routing_config WHERE id = 'global'"
+    ).first();
+
+    const config = row
+      ? {
+          autoRotationEnabled: row.auto_rotation_enabled === 1,
+          strategy: row.strategy === "strict-priority" ? "strict-priority" : "priority-rr",
+          dailySoftTokenLimit: row.daily_soft_token_limit ?? null,
+          dailyHardTokenLimit: row.daily_hard_token_limit ?? null
+        }
+      : { ...DEFAULT_ROUTING_CONFIG };
+    envCacheSet(env, "ai:routing", config, 5000);
+    return config;
+  } catch (error) {
+    logError("routing.config", error);
+    return { ...DEFAULT_ROUTING_CONFIG };
+  }
+}
+
+async function updateRoutingConfig(env, updates) {
+  const current = await getRoutingConfig(env);
+  const next = {
+    autoRotationEnabled: typeof updates.autoRotationEnabled === "boolean"
+      ? updates.autoRotationEnabled
+      : current.autoRotationEnabled,
+    strategy: ["priority-rr", "strict-priority"].includes(updates.strategy)
+      ? updates.strategy
+      : current.strategy,
+    dailySoftTokenLimit: Number.isInteger(updates.dailySoftTokenLimit) && updates.dailySoftTokenLimit > 0
+      ? updates.dailySoftTokenLimit
+      : (updates.dailySoftTokenLimit === null ? null : current.dailySoftTokenLimit),
+    dailyHardTokenLimit: Number.isInteger(updates.dailyHardTokenLimit) && updates.dailyHardTokenLimit > 0
+      ? updates.dailyHardTokenLimit
+      : (updates.dailyHardTokenLimit === null ? null : current.dailyHardTokenLimit)
+  };
+
+  await env.DB.prepare(
+    `UPDATE ai_routing_config
+     SET auto_rotation_enabled = ?, strategy = ?,
+         daily_soft_token_limit = ?, daily_hard_token_limit = ?, updated_at = ?
+     WHERE id = 'global'`
+  ).bind(
+    next.autoRotationEnabled ? 1 : 0,
+    next.strategy,
+    next.dailySoftTokenLimit,
+    next.dailyHardTokenLimit,
+    nowIso()
+  ).run();
+
+  envCacheDelete(env, "ai:routing");
+  await credentialAudit(env, "dashboard", "routing_config_changed", null, null, {
+    autoRotationEnabled: next.autoRotationEnabled,
+    strategy: next.strategy,
+    dailySoftTokenLimit: next.dailySoftTokenLimit,
+    dailyHardTokenLimit: next.dailyHardTokenLimit
+  });
+  return next;
+}
+
+// ---------------------------------------------------------------------
+// Audit trail (no sensitive values, ever)
+// ---------------------------------------------------------------------
+
+async function credentialAudit(env, actor, action, credentialId, providerId, details) {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO ai_provider_audit
+         (id, created_at, actor, action, credential_id, provider_id, details_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      generateId("aud"),
+      nowIso(),
+      actor,
+      action,
+      credentialId || null,
+      providerId || null,
+      JSON.stringify(details || {})
+    ).run();
+  } catch (error) {
+    logError("ai.audit", error, { action });
+  }
+}
+
+async function recordFailover(env, fromCredentialId, toCredentialId, providerId, reason) {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO ai_provider_failovers
+         (id, created_at, from_credential_id, to_credential_id, provider_id, reason)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).bind(generateId("fao"), nowIso(), fromCredentialId, toCredentialId, providerId, reason.slice(0, 200)).run();
+  } catch (error) {
+    logError("ai.failover.record", error);
+  }
+}
+
+// ---------------------------------------------------------------------
+// Operator authorization (management of API keys is sensitive)
+// ---------------------------------------------------------------------
+//
+// AI_OPERATOR_USER_IDS (optional Worker var): comma-separated
+// "<platform>:<platform_user_id>" entries, e.g.
+// "telegram:123456789,whatsapp:919999999999". When unset, any
+// authenticated dashboard session may manage keys (single-user
+// default — documented in SECURITY.md).
+
+function parseOperatorIds(env) {
+  return String(env.AI_OPERATOR_USER_IDS || "")
+    .split(",")
+    .map(entry => entry.trim())
+    .filter(Boolean)
+    .map(entry => {
+      const [platform, ...rest] = entry.split(":");
+      return { platform, platformUserId: rest.join(":") };
+    });
+}
+
+function isOperator(env, identity) {
+  const operators = parseOperatorIds(env);
+  if (!operators.length) return true; // single-user default
+  return operators.some(operator =>
+    operator.platform === identity.platform &&
+    operator.platformUserId === identity.platformUserId
+  );
+}
+
+// ---------------------------------------------------------------------
+// Credential CRUD
+// ---------------------------------------------------------------------
+
+const CREDENTIAL_NAME_PATTERN = /^[\w .:-]{1,60}$/;
+const MODEL_NAME_PATTERN = /^[A-Za-z0-9._/-]{1,120}$/;
+
+function validateCredentialInput(input) {
+  const errors = [];
+
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  if (!CREDENTIAL_NAME_PATTERN.test(name)) {
+    errors.push("Name is required (1-60 characters, letters/digits/space .:-_).");
+  }
+
+  const apiKey = typeof input.apiKey === "string" ? input.apiKey : "";
+  if (apiKey.length < 8 || apiKey.length > 500 || /\s/.test(apiKey) || /[\u0000-\u001f]/.test(apiKey)) {
+    errors.push("API key must be 8-500 characters without whitespace or control characters.");
+  }
+
+  const priority = input.priority === undefined || input.priority === null ? 100 : input.priority;
+  if (!Number.isInteger(priority) || priority < 0 || priority > 1000) {
+    errors.push("Priority must be an integer between 0 (highest) and 1000.");
+  }
+
+  const defaultModel = typeof input.defaultModel === "string" && input.defaultModel.trim()
+    ? input.defaultModel.trim()
+    : null;
+  if (defaultModel && !MODEL_NAME_PATTERN.test(defaultModel)) {
+    errors.push("Default model looks invalid.");
+  }
+
+  return { errors, name, apiKey, priority, defaultModel };
+}
+
+/** Public (safe) representation of a credential — never the key. */
+function credentialPublicView(row) {
+  return {
+    id: row.id,
+    providerId: row.provider_id,
+    name: row.name,
+    maskedHint: row.masked_hint,
+    defaultModel: row.default_model,
+    priority: row.priority,
+    enabled: row.enabled === 1,
+    status: row.status,
+    rateLimitedUntil: row.rate_limit_reset_at,
+    lastUsedAt: row.last_used_at,
+    lastTestedAt: row.last_tested_at,
+    lastError: row.last_error,
+    requestCount: row.request_count,
+    errorCount: row.error_count,
+    avgLatencyMs: row.avg_latency_ms,
+    createdAt: row.created_at
+  };
+}
+
+async function addCredential(env, input, actor) {
+  // Fail closed: without the encryption secret no key is ever stored.
+  if (!isEncryptionConfigured(env)) {
+    return {
+      ok: false,
+      error: "Credential encryption is not configured. Set the AI_CREDENTIAL_ENCRYPTION_KEY Worker secret first (see DEPLOYMENT.md). No key was stored."
+    };
+  }
+
+  const provider = await getProviderById(env, input.providerId);
+  if (!provider || !/^https:\/\//.test(provider.base_url)) {
+    return { ok: false, error: "Unknown provider." };
+  }
+
+  const { errors, name, apiKey, priority, defaultModel } = validateCredentialInput(input);
+  if (errors.length) return { ok: false, error: errors.join(" ") };
+
+  const credentialId = generateId("crd");
+  const now = nowIso();
+
+  try {
+    await env.DB.prepare(
+      `INSERT INTO ai_api_credentials
+         (id, provider_id, name, masked_hint, encrypted_key, default_model,
+          priority, enabled, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'untested', ?, ?)`
+    ).bind(
+      credentialId,
+      provider.id,
+      name,
+      maskApiKey(apiKey),
+      await encryptSecret(env, apiKey),
+      defaultModel,
+      priority,
+      input.enabled === false ? 0 : 1,
+      now,
+      now
+    ).run();
+  } catch (error) {
+    logError("ai.key.add", error, { providerId: provider.id });
+    return { ok: false, error: "The key could not be stored. Nothing was saved." };
+  }
+
+  await credentialAudit(env, actor, "key_added", credentialId, provider.id, {
+    name,
+    priority,
+    masked: maskApiKey(apiKey)
+  });
+
+  return { ok: true, credentialId };
+}
+
+async function loadCredential(env, credentialId) {
+  if (!credentialId || typeof credentialId !== "string" || credentialId.length > 80) return null;
+  return env.DB.prepare(
+    "SELECT * FROM ai_api_credentials WHERE id = ?"
+  ).bind(credentialId).first();
+}
+
+async function renameCredential(env, credentialId, updates, actor) {
+  const credential = await loadCredential(env, credentialId);
+  if (!credential) return { ok: false, error: "Key not found." };
+
+  const next = {};
+  if (updates.name !== undefined) {
+    if (!CREDENTIAL_NAME_PATTERN.test(String(updates.name).trim())) {
+      return { ok: false, error: "Invalid name." };
+    }
+    next.name = String(updates.name).trim();
+  }
+  if (updates.priority !== undefined) {
+    if (!Number.isInteger(updates.priority) || updates.priority < 0 || updates.priority > 1000) {
+      return { ok: false, error: "Priority must be 0-1000." };
+    }
+    next.priority = updates.priority;
+  }
+  if (updates.defaultModel !== undefined) {
+    const model = updates.defaultModel === null || updates.defaultModel === ""
+      ? null
+      : String(updates.defaultModel).trim();
+    if (model && !MODEL_NAME_PATTERN.test(model)) {
+      return { ok: false, error: "Invalid model name." };
+    }
+    next.default_model = model;
+  }
+
+  if (!Object.keys(next).length) return { ok: false, error: "Nothing to update." };
+
+  await env.DB.prepare(
+    `UPDATE ai_api_credentials
+     SET name = COALESCE(?, name), priority = COALESCE(?, priority),
+         default_model = COALESCE(?, default_model), updated_at = ?
+     WHERE id = ?`
+  ).bind(next.name ?? null, next.priority ?? null, next.default_model ?? null, nowIso(), credentialId).run();
+
+  await credentialAudit(env, actor, "key_updated", credentialId, credential.provider_id, {
+    fields: Object.keys(next)
+  });
+  return { ok: true };
+}
+
+/** enable / disable / quarantine transitions (validated, audited). */
+async function setCredentialStatus(env, credentialId, action, actor) {
+  const credential = await loadCredential(env, credentialId);
+  if (!credential) return { ok: false, error: "Key not found." };
+
+  const transitions = {
+    enable: { enabled: 1, status: credential.status === "quarantined" ? "untested" : credential.status },
+    disable: { enabled: 0, status: credential.status },
+    quarantine: { enabled: credential.enabled, status: "quarantined" },
+    // Quarantine lift: an explicit test re-validates the key.
+    unquarantine: { enabled: credential.enabled, status: "untested" }
+  };
+
+  const transition = transitions[action];
+  if (!transition) return { ok: false, error: "Unknown status action." };
+
+  await env.DB.prepare(
+    "UPDATE ai_api_credentials SET enabled = ?, status = ?, updated_at = ? WHERE id = ?"
+  ).bind(transition.enabled, transition.status, nowIso(), credentialId).run();
+
+  await credentialAudit(env, actor, `key_${action}d`, credentialId, credential.provider_id, {});
+  return { ok: true };
+}
+
+/**
+ * Deleting a key removes the encrypted credential and its selection
+ * eligibility immediately. Non-sensitive audit history is preserved
+ * (credential ids remain, but no key material ever existed in it).
+ */
+async function deleteCredential(env, credentialId, actor) {
+  const credential = await loadCredential(env, credentialId);
+  if (!credential) return { ok: false, error: "Key not found." };
+
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM ai_api_credentials WHERE id = ?").bind(credentialId),
+    // Anonymize usage attribution for the deleted credential while
+    // keeping the aggregate metrics intact.
+    env.DB.prepare(
+      "UPDATE ai_usage_events SET credential_id = NULL WHERE credential_id = ?"
+    ).bind(credentialId)
+  ]);
+
+  await credentialAudit(env, actor, "key_deleted", null, credential.provider_id, {
+    deletedCredentialId: credentialId,
+    name: credential.name
+  });
+
+  return { ok: true, message: `Key "${credential.name}" deleted. It can no longer be selected.` };
+}
+
+// ---------------------------------------------------------------------
+// Key testing — minimal cost: GET /models, never a generation call
+// ---------------------------------------------------------------------
+
+const KEY_TEST_TIMEOUT_MS = 10000;
+const RATE_LIMIT_DEFAULT_COOLDOWN_MS = 60000;
+
+/** Maps an HTTP outcome to a test result label. */
+function keyTestResultLabel(status) {
+  return {
+    valid: "Valid",
+    invalid: "Invalid",
+    rate_limited: "Rate limited",
+    provider_unavailable: "Provider unavailable",
+    model_unavailable: "Model unavailable",
+    timeout: "Timeout",
+    unknown: "Unknown"
+  }[status] || "Unknown";
+}
+
+async function testCredential(env, credentialId, actor) {
+  const credential = await loadCredential(env, credentialId);
+  if (!credential) return { ok: false, error: "Key not found." };
+
+  if (!isEncryptionConfigured(env)) {
+    return { ok: false, error: "Credential encryption is not configured; stored keys cannot be tested." };
+  }
+
+  let apiKey;
+  try {
+    apiKey = await decryptSecret(env, credential.encrypted_key);
+  } catch (error) {
+    logError("ai.key.decrypt", error, { credentialId });
+    return { ok: false, error: "The stored key could not be decrypted (encryption key changed?)." };
+  }
+
+  const provider = await getProviderById(env, credential.provider_id);
+  if (!provider) return { ok: false, error: "Provider not found." };
+
+  const startedAt = Date.now();
+  let result = "unknown";
+  let sanitizedError = null;
+  let models = null;
+  let rateLimitResetAt = null;
+
+  try {
+    const response = await fetchWithTimeout(`${provider.base_url.replace(/\/$/, "")}/models`, {
+      method: "GET",
+      headers: { "Authorization": `Bearer ${apiKey}` }
+    }, KEY_TEST_TIMEOUT_MS);
+
+    const latencyMs = Date.now() - startedAt;
+
+    if (response.status === 401 || response.status === 403) {
+      result = "invalid";
+      sanitizedError = "Authentication failed (invalid credential)";
+    } else if (response.status === 429) {
+      result = "rate_limited";
+      sanitizedError = "Rate limited during test";
+      rateLimitResetAt = rateLimitResetFromResponse(response);
+    } else if (response.status >= 500) {
+      result = "provider_unavailable";
+      sanitizedError = `Provider responded with ${response.status}`;
+    } else if (response.ok) {
+      const data = await response.json().catch(() => null);
+      models = Array.isArray(data?.data)
+        ? data.data.map(entry => entry.id).filter(id => typeof id === "string")
+        : [];
+      if (credential.default_model && models.length && !models.includes(credential.default_model)) {
+        result = "model_unavailable";
+        sanitizedError = `Model "${credential.default_model}" is not available for this key`;
+      } else {
+        result = "valid";
+      }
+    } else {
+      result = "unknown";
+      sanitizedError = `Provider responded with ${response.status}`;
+    }
+
+    await applyKeyTestResult(env, credential, provider, {
+      result, latencyMs, sanitizedError, rateLimitResetAt, models
+    });
+  } catch (error) {
+    const latencyMs = Date.now() - startedAt;
+    result = error?.name === "TimeoutError" || /aborted|timeout/i.test(String(error?.message))
+      ? "timeout"
+      : "provider_unavailable";
+    sanitizedError = "Provider unreachable";
+    await applyKeyTestResult(env, credential, provider, {
+      result, latencyMs, sanitizedError, rateLimitResetAt: null, models: null
+    });
+  }
+
+  await credentialAudit(env, actor, "key_tested", credential.id, credential.provider_id, {
+    result,
+    latencyMs: Date.now() - startedAt
+  });
+
+  if (result === "invalid") {
+    await raiseAlert(env, "key_invalid", "critical",
+      `API key "${credential.name}" (${provider.display_name}) failed authentication and was marked invalid.`,
+      { credentialId: credential.id, providerId: provider.id },
+      `key-invalid:${credential.id}`);
+  } else if (result === "provider_unavailable") {
+    await raiseAlert(env, "provider_unavailable", "warning",
+      `Provider ${provider.display_name} was unreachable during a key test.`,
+      { providerId: provider.id },
+      `provider-down:${provider.id}:${new Date().toISOString().slice(0, 10)}`);
+  } else if (result === "rate_limited") {
+    await raiseAlert(env, "rate_limited", "warning",
+      `API key "${credential.name}" hit a rate limit during testing; cooling down.`,
+      { credentialId: credential.id },
+      `key-ratelimit:${credential.id}:${new Date().toISOString().slice(0, 10)}`);
+  }
+
+  return { ok: true, result, label: keyTestResultLabel(result) };
+}
+
+function rateLimitResetFromResponse(response) {
+  const retryAfter = Number(response.headers.get("Retry-After"));
+  if (Number.isFinite(retryAfter) && retryAfter > 0) {
+    return new Date(Date.now() + retryAfter * 1000).toISOString();
+  }
+  // Some providers expose a unix-epoch reset header.
+  const resetEpoch = Number(response.headers.get("x-ratelimit-reset-requests") ||
+    response.headers.get("x-ratelimit-reset-tokens"));
+  if (Number.isFinite(resetEpoch) && resetEpoch > Date.now() / 1000 && resetEpoch < 1e12) {
+    return new Date(resetEpoch * 1000).toISOString();
+  }
+  return new Date(Date.now() + RATE_LIMIT_DEFAULT_COOLDOWN_MS).toISOString();
+}
+
+async function applyKeyTestResult(env, credential, provider, { result, latencyMs, sanitizedError, rateLimitResetAt, models }) {
+  const updates = {
+    last_tested_at: nowIso(),
+    last_error: sanitizedError,
+    avg_latency_ms: latencyMs,
+    rate_limit_reset_at: rateLimitResetAt
+  };
+
+  if (result === "valid") {
+    updates.status = "valid";
+    updates.consecutive_failures = 0;
+    updates.last_error = null;
+    updates.rate_limit_reset_at = null;
+  } else if (result === "invalid") {
+    updates.status = "invalid";
+    updates.error_count = credential.error_count + 1;
+  } else if (result === "model_unavailable") {
+    // The key authenticates; only the configured model is missing.
+    updates.status = "valid";
+  } else if (result === "timeout" || result === "provider_unavailable") {
+    updates.consecutive_failures = credential.consecutive_failures + 1;
+    if (credential.consecutive_failures + 1 >= 5 && credential.status !== "quarantined") {
+      updates.status = "quarantined";
+      await raiseAlert(env, "key_quarantined", "warning",
+        `API key "${credential.name}" was auto-quarantined after repeated failures.`,
+        { credentialId: credential.id },
+        `key-quarantined:${credential.id}`);
+    }
+  }
+
+  const setClause = Object.keys(updates).map(key => `${key} = ?`).join(", ");
+  await env.DB.prepare(
+    `UPDATE ai_api_credentials SET ${setClause}, updated_at = ? WHERE id = ?`
+  ).bind(...Object.values(updates), nowIso(), credential.id).run();
+
+  // Provider status reflects the test outcome (ok / down / degraded).
+  const providerStatus = result === "valid" || result === "model_unavailable"
+    ? "ok"
+    : result === "rate_limited"
+      ? "degraded"
+      : result === "invalid"
+        ? "ok" // The provider is fine; this key is not.
+        : "down";
+  await env.DB.prepare(
+    "UPDATE ai_providers SET status = ?, last_checked_at = ? WHERE id = ?"
+  ).bind(providerStatus, nowIso(), provider.id).run().catch(() => {});
+  envCacheDelete(env, "ai:providers");
+
+  // Model catalog (best effort, bounded).
+  if (Array.isArray(models) && models.length) {
+    const values = models.slice(0, 100).map(model => `(?, ?, ?)`);
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO ai_model_catalog (provider_id, model, seen_at) VALUES ${values.join(",")}`
+    ).bind(...models.slice(0, 100).flatMap(model => [provider.id, model, nowIso()])).run().catch(() => {});
+  }
+}
+
+/** Tests every enabled key. Deliberately bounded: no parallelism. */
+async function testAllEnabledCredentials(env, actor) {
+  const rows = await env.DB.prepare(
+    "SELECT id FROM ai_api_credentials WHERE enabled = 1 ORDER BY priority ASC"
+  ).all();
+
+  const results = [];
+  for (const row of rows.results || []) {
+    const test = await testCredential(env, row.id, actor);
+    results.push({ credentialId: row.id, ok: test.ok, result: test.result, label: test.label });
+  }
+  return results;
+}
+
+// ---------------------------------------------------------------------
+// Intelligent routing (automatic key rotation)
+// ---------------------------------------------------------------------
+
+/**
+ * Atomically claims the best eligible credential. One conditional
+ * UPDATE with a subquery and RETURNING: two concurrent requests can
+ * never claim the same row unnoticed, and the claim itself records
+ * the selection (request_count + last_used_at) — no read-modify-write
+ * race, no duplicate queries.
+ *
+ * Eligibility: enabled, status valid or untested (never invalid or
+ * quarantined), rate-limit cooldown expired, provider not excluded.
+ * Ordering: priority first, then least-recently-used (round-robin
+ * within a priority tier), then least-used, then id for determinism.
+ */
+async function selectCredential(env, { excludeIds = [], excludeProviders = [], providerId = null } = {}) {
+  const excludeIdList = excludeIds.filter(id => typeof id === "string");
+  const excludeProviderList = excludeProviders.filter(id => typeof id === "string");
+
+  // Rotation switch + strategy: round-robin only when automatic
+  // rotation is ON and the strategy allows it (priority-rr). With
+  // rotation OFF or strict-priority, the best key is reused until it
+  // becomes ineligible — never rotated blindly.
+  let roundRobin = true;
+  try {
+    const config = await getRoutingConfig(env);
+    roundRobin = config.autoRotationEnabled && config.strategy === "priority-rr";
+  } catch {
+    roundRobin = true;
+  }
+
+  const tiebreak = roundRobin
+    ? "COALESCE(last_used_at, created_at) ASC, request_count ASC, id ASC"
+    : "id ASC";
+
+  try {
+    return await env.DB.prepare(
+      `UPDATE ai_api_credentials
+       SET last_used_at = ?, request_count = request_count + 1
+       WHERE id = (
+         SELECT id FROM ai_api_credentials
+         WHERE enabled = 1
+           AND status IN ('valid', 'untested')
+           AND (rate_limit_reset_at IS NULL OR rate_limit_reset_at <= ?)
+           AND provider_id NOT IN (${excludeProviderList.map(() => "?").join(",") || "''"})
+           ${excludeIdList.length ? `AND id NOT IN (${excludeIdList.map(() => "?").join(",")})` : ""}
+           ${providerId ? "AND provider_id = ?" : ""}
+         ORDER BY priority ASC,
+                  ${tiebreak}
+         LIMIT 1
+       )
+       RETURNING *`
+    ).bind(
+      nowIso(),
+      nowIso(),
+      ...excludeProviderList,
+      ...excludeIdList,
+      ...(providerId ? [providerId] : [])
+    ).first();
+  } catch (error) {
+    logError("router.select", error);
+    return null;
+  }
+}
+
+/** Read-only preview of the next eligible key (no claim). */
+async function previewNextCredential(env) {
+  try {
+    return await env.DB.prepare(
+      `SELECT id, name, provider_id, masked_hint, priority, status
+       FROM ai_api_credentials
+       WHERE enabled = 1 AND status IN ('valid', 'untested')
+         AND (rate_limit_reset_at IS NULL OR rate_limit_reset_at <= ?)
+       ORDER BY priority ASC, COALESCE(last_used_at, created_at) ASC,
+                request_count ASC, id ASC
+       LIMIT 1`
+    ).bind(nowIso()).first();
+  } catch {
+    return null;
+  }
+}
+
+/** Records the outcome of an attempt with a claimed credential. */
+async function recordCredentialResult(env, credential, { ok, result, latencyMs, rateLimitResetAt }) {
+  try {
+    const updates = { avg_latency_ms: latencyMs ?? null };
+    if (ok) {
+      updates.status = "valid";
+      updates.consecutive_failures = 0;
+      updates.last_error = null;
+    } else {
+      updates.error_count = credential.error_count + 1;
+      updates.last_error = ({
+        auth_failed: "Authentication failed",
+        rate_limited: "Rate limited (cooling down)",
+        provider_error: "Provider error",
+        timeout: "Request timed out",
+        network: "Network failure",
+        model_unavailable: "Model unavailable"
+      })[result] || "Request failed";
+
+      if (result === "auth_failed") {
+        updates.status = "invalid";
+      } else if (result === "rate_limited") {
+        updates.rate_limit_reset_at = rateLimitResetAt || new Date(Date.now() + RATE_LIMIT_DEFAULT_COOLDOWN_MS).toISOString();
+      } else {
+        updates.consecutive_failures = credential.consecutive_failures + 1;
+        if (credential.consecutive_failures + 1 >= 5 && credential.status !== "quarantined") {
+          updates.status = "quarantined";
+          await raiseAlert(env, "key_quarantined", "warning",
+            `API key "${credential.name}" was auto-quarantined after repeated failures.`,
+            { credentialId: credential.id },
+            `key-quarantined:${credential.id}`);
+        }
+      }
+    }
+
+    const setClause = Object.keys(updates).map(key => `${key} = ?`).join(", ");
+    await env.DB.prepare(
+      `UPDATE ai_api_credentials SET ${setClause}, updated_at = ? WHERE id = ?`
+    ).bind(...Object.values(updates), nowIso(), credential.id).run();
+  } catch (error) {
+    logError("router.record", error, { credentialId: credential?.id });
+  }
+}
+
+/** One chat-completions call through a claimed credential. */
+async function callProviderChat(env, credential, apiKey, messages, options) {
+  const provider = await getProviderById(env, credential.provider_id);
+  if (!provider) throw Object.assign(new Error("provider_missing"), { kind: "provider_error" });
+
+  const model = options.model ||
+    credential.default_model ||
+    (credential.provider_id === "groq" ? resolveGroqModel(env) : null);
+  if (!model) {
+    throw Object.assign(new Error("no model configured for this key"), { kind: "model_unavailable" });
+  }
+
+  const startedAt = Date.now();
+  let response;
+  try {
+    response = await fetchWithTimeout(`${provider.base_url.replace(/\/$/, "")}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: options.temperature,
+        max_completion_tokens: options.maxCompletionTokens
+      })
+    }, LIMITS.GROQ_TIMEOUT_MS);
+  } catch (error) {
+    throw Object.assign(
+      new Error(/aborted|timeout/i.test(String(error?.message)) ? "timeout" : "network"),
+      { kind: /aborted|timeout/i.test(String(error?.message)) ? "timeout" : "network" }
+    );
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    throw Object.assign(new Error("Authentication failed"), { kind: "auth_failed", status: response.status });
+  }
+  if (response.status === 429) {
+    throw Object.assign(new Error("Rate limited"), {
+      kind: "rate_limited",
+      rateLimitResetAt: rateLimitResetFromResponse(response)
+    });
+  }
+  if (response.status >= 500) {
+    throw Object.assign(new Error(`Provider error ${response.status}`), { kind: "provider_error" });
+  }
+  if (!response.ok) {
+    throw Object.assign(new Error(`Provider error ${response.status}`), { kind: "provider_error" });
+  }
+
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw Object.assign(new Error("Invalid JSON response"), { kind: "provider_error" });
+  }
+
+  const content = data?.choices?.[0]?.message?.content;
+  return {
+    content: typeof content === "string" ? content.trim() : "",
+    usage: data?.usage || null,
+    latencyMs: Date.now() - startedAt,
+    model
+  };
+}
+
+// ---------------------------------------------------------------------
+// Daily token budgets (Phase 23)
+// ---------------------------------------------------------------------
+
+async function getTodayTokenUsage(env) {
+  const cached = envCacheGet(env, "ai:tokens:today");
+  if (cached !== undefined) return cached;
+
+  const dayStart = new Date();
+  dayStart.setUTCHours(0, 0, 0, 0);
+  const row = await env.DB.prepare(
+    "SELECT COALESCE(SUM(total_tokens), 0) AS tokens FROM ai_usage_events WHERE created_at >= ?"
+  ).bind(dayStart.toISOString()).first();
+
+  const tokens = row?.tokens ?? 0;
+  envCacheSet(env, "ai:tokens:today", tokens, 30000);
+  return tokens;
+}
+
+/**
+ * Soft limit: one alert per day. Hard limit: the request is refused
+ * with a friendly message. Both are configurable (dashboard AI Control
+ * Center); null means unlimited.
+ */
+async function checkDailyTokenBudget(env) {
+  const config = await getRoutingConfig(env);
+  if (!config.dailySoftTokenLimit && !config.dailyHardTokenLimit) {
+    return { allowed: true };
+  }
+
+  let used;
+  try {
+    used = await getTodayTokenUsage(env);
+  } catch (error) {
+    logError("budget.usage", error);
+    return { allowed: true }; // DB unavailable: never block the app
+  }
+
+  if (config.dailyHardTokenLimit && used >= config.dailyHardTokenLimit) {
+    return {
+      allowed: false,
+      reason:
+        "AI usage limit reached for today (hard limit). The limit resets at 00:00 UTC and can be changed in the dashboard AI Control Center."
+    };
+  }
+
+  if (config.dailySoftTokenLimit && used >= config.dailySoftTokenLimit) {
+    await raiseAlert(env, "usage_soft_limit", "warning",
+      `Daily soft AI usage limit reached (${used} tokens today).`,
+      { used, limit: config.dailySoftTokenLimit },
+      `budget-soft:${new Date().toISOString().slice(0, 10)}`);
+  }
+
+  return { allowed: true, used };
+}
+
+// ---------------------------------------------------------------------
+// Alerts and notification preferences (Phase 20)
+// ---------------------------------------------------------------------
+
+const ALERT_CATEGORIES = ["automation_success", "automation_failure", "alerts", "proactive"];
+
+/** Alert targets: configured operators, or dashboard-only if none. */
+function alertTargets(env) {
+  return parseOperatorIds(env);
+}
+
+async function raiseAlert(env, kind, severity, message, details, dedupeKey) {
+  try {
+    const insert = await env.DB.prepare(
+      `INSERT OR IGNORE INTO alerts
+         (id, created_at, kind, severity, message, details_json, dedupe_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      generateId("alr"), nowIso(), kind, severity,
+      String(message).slice(0, 500), JSON.stringify(details || {}),
+      dedupeKey || null
+    ).run();
+
+    if (insert?.meta?.changes !== 1) {
+      return null; // duplicate suppressed
+    }
+
+    const alert = {
+      id: null, kind, severity, message,
+      details_json: JSON.stringify(details || {})
+    };
+
+    // Deliver to operators (when configured) unless suppressed by
+    // their notification preferences.
+    for (const target of alertTargets(env)) {
+      if (!(await getNotificationPref(env, target, "alerts"))) continue;
+      const delivered = await sendChannelRaw(
+        env, target, target.platformUserId,
+        `ALERT (${severity.toUpperCase()})\n\n${message}`
+      ).catch(() => ({ ok: false }));
+      if (delivered?.ok) {
+        await env.DB.prepare(
+          "UPDATE alerts SET delivered_at = ? WHERE id IS NULL OR dedupe_key = ?"
+        ).bind(nowIso(), dedupeKey || "").run().catch(() => {});
+        break;
+      }
+    }
+    return alert;
+  } catch (error) {
+    logError("alerts.raise", error, { kind });
+    return null;
+  }
+}
+
+async function getNotificationPref(env, identity, category) {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT enabled FROM notification_preferences
+       WHERE platform = ? AND platform_user_id = ? AND category = ?`
+    ).bind(identity.platform, identity.platformUserId, category).first();
+    return row ? row.enabled === 1 : true; // default: enabled
+  } catch {
+    return true;
+  }
+}
+
+async function setNotificationPref(env, identity, category, enabled) {
+  await env.DB.prepare(
+    `INSERT INTO notification_preferences
+       (platform, platform_user_id, category, enabled, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(platform, platform_user_id, category) DO UPDATE SET
+       enabled = excluded.enabled, updated_at = excluded.updated_at`
+  ).bind(identity.platform, identity.platformUserId, category, enabled ? 1 : 0, nowIso()).run();
+}
+
+// ---------------------------------------------------------------------
+// System monitoring events (Phase 18)
+// ---------------------------------------------------------------------
+//
+// Event-driven (recorded where errors happen), never polling. All
+// entries are sanitized: level, scope, short message, ids only.
+
+async function recordSystemEvent(env, level, scope, message, details) {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO system_events (id, created_at, level, scope, message, details_json)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).bind(
+      generateId("sev"), nowIso(), level, scope,
+      String(message).slice(0, 300), JSON.stringify(details || {})
+    ).run();
+  } catch {
+    // Monitoring must never break the monitored path.
+  }
+}
+
+async function recordSecurityEvent(env, kind, details) {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO security_events (id, created_at, kind, details_json)
+       VALUES (?, ?, ?, ?)`
+    ).bind(generateId("sec"), nowIso(), kind, JSON.stringify(details || {})).run();
+  } catch {
+    // Same rule.
+  }
+}
+
+/** Aggregated monitoring summary (one query per metric, parallelized). */
+async function monitoringSummary(env) {
+  const dayAgo = new Date(Date.now() - 86400000).toISOString();
+  const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString();
+
+  const [
+    errorsDay, warnDay, telegramErrorsDay, providerFailuresDay,
+    failedRunsDay, queuedRuns, providerLatency, rateLimitEventsDay
+  ] = await Promise.all([
+    env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM system_events WHERE level = 'error' AND created_at >= ?"
+    ).bind(dayAgo).first().catch(() => ({ c: 0 })),
+    env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM system_events WHERE level = 'warn' AND created_at >= ?"
+    ).bind(dayAgo).first().catch(() => ({ c: 0 })),
+    env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM system_events WHERE scope = 'telegram.delivery' AND created_at >= ?"
+    ).bind(dayAgo).first().catch(() => ({ c: 0 })),
+    env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM ai_provider_failovers WHERE created_at >= ?"
+    ).bind(weekAgo).first().catch(() => ({ c: 0 })),
+    env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM automation_execution_runs WHERE status = 'failed' AND created_at >= ?"
+    ).bind(dayAgo).first().catch(() => ({ c: 0 })),
+    env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM automation_execution_runs WHERE status = 'queued'"
+    ).first().catch(() => ({ c: 0 })),
+    env.DB.prepare(
+      `SELECT provider_id, AVG(latency_ms) AS latency, COUNT(*) AS requests
+       FROM ai_usage_events WHERE created_at >= ? AND provider_id IS NOT NULL
+       GROUP BY provider_id`
+    ).bind(weekAgo).all().catch(() => ({ results: [] })),
+    env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM alerts WHERE kind = 'rate_limited' AND created_at >= ?"
+    ).bind(dayAgo).first().catch(() => ({ c: 0 }))
+  ]);
+
+  return {
+    errors24h: errorsDay?.c ?? 0,
+    warnings24h: warnDay?.c ?? 0,
+    telegramErrors24h: telegramErrorsDay?.c ?? 0,
+    providerFailures7d: providerFailuresDay?.c ?? 0,
+    failedRuns24h: failedRunsDay?.c ?? 0,
+    queuedRuns: queuedRuns?.c ?? 0,
+    rateLimitEvents24h: rateLimitEventsDay?.c ?? 0,
+    providerLatency: providerLatency.results || []
+  };
+}
+
+async function recentSystemEvents(env, limit, level) {
+  const cappedLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
+  const where = level && ["error", "warn", "info"].includes(level)
+    ? "WHERE level = ?" : "";
+  const params = where ? [level, cappedLimit] : [cappedLimit];
+  const rows = await env.DB.prepare(
+    `SELECT id, created_at, level, scope, message FROM system_events
+     ${where} ORDER BY created_at DESC LIMIT ?`
+  ).bind(...params).all();
+  return rows.results || [];
+}
+
+// ---------------------------------------------------------------------
+// Backup and disaster recovery (Phase 19)
+// ---------------------------------------------------------------------
+//
+// Verified user-data exports. Never includes credentials (encrypted or
+// otherwise), sessions or security events — those stay in D1 only.
+
+async function createBackup(env) {
+  const [
+    plans, schedules, runs, memories, goals, tasks, knowledge,
+    research, usage, settings, alerts, audit
+  ] = await Promise.all([
+    env.DB.prepare("SELECT * FROM automation_plans ORDER BY created_at").all(),
+    env.DB.prepare("SELECT * FROM automation_runtime_schedules ORDER BY created_at").all(),
+    env.DB.prepare(
+      "SELECT id, plan_id, status, attempt_count, max_attempts, created_at, completed_at, last_error, result_json FROM automation_execution_runs ORDER BY created_at DESC LIMIT 500"
+    ).all(),
+    env.DB.prepare("SELECT * FROM user_memory WHERE active = 1 ORDER BY updated_at").all(),
+    env.DB.prepare("SELECT * FROM goals ORDER BY created_at").all(),
+    env.DB.prepare("SELECT * FROM tasks ORDER BY created_at").all(),
+    env.DB.prepare(
+      "SELECT id, title, source_type, source_ref, tags_json, active, created_at, updated_at FROM knowledge_documents ORDER BY updated_at"
+    ).all(),
+    env.DB.prepare(
+      "SELECT id, topic, providers_used_json, sources_json, report, status, created_at FROM research_reports ORDER BY created_at DESC LIMIT 200"
+    ).all(),
+    env.DB.prepare(
+      "SELECT substr(created_at,1,10) AS day, purpose, SUM(total_tokens) AS tokens, COUNT(*) AS calls FROM ai_usage_events GROUP BY day, purpose ORDER BY day DESC LIMIT 500"
+    ).all(),
+    env.DB.prepare("SELECT key, value FROM settings").all(),
+    env.DB.prepare("SELECT id, kind, severity, message, created_at FROM alerts ORDER BY created_at DESC LIMIT 200").all(),
+    env.DB.prepare("SELECT id, created_at, actor, action, credential_id, provider_id FROM ai_provider_audit ORDER BY created_at DESC LIMIT 200").all()
+  ]);
+
+  const data = {
+    version: 5,
+    createdAt: nowIso(),
+    counts: {},
+    data: {
+      plans: plans.results || [],
+      schedules: schedules.results || [],
+      runs: runs.results || [],
+      memories: memories.results || [],
+      goals: goals.results || [],
+      tasks: tasks.results || [],
+      knowledgeMetadata: knowledge.results || [],
+      research: research.results || [],
+      usageAggregates: usage.results || [],
+      settings: settings.results || [],
+      alerts: alerts.results || [],
+      providerAudit: audit.results || []
+    }
+  };
+  data.counts = Object.fromEntries(
+    Object.entries(data.data).map(([key, rows]) => [key, rows.length])
+  );
+
+  // Verification: the export must parse and contain what it claims.
+  const serialized = JSON.stringify(data);
+  let verified = false;
+  try {
+    const reparsed = JSON.parse(serialized);
+    verified = reparsed.version === 5 &&
+      Object.entries(reparsed.counts).every(([key, count]) =>
+        Array.isArray(reparsed.data[key]) && reparsed.data[key].length === count);
+  } catch {
+    verified = false;
+  }
+
+  const backupId = generateId("bkp");
+  await env.DB.prepare(
+    `INSERT INTO backups (id, created_at, kind, size_bytes, checksum, verified, status, data_json)
+     VALUES (?, ?, 'full_user_data', ?, ?, ?, ?, ?)`
+  ).bind(
+    backupId, nowIso(),
+    serialized.length,
+    await sha256Hex(serialized),
+    verified ? 1 : 0,
+    verified ? "verified" : "failed",
+    serialized
+  ).run();
+
+  return { ok: verified, backupId, verified, sizeBytes: serialized.length, counts: data.counts };
+}
+
+async function listBackups(env) {
+  const rows = await env.DB.prepare(
+    `SELECT id, created_at, kind, size_bytes, checksum, verified, status
+     FROM backups ORDER BY created_at DESC LIMIT 20`
+  ).all();
+  return rows.results || [];
+}
+
+// =====================================================================
+// V5 — TELEGRAM COMMANDS (AI control, monitoring, backup, settings)
+// =====================================================================
+//
+// API keys are NEVER accepted through Telegram (the dashboard is the
+// only place to store credentials). These commands are read-only plus
+// two operator-gated, confirmation-required actions.
+
+function operatorRefusedMessage() {
+  return "Only configured operators may run this command (AI_OPERATOR_USER_IDS in the Worker settings).";
+}
+
+async function handleAiCommand(env, chatId, chatKey, identity) {
+  const [config, providers, keys] = await Promise.all([
+    getRoutingConfig(env),
+    listProviders(env),
+    env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM ai_api_credentials"
+    ).first().catch(() => ({ c: 0 }))
+  ]);
+
+  const eligible = await env.DB.prepare(
+    `SELECT COUNT(*) AS c FROM ai_api_credentials
+     WHERE enabled = 1 AND status IN ('valid', 'untested')
+       AND (rate_limit_reset_at IS NULL OR rate_limit_reset_at <= ?)`
+  ).bind(nowIso()).first().catch(() => ({ c: 0 }));
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    "AI CONTROL\n\n" +
+    `Automatic key rotation: ${config.autoRotationEnabled ? "ON" : "OFF"}\n` +
+    `Strategy: ${config.strategy === "priority-rr" ? "priority with round-robin" : "strict priority"}\n` +
+    `Keys: ${keys?.c ?? 0} stored (${eligible?.c ?? 0} eligible right now)\n` +
+    `Providers: ${providers.map(provider => `${provider.display_name} (${provider.status})`).join(", ") || "none"}\n` +
+    `Legacy Groq secret: ${env.GROQ_API_KEY ? "active as fallback" : "not configured"}\n` +
+    (config.dailySoftTokenLimit || config.dailyHardTokenLimit
+      ? `Daily budgets: ${config.dailySoftTokenLimit ? `soft ${config.dailySoftTokenLimit}` : "no soft"} / ${config.dailyHardTokenLimit ? `hard ${config.dailyHardTokenLimit}` : "no hard"} tokens\n`
+      : "") +
+    "\nDetails: /ai_keys — /ai_health — /ai_route — /ai_usage\n" +
+    "Manage keys in the web dashboard (/dashboard)."
+  );
+}
+
+async function handleAiKeysCommand(env, chatId, identity) {
+  const rows = await env.DB.prepare(
+    `SELECT name, provider_id, masked_hint, status, enabled, priority,
+            request_count, error_count, last_used_at
+     FROM ai_api_credentials ORDER BY priority ASC LIMIT 20`
+  ).all();
+
+  const keys = rows.results || [];
+  if (!keys.length) {
+    return sendChannelMessage(
+      env, identity, chatId,
+      "API KEYS\n\nNo keys are stored.\n\nAdd them in the web dashboard (/dashboard) — keys are encrypted and never shown again after saving. Telegram is never used to enter keys."
+    );
+  }
+
+  const lines = keys.map((key, index) => {
+    const state = !key.enabled ? "disabled" : key.status;
+    return `${index + 1}. ${key.name} [${key.provider_id}] ${key.masked_hint}` +
+      `\n   ${state} — ${key.request_count} requests, ${key.error_count} errors, priority ${key.priority}` +
+      (key.last_used_at ? `, last used ${String(key.last_used_at).replace("T", " ").slice(0, 16)} UTC` : "");
+  });
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    `API KEYS (${keys.length})\n\n` +
+    lines.join("\n\n") +
+    "\n\nKeys are masked and can only be managed from the web dashboard."
+  );
+}
+
+async function handleAiHealthCommand(env, chatId, identity) {
+  const [providers, keys, metrics] = await Promise.all([
+    listProviders(env),
+    env.DB.prepare(
+      `SELECT name, provider_id, status, avg_latency_ms, rate_limit_reset_at,
+              last_tested_at, last_error
+       FROM ai_api_credentials ORDER BY priority ASC LIMIT 20`
+    ).all(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS requests, COALESCE(SUM(total_tokens), 0) AS tokens,
+              SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END) AS failures
+       FROM ai_usage_events WHERE created_at >= ?`
+    ).bind(new Date(new Date().setUTCHours(0, 0, 0, 0)).toISOString()).first()
+  ]);
+
+  const providerLines = providers.map(provider =>
+    `${provider.display_name}: ${provider.status}` +
+    (provider.last_checked_at ? ` (checked ${String(provider.last_checked_at).replace("T", " ").slice(0, 16)} UTC)` : "")
+  );
+
+  const keyList = (keys.results || []).map(key => {
+    const rateLimited = key.rate_limit_reset_at && Date.parse(key.rate_limit_reset_at) > Date.now();
+    return `${key.name} [${key.provider_id}]: ${key.status}` +
+      (rateLimited ? ` — cooling down until ${String(key.rate_limit_reset_at).replace("T", " ").slice(0, 16)} UTC` : "") +
+      (key.avg_latency_ms ? `, ${key.avg_latency_ms}ms avg` : "");
+  });
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    "AI PROVIDER HEALTH\n\n" +
+    (providerLines.join("\n") || "No providers configured.") +
+    "\n\nKeys:\n" + (keyList.join("\n") || "none") +
+    `\n\nToday: ${metrics?.requests ?? 0} requests, ${metrics?.tokens ?? 0} tokens (provider-reported), ${metrics?.failures ?? 0} failures`
+  );
+}
+
+async function handleAiModelsCommand(env, chatId, identity) {
+  const rows = await env.DB.prepare(
+    "SELECT provider_id, model FROM ai_model_catalog ORDER BY provider_id, model LIMIT 100"
+  ).all();
+
+  const models = rows.results || [];
+  if (!models.length) {
+    return sendChannelMessage(
+      env, identity, chatId,
+      "AI MODELS\n\nNo models recorded yet.\n\nModels are discovered when a key is tested in the dashboard (one cheap request per test). Nothing is invented here."
+    );
+  }
+
+  const grouped = {};
+  for (const row of models) {
+    if (!grouped[row.provider_id]) grouped[row.provider_id] = [];
+    grouped[row.provider_id].push(row.model);
+  }
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    "AI MODELS (recorded from provider responses)\n\n" +
+    Object.entries(grouped)
+      .map(([provider, list]) => `${provider}:\n${list.map(model => `- ${model}`).join("\n")}`)
+      .join("\n\n") +
+    `\n\nActive model: ${resolveGroqModel(env)}`
+  );
+}
+
+async function handleAiRouteCommand(env, chatId, identity) {
+  const config = await getRoutingConfig(env);
+  const preview = await previewNextCredential(env);
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    "AI ROUTING\n\n" +
+    `Automatic rotation: ${config.autoRotationEnabled ? "ON" : "OFF"}\n` +
+    `Strategy: ${config.strategy === "priority-rr" ? "priority with round-robin within a tier" : "strict priority"}\n` +
+    (config.dailySoftTokenLimit ? `Soft token limit: ${config.dailySoftTokenLimit}/day\n` : "") +
+    (config.dailyHardTokenLimit ? `Hard token limit: ${config.dailyHardTokenLimit}/day\n` : "") +
+    `Next eligible key: ${preview ? `${preview.name} (${preview.masked_hint}, priority ${preview.priority})` : "none — the legacy Groq secret is used"}\n\n` +
+    "Failover rules: invalid keys are skipped permanently; rate-limited providers are never bypassed with another key of the same provider."
+  );
+}
+
+/** /ai_test confirm — operator only; one cheap request per enabled key. */
+async function handleAiTestCommand(env, chatId, arg, identity) {
+  if (!isOperator(env, identity)) {
+    return sendChannelMessage(env, identity, chatId, operatorRefusedMessage());
+  }
+
+  if (arg.trim().toLowerCase() !== "confirm") {
+    return sendChannelMessage(
+      env, identity, chatId,
+      "TEST ALL KEYS\n\nThis sends one cheap request (listing models, no generation) per enabled key.\n\nTo proceed, send:\n\n/ai_test confirm"
+    );
+  }
+
+  const results = await testAllEnabledCredentials(env, "telegram");
+  if (!results.length) {
+    return sendChannelMessage(env, identity, chatId, "No enabled keys to test.");
+  }
+
+  const lines = results.map(result =>
+    `- ${result.credentialId}: ${result.label}`
+  );
+  return sendChannelMessage(
+    env, identity, chatId,
+    `KEY TEST RESULTS (${results.length} keys)\n\n` +
+    lines.join("\n") +
+    "\n\nNames and details: /ai_keys"
+  );
+}
+
+async function handleSystemCommand(env, chatId, identity) {
+  const summary = await monitoringSummary(env);
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    "SYSTEM STATUS (LAST 24H)\n\n" +
+    `Worker errors: ${summary.errors24h}\n` +
+    `Warnings: ${summary.warnings24h}\n` +
+    `Telegram delivery errors: ${summary.telegramErrors24h}\n` +
+    `Failed automations: ${summary.failedRuns24h}\n` +
+    `Queued executions: ${summary.queuedRuns}\n` +
+    `Rate-limit events: ${summary.rateLimitEvents24h}\n` +
+    `Provider failovers (7d): ${summary.providerFailures7d}\n` +
+    (summary.providerLatency.length
+      ? "\nProvider latency (7d):\n" +
+        summary.providerLatency.map(entry =>
+          `- ${entry.provider_id}: ${Math.round(Number(entry.latency) || 0)}ms avg over ${entry.requests} requests`
+        ).join("\n")
+      : "") +
+    "\n\nRecent events: /logs — Health: /health"
+  );
+}
+
+async function handleAlertsCommand(env, chatId, identity) {
+  const rows = await env.DB.prepare(
+    "SELECT created_at, kind, severity, message FROM alerts ORDER BY created_at DESC LIMIT 10"
+  ).all();
+
+  const alerts = rows.results || [];
+  if (!alerts.length) {
+    return sendChannelMessage(
+      env, identity, chatId,
+      "ALERTS\n\nNo alerts recorded.\n\nCategories: automation failures, invalid API keys, provider outages, rate limits, usage limits. Notification preferences can be changed in the dashboard (Alerts section)."
+    );
+  }
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    `ALERTS (${alerts.length} most recent)\n\n` +
+    alerts.map(alert =>
+      `[${alert.severity}] ${String(alert.created_at).replace("T", " ").slice(0, 16)} UTC — ${alert.message.slice(0, 160)}`
+    ).join("\n\n")
+  );
+}
+
+/** /backup confirm — operator only. */
+async function handleBackupCommand(env, chatId, arg, identity) {
+  if (!isOperator(env, identity)) {
+    return sendChannelMessage(env, identity, chatId, operatorRefusedMessage());
+  }
+
+  if (arg.trim().toLowerCase() !== "confirm") {
+    return sendChannelMessage(
+      env, identity, chatId,
+      "BACKUP\n\nCreates and verifies an export of your data (plans, schedules, memories, goals, tasks, research, settings). API keys are never included.\n\nTo proceed, send:\n\n/backup confirm"
+    );
+  }
+
+  const result = await createBackup(env);
+  if (!result.ok) {
+    return sendChannelMessage(
+      env, identity, chatId,
+      "BACKUP FAILED\n\nThe export did not verify. Nothing was marked as successful — see /logs and OPERATIONS.md."
+    );
+  }
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    "BACKUP COMPLETED AND VERIFIED\n\n" +
+    Object.entries(result.counts)
+      .map(([key, count]) => `${key}: ${count}`)
+      .join("\n") +
+    `\n\nSize: ${Math.round(result.sizeBytes / 1024)} KB\n\nDownload it from the dashboard (Backup & Recovery section).`
+  );
+}
+
+async function handleBackupStatusCommand(env, chatId, identity) {
+  const backups = await listBackups(env);
+  if (!backups.length) {
+    return sendChannelMessage(env, identity, chatId, "BACKUPS\n\nNo backups recorded yet.\n\nCreate one with: /backup confirm");
+  }
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    `BACKUPS (${backups.length} most recent)\n\n` +
+    backups.map(backup =>
+      `${String(backup.created_at).replace("T", " ").slice(0, 16)} UTC — ${backup.status}` +
+      (backup.verified ? " (verified)" : "") +
+      `, ${Math.round(backup.size_bytes / 1024)} KB`
+    ).join("\n")
+  );
+}
+
+async function handleSettingsCommand(env, chatId, chatKey, identity) {
+  const [rows, prefs] = await Promise.all([
+    env.DB.prepare("SELECT key, value FROM settings").all().catch(() => ({ results: [] })),
+    env.DB.prepare(
+      `SELECT category, enabled FROM notification_preferences
+       WHERE platform = ? AND platform_user_id = ?`
+    ).bind(identity.platform, identity.platformUserId).all().catch(() => ({ results: [] }))
+  ]);
+
+  const settings = rows.results || [];
+  const preferences = Object.fromEntries(
+    (prefs.results || []).map(pref => [pref.category, pref.enabled === 1])
+  );
+
+  const timezone = await getUserTimezone(env, identity);
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    "SETTINGS\n\n" +
+    (timezone ? `Timezone: ${timezone}\n` : "") +
+    (settings.length
+      ? settings.map(setting => `${setting.key}: ${setting.value}`).join("\n") + "\n"
+      : "") +
+    "Notifications:\n" +
+    ALERT_CATEGORIES.map(category =>
+      `- ${category}: ${preferences[category] === undefined || preferences[category] ? "on" : "off"}`
+    ).join("\n") +
+    "\n\nChange notifications and times in the dashboard (Settings / Alerts sections).\nTimezone: /remember Timezone: <IANA name>"
+  );
+}
+
+async function handleLogsCommand(env, chatId, arg, identity) {
+  const level = ["error", "warn", "info"].includes(arg.trim().toLowerCase())
+    ? arg.trim().toLowerCase()
+    : "";
+  const events = await recentSystemEvents(env, 10, level);
+
+  if (!events.length) {
+    return sendChannelMessage(
+      env, identity, chatId,
+      `SYSTEM LOGS\n\nNo ${level || ""} events recorded.`
+    );
+  }
+
+  return sendChannelMessage(
+    env, identity, chatId,
+    `SYSTEM LOGS (${events.length} most recent${level ? `, filtered: ${level}` : ""})\n\n` +
+    events.map(event =>
+      `[${event.level}] ${String(event.created_at).replace("T", " ").slice(0, 16)} UTC ${event.scope}: ${String(event.message).slice(0, 120)}`
+    ).join("\n")
+  );
+}
+// =====================================================================
 // TEST EXPORTS — used only by the local test suite (local-tests/).
 // The Cloudflare deployment imports only the default export.
 // =====================================================================
@@ -7118,5 +10481,19 @@ export const TEST_EXPORTS = {
   extractJsonObject,
   validatePlanDraft,
   researchProviders,
-  isAdapterEnabled
+  isAdapterEnabled,
+  // V5 — AI provider control center
+  isEncryptionConfigured,
+  encryptSecret,
+  decryptSecret,
+  maskApiKey,
+  selectCredential,
+  getRoutingConfig,
+  addCredential,
+  testCredential,
+  deleteCredential,
+  setCredentialStatus,
+  previewNextCredential,
+  isOperator,
+  keyTestResultLabel
 };

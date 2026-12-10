@@ -305,3 +305,166 @@ CREATE TABLE IF NOT EXISTS ai_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_ai_usage_created
   ON ai_usage (created_at);
+
+-- =====================================================================
+-- v5 platform tables (mirrors schema-upgrades-v5.sql).
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS ai_providers (
+  id TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  base_url TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'unknown',
+  last_checked_at TEXT,
+  created_at TEXT NOT NULL
+);
+INSERT OR IGNORE INTO ai_providers (id, display_name, base_url, status, created_at)
+VALUES ('groq', 'Groq', 'https://api.groq.com/openai/v1', 'unknown', datetime('now'));
+INSERT OR IGNORE INTO ai_providers (id, display_name, base_url, status, created_at)
+VALUES ('openai', 'OpenAI', 'https://api.openai.com/v1', 'unknown', datetime('now'));
+
+CREATE TABLE IF NOT EXISTS ai_api_credentials (
+  id TEXT PRIMARY KEY,
+  provider_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  masked_hint TEXT NOT NULL,
+  encrypted_key TEXT NOT NULL,
+  default_model TEXT,
+  priority INTEGER NOT NULL DEFAULT 100,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'untested',
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT,
+  last_tested_at TEXT,
+  last_error TEXT,
+  request_count INTEGER NOT NULL DEFAULT 0,
+  error_count INTEGER NOT NULL DEFAULT 0,
+  avg_latency_ms INTEGER,
+  rate_limit_reset_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_credentials_route
+  ON ai_api_credentials (enabled, status, priority, rate_limit_reset_at);
+CREATE INDEX IF NOT EXISTS idx_ai_credentials_provider
+  ON ai_api_credentials (provider_id, status);
+
+CREATE TABLE IF NOT EXISTS ai_routing_config (
+  id TEXT PRIMARY KEY,
+  auto_rotation_enabled INTEGER NOT NULL DEFAULT 1,
+  strategy TEXT NOT NULL DEFAULT 'priority-rr',
+  daily_soft_token_limit INTEGER,
+  daily_hard_token_limit INTEGER,
+  updated_at TEXT NOT NULL
+);
+INSERT OR IGNORE INTO ai_routing_config
+  (id, auto_rotation_enabled, strategy, updated_at)
+VALUES ('global', 1, 'priority-rr', datetime('now'));
+
+CREATE TABLE IF NOT EXISTS ai_usage_events (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  credential_id TEXT,
+  provider_id TEXT,
+  purpose TEXT NOT NULL,
+  model TEXT NOT NULL,
+  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  latency_ms INTEGER,
+  success INTEGER NOT NULL DEFAULT 1,
+  error_kind TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_events_day
+  ON ai_usage_events (created_at);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_events_cred
+  ON ai_usage_events (credential_id, created_at);
+
+CREATE TABLE IF NOT EXISTS ai_provider_audit (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  credential_id TEXT,
+  provider_id TEXT,
+  details_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_ai_provider_audit_time
+  ON ai_provider_audit (created_at);
+
+CREATE TABLE IF NOT EXISTS ai_provider_failovers (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  from_credential_id TEXT,
+  to_credential_id TEXT,
+  provider_id TEXT,
+  reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_provider_failovers_time
+  ON ai_provider_failovers (created_at);
+
+CREATE TABLE IF NOT EXISTS ai_model_catalog (
+  provider_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  seen_at TEXT NOT NULL,
+  PRIMARY KEY (provider_id, model)
+);
+
+CREATE TABLE IF NOT EXISTS system_events (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  level TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  message TEXT NOT NULL,
+  details_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_system_events_time ON system_events (created_at);
+CREATE INDEX IF NOT EXISTS idx_system_events_level ON system_events (level, created_at);
+
+CREATE TABLE IF NOT EXISTS alerts (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'info',
+  message TEXT NOT NULL,
+  details_json TEXT NOT NULL DEFAULT '{}',
+  dedupe_key TEXT,
+  delivered_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_dedupe
+  ON alerts (dedupe_key) WHERE dedupe_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_alerts_time ON alerts (created_at);
+
+CREATE TABLE IF NOT EXISTS notification_preferences (
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  category TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (platform, platform_user_id, category)
+);
+
+CREATE TABLE IF NOT EXISTS security_events (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  details_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_security_events_time ON security_events (created_at);
+
+CREATE TABLE IF NOT EXISTS backups (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'full_user_data',
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  checksum TEXT,
+  verified INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending',
+  data_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_backups_time ON backups (created_at);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);

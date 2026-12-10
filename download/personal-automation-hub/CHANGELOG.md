@@ -1,5 +1,102 @@
 # Changelog
 
+## v5.0.0 — AI provider control center + platform hardening (2026-12-10)
+
+Built on the v4 platform with zero feature regressions (the entire v4
+regression suite still passes). Local verification: **477 tests**
+(141 regression + 150 platform + 127 v5 + 59 migration), `node --check`
+clean.
+
+### Phase 16 — AI provider control center (new)
+- `ai_providers` (groq + openai seeded, custom providers addable),
+  `ai_api_credentials` (AES-256-GCM encrypted at rest via the
+  `AI_CREDENTIAL_ENCRYPTION_KEY` secret — fails closed without it),
+  `ai_routing_config`, `ai_usage_events` (credential attribution),
+  `ai_provider_audit`, `ai_provider_failovers`, `ai_model_catalog`.
+- Dashboard API Key Manager: add / test / rename / reprioritize /
+  enable / disable / quarantine / delete keys — no redeploys, masked
+  display only (`gsk_••••••••7x2p`), the key is never shown again.
+- Key testing = one cheap GET /models per key (never a generation
+  call): Valid / Invalid / Rate limited / Provider unavailable /
+  Model unavailable / Timeout / Unknown, with latency recording and
+  model-catalog discovery.
+- Automatic health-aware rotation inside `groqChat`: atomic
+  UPDATE…RETURNING claim (priority first, round-robin within a tier
+  when enabled), 401 → key invalid + alert + failover, 429 → cooldown
+  honoring Retry-After with **no same-provider bypass** (only a
+  genuinely separate provider takes over), bounded to 3 credentials
+  per request, legacy `GROQ_API_KEY` secret preserved as fallback.
+- Configurable daily soft/hard token budgets (soft = one alert/day,
+  hard = friendly refusal; provider-reported tokens only).
+- Telegram: `/ai`, `/ai_keys`, `/ai_health`, `/ai_models`, `/ai_route`,
+  `/ai_test confirm` (operator-gated). Keys are never accepted or
+  displayed via Telegram.
+
+### Phase 17 — Advanced dashboard (20 sections)
+Overview, AI Control Center, API Key Manager, Provider Health, Model
+Manager, Automations (builder), Plans, Schedules, Execution History,
+Memory, Knowledge Base, Goals, Tasks, Research Center, Usage Analytics,
+Alerts & Notifications, Security & Audit, Backup & Recovery, Settings,
+System Monitoring. Responsive sidebar/tabs, lazy loading, loading and
+error states, confirm dialogs for destructive actions, pagination,
+manual refresh, event delegation (no inline handlers).
+
+### Phase 18 — System monitoring
+`system_events` recorded at real failure points (provider, Telegram
+delivery, executions, router), aggregated `monitoringSummary`,
+`/system` + `/logs` commands, dashboard Monitoring section. Event-driven
+only — no polling, no quota-eating monitors.
+
+### Phase 19 — Backup and recovery
+Verified user-data exports (`backups` table: size, checksum,
+verified flag) — a backup is only reported successful after parse +
+count verification. Downloads via the dashboard. Never contains
+credentials or sessions. `/backup confirm` + `/backup_status` (operators).
+
+### Phase 20 — Notification center
+`alerts` with unique dedupe keys (duplicate suppression),
+`notification_preferences` per category (automation_success /
+automation_failure / alerts / proactive), operator delivery, dashboard
+Alerts section with preference toggles.
+
+### Phase 21 — Automation builder
+Dashboard create / edit (incl. schedule changes with next-run
+recomputation) / duplicate plans, all validated server-side against
+the action registry; approvals still required for everything.
+
+### Phase 22 — Security center
+Short-lived HttpOnly SameSite=Strict session cookies exchanged from
+the 7-day link (link tokens remain valid as bootstrap/API fallback),
+CSRF protection (custom header + origin check) on all POSTs,
+dashboard auth rate limiting, `security_events` (logins, failed auth,
+revocations), active session list + revoke-all, configuration
+validation checklist. Operator restriction (`AI_OPERATOR_USER_IDS`) for
+key management.
+
+### Phase 23 — AI optimization
+Per-call usage attribution, research result caching (12h per exact
+topic), async research via the queue (never blocks chat responses),
+token budgets, deterministic-first design (schedule math, status
+commands, reports from real data), env-scoped micro-caches, batched
+and parallelized queries.
+
+### Phase 24 — Intelligence center
+The dashboard Overview + Alerts sections surface suggestions with
+evidence; every proactive suggestion names the exact command to run;
+nothing consequential is ever performed silently.
+
+### Performance
+Promise.all for independent queries, single-statement atomic claims,
+D1 batches for related writes, 5s env-scoped config caches with
+correct invalidation, pagination, bounded loops everywhere, event
+delegation + section lazy-loading in the dashboard, no frameworks.
+
+### Verification
+The v5 suite includes all ten required proofs (plaintext-never-in-D1,
+never-in-API-responses, never-in-logs/Telegram, deleted/disabled/
+invalid keys never selected, rate-limit cooldowns respected,
+cross-user isolation, duplicate-queue dedupe, v4 features intact).
+
 ## v4.0.0 — complete platform (2026-12-10)
 
 All 15 phases of the master roadmap implemented on top of the audited

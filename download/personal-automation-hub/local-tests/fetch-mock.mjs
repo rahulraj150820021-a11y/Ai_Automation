@@ -20,16 +20,19 @@ const SUMMARY_MARKER = "rolling summary";
 export function installFetchMock() {
   const state = {
     groqChatCalls: [],
+    groqModelsCalls: [],
     groqSummaryCalls: [],
     telegramCalls: [],
     tavilyCalls: [],
     whatsappCalls: [],
-    adapterCalls: []
+    adapterCalls: [],
+    providerCalls: []
   };
 
   let groqHandler = null;
   let telegramHandler = null;
   let tavilyHandler = null;
+  let providerHandler = null;
   const realFetch = globalThis.fetch;
 
   globalThis.fetch = (url, options = {}) => {
@@ -44,9 +47,27 @@ export function installFetchMock() {
         const href = String(url);
 
         if (href.startsWith("https://api.groq.com/")) {
-          const body = JSON.parse(options.body);
+          const body = options.body ? JSON.parse(options.body) : null;
+          const isModelsRequest = options.method === "GET" || href.endsWith("/models");
+
+          if (isModelsRequest) {
+            state.groqModelsCalls.push({ url: href, headers: options.headers || {} });
+            if (groqHandler) {
+              const handled = await groqHandler(
+                { url: href, body: null, isModels: true, headers: options.headers || {} }, options
+              );
+              if (handled) return resolve(handled);
+            }
+            return resolve(jsonResponse({
+              data: [
+                { id: "openai/gpt-oss-120b" },
+                { id: "llama-3.3-70b-versatile" }
+              ]
+            }));
+          }
+
           const isSummary = Boolean(body.messages?.[0]?.content?.includes(SUMMARY_MARKER));
-          const record = { url: href, body, isSummary };
+          const record = { url: href, body, isSummary, headers: options.headers || {} };
           if (isSummary) state.groqSummaryCalls.push(record);
           else state.groqChatCalls.push(record);
 
@@ -108,6 +129,30 @@ export function installFetchMock() {
           return resolve(jsonResponse({ messages: [{ id: "wamid.out.1" }] }));
         }
 
+        // Custom OpenAI-compatible providers used by the v5 tests.
+        if (href.startsWith("https://api.openai.com/") ||
+            href.startsWith("https://provider-x.example.com/")) {
+          const isModelsRequest = options.method === "GET" || href.endsWith("/models");
+          const record = {
+            url: href,
+            method: options.method || "GET",
+            body: options.body ? JSON.parse(options.body) : null,
+            headers: options.headers || {}
+          };
+          state.providerCalls.push(record);
+          if (providerHandler) {
+            const handled = await providerHandler(record, options);
+            if (handled) return resolve(handled);
+          }
+          if (isModelsRequest) {
+            return resolve(jsonResponse({ data: [{ id: "gpt-4o-mini" }] }));
+          }
+          return resolve(jsonResponse({
+            choices: [{ message: { content: "Custom provider reply" } }],
+            usage: { prompt_tokens: 50, completion_tokens: 30, total_tokens: 80 }
+          }));
+        }
+
         // Drive adapter: any other https URL configured as
         // DRIVE_ADAPTER_URL in tests.
         if (href.startsWith("https://drive.example.com/")) {
@@ -134,6 +179,9 @@ export function installFetchMock() {
     },
     setTavilyHandler(fn) {
       tavilyHandler = fn;
+    },
+    setProviderHandler(fn) {
+      providerHandler = fn;
     },
     restore() {
       globalThis.fetch = realFetch;

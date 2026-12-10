@@ -96,3 +96,56 @@ Model: `GROQ_MODEL` if set (validated pattern) else
 purpose (`chat`, `summary`, `planner`, `report`, `agent_planner`,
 `agent_synthesis`) and token counts from the provider's usage field.
 Message content is never logged.
+
+## v5 dashboard API additions
+
+All under `/dashboard/api/…`, authenticated via the session cookie
+(exchanged from the `?t=` link) or the link token itself. **POSTs
+require `X-Hub-CSRF: 1`** plus same-origin (403 otherwise). Key
+management additionally requires operator status.
+
+### AI keys and routing (operator)
+- `GET ai/keys` — masked credentials with status, usage counts, errors,
+  latency, cooldowns. **Never returns key values.**
+- `POST ai/keys` — `{providerId, name, apiKey, defaultModel?,
+  priority?, enabled?, testNow?}` → stores the key encrypted; response
+  contains only the masked view. Fail-closed without the encryption
+  secret.
+- `POST ai/keys/test` — `{credentialId}` or `{all: true, confirm: true}`
+  → one cheap GET /models per key.
+- `POST ai/keys/update` — `{credentialId, name?, priority?, defaultModel?}`
+- `POST ai/keys/status` — `{credentialId, status:
+  "enable"|"disable"|"quarantine"|"unquarantine", confirm?}`
+- `POST ai/keys/delete` — `{credentialId, confirm: true}` (required)
+- `GET/POST ai/routing` — rotation switch, strategy, daily soft/hard
+  token budgets; GET also previews the next eligible key (masked).
+- `GET ai/health` — providers, keys and today's metrics (requests,
+  provider-reported tokens, failures, latency, failovers).
+- `GET ai/models` — the model catalog recorded from provider responses.
+- `POST ai/providers` — `{name, baseUrl}` (https only) adds a custom
+  OpenAI-compatible provider.
+
+### Automations (Phase 21)
+- `POST automations/create` — `{title, description?, trigger{…},
+  actions[…], riskLevel?}` → validated server-side, stored
+  `awaiting_approval`.
+- `POST automations/update` — `{planId, title?, description?,
+  trigger?, actions?}`; schedule edits recompute the next run.
+- `POST automations/duplicate` — `{planId}`.
+
+### Alerts, security, backup, settings, monitoring
+- `GET alerts`, `GET/POST alerts/preferences`
+- `GET security/overview` (sessions, security events, credential
+  audit, config validation), `POST security/revoke-sessions`
+- `POST backup/run`, `GET backups`, `GET backups/download?id=…`
+- `GET/POST settings` (validated keys only)
+- `GET monitoring/summary`, `GET monitoring/events?level=&limit=`
+- `POST research/start` — `{topic}` → async queue research.
+
+### Queue message schema (v5 addition)
+
+```json
+{ "type": "research", "platform": "telegram", "platformUserId": "…", "chatId": "…", "topic": "…" }
+```
+Runs the research pipeline off the request path and delivers the
+cited report to the owner's chat. Deduplicated by queue message id.

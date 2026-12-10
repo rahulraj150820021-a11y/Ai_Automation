@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MIGRATION = readFileSync(join(HERE, "..", "schema-upgrades.sql"), "utf8");
 const MIGRATION_V4 = readFileSync(join(HERE, "..", "schema-upgrades-v4.sql"), "utf8");
+const MIGRATION_V5 = readFileSync(join(HERE, "..", "schema-upgrades-v5.sql"), "utf8");
 
 let passed = 0;
 let failed = 0;
@@ -376,6 +377,127 @@ try {
   v4RerunError = error;
 }
 check("v4 re-run is fully idempotent", v4RerunError === null, String(v4RerunError?.message));
+
+console.log("\n=== Migration: v5 AI control center ===");
+
+db.exec(MIGRATION_V5);
+
+const v5Tables = [
+  "ai_providers",
+  "ai_api_credentials",
+  "ai_routing_config",
+  "ai_usage_events",
+  "ai_provider_audit",
+  "ai_provider_failovers",
+  "ai_model_catalog",
+  "system_events",
+  "alerts",
+  "notification_preferences",
+  "security_events",
+  "backups",
+  "settings"
+];
+for (const table of v5Tables) {
+  const found = await db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
+  ).bind(table).first();
+  check(`${table} created`, Boolean(found));
+}
+
+const v5Version = await db.prepare(
+  "SELECT version FROM schema_migrations WHERE version = 'v5-ai-control-center'"
+).first();
+check("v5 migration version recorded", Boolean(v5Version), JSON.stringify(v5Version));
+
+// Seeded providers exist exactly once even after re-runs.
+const groqProviders = await db.prepare(
+  "SELECT COUNT(*) AS c FROM ai_providers WHERE id = 'groq'"
+).first();
+check("groq provider seeded once", groqProviders.c === 1, String(groqProviders.c));
+
+// The router's atomic claim statement must be exactly executable as
+// written: it is the concurrency core of the rotation engine.
+await db.prepare(
+  `INSERT INTO ai_api_credentials
+     (id, provider_id, name, masked_hint, encrypted_key, priority, enabled,
+      status, created_at, updated_at)
+   VALUES ('cred-1', 'groq', 'Primary', 'gsk_••••1234', 'v1:aa:bb', 10, 1,
+      'valid', ?, ?)`
+).bind(now, now).run();
+await db.prepare(
+  `INSERT INTO ai_api_credentials
+     (id, provider_id, name, masked_hint, encrypted_key, priority, enabled,
+      status, created_at, updated_at)
+   VALUES ('cred-2', 'groq', 'Secondary', 'gsk_••••5678', 'v1:cc:dd', 20, 1,
+      'valid', ?, ?)`
+).bind(now, now).run();
+
+const CLAIM_SQL = `
+  UPDATE ai_api_credentials
+  SET last_used_at = ?, request_count = request_count + 1
+  WHERE id = (
+    SELECT id FROM ai_api_credentials
+    WHERE enabled = 1 AND status IN ('valid', 'untested')
+      AND (rate_limit_reset_at IS NULL OR rate_limit_reset_at <= ?)
+    ORDER BY priority ASC, COALESCE(last_used_at, created_at) ASC,
+             request_count ASC, id ASC
+    LIMIT 1
+  )
+  RETURNING id, provider_id, masked_hint`;
+
+const claimed = await db.prepare(CLAIM_SQL).bind(now, now).first();
+check(
+  "atomic routing claim selects the highest-priority key and returns its row",
+  claimed?.id === "cred-1",
+  JSON.stringify(claimed)
+);
+
+// Priority dominates: the preferred key stays selected while it is
+// healthy (no blind rotation on every request).
+const claimedAgain = await db.prepare(CLAIM_SQL).bind(now, now).first();
+check("priority routing keeps the preferred healthy key", claimedAgain?.id === "cred-1", JSON.stringify(claimedAgain));
+
+// Round-robin applies within the same priority tier: after promoting
+// cred-2 into cred-1's tier, the least-used key wins the next claim.
+await db.prepare("UPDATE ai_api_credentials SET priority = 10 WHERE id = 'cred-2'").run();
+const claimed2 = await db.prepare(CLAIM_SQL).bind(now, now).first();
+check("round-robin rotates within the same priority tier", claimed2?.id === "cred-2", JSON.stringify(claimed2));
+
+// A rate-limited key is excluded until its reset time passes.
+await db.prepare(
+  "UPDATE ai_api_credentials SET rate_limit_reset_at = ? WHERE id = 'cred-2'"
+).bind(new Date(Date.parse(now) + 3600000).toISOString()).run();
+const claimed3 = await db.prepare(CLAIM_SQL).bind(now, now).first();
+check(
+  "rate-limited key excluded from selection until reset",
+  claimed3?.id === "cred-1",
+  JSON.stringify(claimed3)
+);
+
+// The alert dedupe key prevents duplicate alerts.
+await db.prepare(
+  `INSERT INTO alerts (id, created_at, kind, severity, message, dedupe_key)
+   VALUES ('al-1', ?, 'key_invalid', 'critical', 'key bad', 'key-invalid:cred-1')`
+).bind(now).run();
+let dupAlertRejected = false;
+try {
+  await db.prepare(
+    `INSERT INTO alerts (id, created_at, kind, severity, message, dedupe_key)
+     VALUES ('al-2', ?, 'key_invalid', 'critical', 'key bad', 'key-invalid:cred-1')`
+  ).bind(now).run();
+} catch {
+  dupAlertRejected = true;
+}
+check("duplicate alert dedupe key rejected", dupAlertRejected);
+
+// v5 is fully idempotent: a complete re-run must succeed.
+let v5RerunError = null;
+try {
+  db.exec(MIGRATION_V5);
+} catch (error) {
+  v5RerunError = error;
+}
+check("v5 re-run is fully idempotent", v5RerunError === null, String(v5RerunError?.message));
 
 console.log("\n=== Migration: re-run behavior ===");
 

@@ -1452,7 +1452,7 @@ async function testDashboard() {
   const approveResponse = await worker.fetch(
     new Request(`https://worker.example/dashboard/api/action?t=${token}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Hub-CSRF": "1" },
       body: JSON.stringify({ action: "approve", planId: "pln-dash" })
     }), env
   );
@@ -1472,7 +1472,7 @@ async function testDashboard() {
   const bobAttack = await worker.fetch(
     new Request(`https://worker.example/dashboard/api/action?t=${bobLink}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Hub-CSRF": "1" },
       body: JSON.stringify({ action: "cancel", planId: "pln-dash" })
     }), env
   );

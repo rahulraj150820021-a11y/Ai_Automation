@@ -100,3 +100,59 @@ mechanism first.
 - Secrets existence ≠ service health: `/health` marks external
   integrations "configured (not verified)" until you verify them
   with real operations.
+
+## v5 additions — credential and session security
+
+### API key lifecycle
+
+- **Encryption at rest**: keys are encrypted with AES-256-GCM
+  (versioned envelope `v1:<iv>:<ciphertext+tag>`) using a key derived
+  from the `AI_CREDENTIAL_ENCRYPTION_KEY` Worker secret. GCM is
+  authenticated: tampering is detected, not silently decrypted.
+- **Fail closed**: without the secret, adding keys is refused and
+  stored keys are skipped (never a plaintext fallback). The legacy
+  `GROQ_API_KEY` secret path is independent and unaffected.
+- **Never exposed**: after saving, the key value is never returned by
+  any API, never sent to Telegram, never logged. Only `masked_hint`
+  (`gsk_••••••••7x2p`) exists in cleartext, computed once at insert.
+  Backups exclude credentials entirely (encrypted or otherwise).
+- **Rotation of the encryption secret** invalidates stored keys
+  (delete + re-add; documented in DEPLOYMENT.md §F). Rotation of a
+  provider key is just delete + re-add in the dashboard — no redeploys.
+- **Testing** uses one cheap GET /models per key — no generation
+  costs, no quota games.
+
+### Routing safety
+
+- Selection is a single atomic `UPDATE … RETURNING` — concurrent
+  requests cannot claim the same key unnoticed.
+- A 429 marks the key's cooldown (Retry-After / reset headers when
+  present, default 60s) and the request is **never** retried on another
+  key of the same provider — provider quotas are respected. Only a
+  genuinely separate configured provider may take over.
+- Invalid (401) keys are excluded permanently until re-validated;
+  repeated transient failures (5) auto-quarantine a key.
+- Failover is bounded (≤3 credentials per request), never endless.
+
+### Dashboard sessions (v5)
+
+- The 7-day link token is a bootstrap: opening it exchanges for a
+  12-hour HttpOnly, Secure, SameSite=Strict cookie. JavaScript can
+  never read it. The link remains valid for API use (compatibility).
+- All POST endpoints require a custom `X-Hub-CSRF: 1` header plus
+  same-origin `Origin` (when present) — cross-site forms can do
+  neither. Verified by tests.
+- Auth attempts are rate-limited per IP (`CF-Connecting-IP`) and both
+  logins and failures are recorded in `security_events` (displayed in
+  the Security & Audit section, along with active sessions and a
+  revoke-all control).
+- Key/routing/provider/backup management requires operator status
+  (`AI_OPERATOR_USER_IDS`); unset means single-user mode (documented).
+
+### Honest status labels
+
+`/health` distinguishes `verified` (checked at runtime) from
+`configured (not verified)`. Encryption is reported as
+`configured (AES-256-GCM)` only when the secret exists — its strength
+against a compromised Workers runtime is not claimed beyond
+encryption-at-rest in D1.

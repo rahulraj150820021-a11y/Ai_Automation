@@ -3,7 +3,10 @@
 A personal AI operating system running on Cloudflare Workers with D1,
 Queues and Cron Triggers. You talk to it in natural language on
 Telegram (WhatsApp optional); it remembers, plans, asks for approval,
-executes on schedule and reports honestly.
+executes on schedule and reports honestly — and since v5 it manages
+its own AI providers: dashboard-managed, AES-256-GCM-encrypted API
+keys with automatic health-aware rotation, budgets, monitoring,
+alerts, verified backups and a 20-section control center.
 
 ## What it does
 
@@ -24,8 +27,15 @@ executes on schedule and reports honestly.
   configured.
 - **Proactive agent**: observes failing automations and approaching
   deadlines and suggests actions — never acts on its own.
-- **Web dashboard** at `/dashboard` via a private session link you
-  generate from chat.
+- **Web dashboard** (20 sections) at `/dashboard`: session-cookie
+  login via a private link you generate from chat.
+- **AI provider control center**: add/test/enable/disable/quarantine/
+  delete API keys from the dashboard (encrypted at rest, never shown
+  again), automatic priority + round-robin rotation, quota-respecting
+  failover, provider health, model catalog, token budgets.
+- **Monitoring, alerts, backups**: system events, deduplicated alerts
+  with per-category notification preferences, verified data exports,
+  security center with session revocation.
 - **WhatsApp channel** (official WhatsApp Business Cloud API,
   config-gated) sharing the same engine and per-platform memory.
 
@@ -52,7 +62,11 @@ Automation: `/plans`, `/approve <id>`, `/reject <id>`, `/pause <id>`,
 `/retry <run id>`, `/schedules`, `/status`
 Productivity: `/goal add|done|drop|list`, `/task add|done|drop|prio|list`
 Knowledge and research: `/kb save|search|list|del`, `/research <topic>`
-Other: `/menu`, `/usage`, `/dashboard`, `/start`, `/help`
+AI control: `/ai`, `/ai_keys`, `/ai_health`, `/ai_usage`,
+`/ai_models`, `/ai_route`, `/ai_test confirm` (operators)
+System: `/menu`, `/system`, `/alerts`, `/logs`, `/settings`,
+`/backup confirm` (operators), `/backup_status`, `/dashboard`,
+`/start`, `/help`
 
 Everything also works conversationally: "remind me every evening at 6
 to review my tasks", "research the latest on fusion energy", "add task
@@ -61,7 +75,7 @@ finish the deck --due 2026-12-20 18:00".
 ## Local tests
 
 ```bash
-npm test     # 141 regression + 150 platform + 38 migration tests
+npm test     # 141 regression + 150 platform + 127 v5 + 59 migration = 477 tests
 npm run check
 ```
 

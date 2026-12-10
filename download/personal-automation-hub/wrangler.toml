@@ -8,7 +8,8 @@
 # Optional secrets/vars (see DEPLOYMENT.md):
 #   GROQ_MODEL, TAVILY_API_KEY, WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID,
 #   WHATSAPP_VERIFY_TOKEN, RESEARCH_RSS_FEEDS, ADAPTER_ACTIONS_ENABLED,
-#   GOOGLE_SCRIPT_FUNCTIONS
+#   GOOGLE_SCRIPT_FUNCTIONS, AI_CREDENTIAL_ENCRYPTION_KEY (secret),
+#   AI_OPERATOR_USER_IDS (var)
 # =====================================================================
 
 name = "personal-automation-hub"
@@ -60,3 +61,17 @@ dead_letter_queue = "personal-automation-hub-jobs-dlq"
 # Comma-separated Apps Script function names allowed to be invoked by
 # the google_apps_script_run action (registered functions only).
 # GOOGLE_SCRIPT_FUNCTIONS = ""
+
+# Comma-separated "<platform>:<platform_user_id>" entries allowed to
+# manage API keys, run /ai_test, /backup and change routing, e.g.
+# "telegram:123456789". When unset, ANY authenticated dashboard session
+# can manage keys (single-user default) — set it for multi-user bots.
+# AI_OPERATOR_USER_IDS = ""
+
+# --- required for the dashboard API Key Manager (SECRET, not a var) ---
+#   wrangler secret put AI_CREDENTIAL_ENCRYPTION_KEY
+# (32+ random characters). API keys added in the dashboard are encrypted
+# with AES-256-GCM using this secret. Without it, the key manager
+# fails closed — no key is ever stored in plaintext, and the legacy
+# GROQ_API_KEY secret keeps working. Rotating this secret invalidates
+# stored keys: delete and re-add them in the dashboard (SECURITY.md).

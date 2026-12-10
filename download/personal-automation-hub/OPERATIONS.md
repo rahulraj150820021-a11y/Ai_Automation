@@ -93,5 +93,47 @@ stateless apart from D1 and queues.
 | approvals "no longer valid" | token used twice or plan already processed | normal; check `/plans` for current state |
 | "research not available" | no `TAVILY_API_KEY` / `RESEARCH_RSS_FEEDS` | configure one provider or accept the limitation |
 | drive actions refused | `ADAPTER_ACTIONS_ENABLED` not `"true"` | verify the adapter contract (AUTOMATIONS.md), then enable |
+| cannot add API keys | `/health` → `credentialEncryption` | set the `AI_CREDENTIAL_ENCRYPTION_KEY` secret (key manager fails closed without it) |
+| keys not rotating | AI Control Center → rotation OFF or strict-priority | enable rotation and select `priority-rr` |
+| "AI provider is rate limited" | Provider Health → cooldown | cooldown clears at `rate_limit_reset_at`; other keys/providers take over automatically |
 | WhatsApp 404 | secrets not set | all three `WHATSAPP_*` values required (DEPLOYMENT.md) |
 | everything slow | D1-backed rate limiting adds one write per message | expected; verify with `wrangler tail` |
+
+## v5 operations — AI provider keys, alerts, backups
+
+### API key operations
+
+- **Add / manage keys**: dashboard → API Key Manager (operators only
+  when `AI_OPERATOR_USER_IDS` is set). Telegram never accepts keys.
+- **Key stuck in cooldown**: cooldowns come from provider 429s and
+  clear automatically at `rate_limit_reset_at` (visible in Provider
+  Health). Never manually clear a cooldown to force a rate-limited
+  provider — that bypasses quotas.
+- **Key marked invalid**: the provider rejected authentication (401).
+  Fix or replace the key, then Test it to re-validate.
+- **Auto-quarantined key**: five consecutive transient failures.
+  Investigate (`/logs`, Provider Health → last error), then Test to
+  lift the quarantine.
+- **Encryption secret lost/rotated**: stored keys become undecryptable
+  (the router skips them and logs `router.decrypt`; the legacy secret
+  keeps serving). Delete and re-add the keys.
+
+### Budgets
+
+Soft/hard daily token budgets live in the AI Control Center. The hard
+limit refuses AI requests with a friendly message and resets at 00:00
+UTC. Only provider-reported tokens count (never invented).
+
+### Alerts
+
+Deduplicated by design. Automation failures always create an alert
+row (even when Telegram delivery is suppressed by preferences).
+Deliveries go to configured operators; without operators, alerts are
+dashboard-only.
+
+### Backups
+
+Create from the dashboard (Backup & Recovery) or `/backup confirm`.
+A backup is reported "verified" only after the export was re-parsed
+and its counts matched. Downloads contain no credentials. The last 10
+backups are kept; older ones are cleaned automatically.

@@ -22,7 +22,8 @@ Expected results:
 | --- | --- |
 | `worker-tests.mjs` (v3 regression) | `RESULT: 141 passed, 0 failed` |
 | `platform-tests.mjs` (v4 platform) | `RESULT: 150 passed, 0 failed` |
-| `migration-tests.mjs` (v2-v4 migrations) | `RESULT: 38 passed, 0 failed` |
+| `v5-tests.mjs` (AI control center, v5 platform) | `RESULT: 127 passed, 0 failed` |
+| `migration-tests.mjs` (v2-v5 migrations) | `RESULT: 59 passed, 0 failed` |
 
 Files:
 
@@ -46,11 +47,23 @@ Files:
   proactive agent (evidence, once-per-day, opt-out), usage metrics and
   extended `/health`, and the gated Drive adapter including the
   Apps-Script function allowlist.
-- `migration-tests.mjs` — verifies `schema-upgrades.sql` and
-  `schema-upgrades-v4.sql` against a simulated legacy database
+- `migration-tests.mjs` — verifies `schema-upgrades.sql`,
+  `schema-upgrades-v4.sql` and `schema-upgrades-v5.sql` against a
+  simulated legacy database
   (NULL-id rows, duplicate summaries, missing lease columns), plus the
   v4 tables, version tracking, idempotency-key and suggestion-dedupe
   constraints, and full v4 re-run idempotency.
+- `v5-tests.mjs` — the v5 suite: AES-256-GCM encryption (roundtrip,
+  tamper rejection, fail-closed, masking), key CRUD + testing outcomes
+  (Valid/Invalid/Rate limited/Provider unavailable/Model unavailable/
+  Timeout), routing (managed-key usage, round-robin, priority,
+  rotation OFF, auth failover, rate-limit cooldowns with no
+  same-provider bypass, cross-provider failover, concurrent claims,
+  legacy fallback), dashboard sessions (cookie exchange, CSRF,
+  cross-user isolation, revocation), all 13 Telegram commands,
+  alerts + notification preferences + budgets, verified backups
+  (credential-free), async research + caching, the automation builder
+  and extended `/health` — including the ten required proofs.
 - `run-restart-check.mjs` — fresh-process restart proof used by
   scenario 3.
 - `d1-adapter.mjs` — minimal D1-compatible adapter over `node:sqlite`.
