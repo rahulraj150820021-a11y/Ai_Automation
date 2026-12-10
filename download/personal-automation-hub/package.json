@@ -1,10 +1,10 @@
 {
   "name": "personal-automation-hub-worker",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "Personal Automation Hub worker with persistent AI memory. This package.json exists so Node treats worker.js as an ES module for the local test suite; Cloudflare deployment does not require it.",
   "scripts": {
-    "test": "node local-tests/worker-tests.mjs"
+    "test": "node local-tests/worker-tests.mjs && node local-tests/migration-tests.mjs"
   }
 }

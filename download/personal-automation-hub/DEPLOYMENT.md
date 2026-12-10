@@ -9,9 +9,46 @@ rolling summaries, while preserving the existing architecture end to end.
 | File | Purpose |
 | --- | --- |
 | `worker.js` | The complete updated Worker code (drop-in replacement) |
-| `schema-upgrades.sql` | Additive-only D1 changes: one new table + four indexes |
+| `schema-upgrades.sql` | Additive-only D1 changes: lease columns, NULL-id backfills, summary dedupe + unique index, hot-path indexes |
 | `local-tests/` | Offline test suite (no network, no Cloudflare account needed) |
 | `package.json` | Only exists so Node treats `worker.js` as an ES module for the local tests; deployment does not need it |
+
+## Changes in this revision (fix list)
+
+1. **Explicit IDs everywhere.** The four memory tables use TEXT primary
+   keys, so every `INSERT` now supplies a generated id
+   (`conversation_messages`, `user_memory`, `memory_audit`,
+   `conversation_summaries`).
+2. **Sortable message IDs.** `conversation_messages` ids are
+   `<13-digit epoch ms>-<4-digit sequence>-<6 hex random>` — timestamp
+   prefixed and lexicographically sortable, so `ORDER BY id DESC` is
+   chronological, `id > last_message_id` marks the unsummarized range,
+   current-message exclusion works, and `/history` coverage counts are
+   correct. `saveConversationMessage()` inserts the id explicitly and
+   returns exactly that id.
+3. **Summary upsert.** Summaries are written with a single
+   `INSERT ... ON CONFLICT (platform, platform_user_id, chat_id)
+   DO UPDATE` backed by a new unique index — the existing unique row is
+   updated, never duplicated, even under concurrent summarization.
+4. **Telegram response validation.** `telegramApi` now parses the JSON
+   body and checks its actual `ok` property; HTTP 200 alone no longer
+   counts as success (200 + `ok:false` and invalid JSON are failures).
+5. **Lease-based webhook idempotency.** An update is claimed with a
+   processing lease and only marked done after its response succeeded.
+   Redeliveries during the lease answer 503 (Telegram retries later);
+   redeliveries after the lease expired reclaim the update, so failed
+   deliveries are never silently lost. The old logic marked updates as
+   processed up front, which dropped any update whose processing failed.
+6. **Legacy NULL-id rows.** Rows written by the previous version
+   (inserts without an id leave NULL in a TEXT primary key) are handled
+   safely by the worker (they sort as the oldest messages and are
+   excluded from summary boundaries) and are backfilled by
+   `schema-upgrades.sql`.
+7. **`/health`** now also verifies the `state` / `lease_expires_at`
+   lease columns and reports the exact migration state.
+
+Everything else is unchanged: model, secrets, bindings, webhook
+validation, formatting, chunking, retries, commands and routing.
 
 ## What is preserved from the existing worker
 
@@ -30,7 +67,7 @@ rolling summaries, while preserving the existing architecture end to end.
 - Long-term memory in `user_memory` with an audit trail in `memory_audit`.
 - Rolling conversation summaries in `conversation_summaries`.
 - Commands: `/remember`, `/memory`, `/forget`, `/clear_memory`, `/history` (plus upgraded `/start` and `/help`).
-- Webhook idempotency via the new `processed_updates` table.
+- Webhook idempotency via `processed_updates` with a processing lease (never marks an update done before its response succeeded).
 - Groq context assembly in the required order: system instructions, relevant memories, conversation summary, recent history (16 messages), current message.
 - Timeouts, retries for transient Groq/Telegram failures, best-effort rate limiting, structured JSON logging, graceful degradation whenever D1 or memory data is unavailable.
 
@@ -38,8 +75,22 @@ rolling summaries, while preserving the existing architecture end to end.
 
 ## 1. D1 schema changes (required, additive only)
 
-The four memory tables already exist and are never recreated or modified.
-The only schema change is one new table plus hot-path indexes:
+The four memory tables already exist and are never recreated or
+modified. `schema-upgrades.sql` contains, in order:
+
+1. `processed_updates` base table (created on first run; already exists
+   if the previous worker version was deployed) plus two `ALTER TABLE`
+   statements adding the lease columns `state` and `lease_expires_at`.
+   Existing rows default to `state = 'done'`.
+2. Backfills: every legacy row with a NULL id gets a generated id
+   (message ids use the same sortable `<13-digit ms>-...` format the
+   worker generates, derived from `created_at`, so ordering stays
+   chronological across old and new rows).
+3. Duplicate `conversation_summaries` rows are removed (the newest row
+   per conversation is kept) and a unique index on
+   `(platform, platform_user_id, chat_id)` enforces one summary row per
+   conversation — this is what the worker's summary upsert relies on.
+4. The four hot-path indexes.
 
 ```bash
 # Preview what will run (optional): open schema-upgrades.sql.
@@ -50,20 +101,34 @@ npx wrangler d1 execute <YOUR_D1_NAME> --local --file=./schema-upgrades.sql
 npx wrangler d1 execute <YOUR_D1_NAME> --remote --file=./schema-upgrades.sql
 ```
 
+Important:
+
+- **Run the migration BEFORE deploying the new worker.** The summary
+  upsert needs the unique index; without it, summarization is skipped
+  (logged, not fatal) until the migration runs.
+- The two `ALTER TABLE` statements fail with "duplicate column name" if
+  they have already been applied. Everything else in the file is
+  idempotent (`IF NOT EXISTS`, `WHERE id IS NULL`, dedupe-by-group). On
+  a re-run, remove those two lines or ignore that single error.
+
 Verify:
 
 ```bash
 npx wrangler d1 execute <YOUR_D1_NAME> --remote \
-  --command "SELECT name FROM sqlite_master WHERE type='table' AND name='processed_updates' OR type='index' AND name LIKE 'idx_%'"
+  --command "SELECT (SELECT COUNT(*) FROM conversation_messages WHERE id IS NULL) AS null_message_ids, (SELECT COUNT(*) FROM conversation_summaries) AS summary_rows, (SELECT COUNT(*) FROM sqlite_master WHERE name IN ('idx_conversation_summaries_unique','idx_conversation_messages_lookup','idx_user_memory_active','idx_memory_audit_lookup')) AS indexes_present"
 ```
 
-Expected: `processed_updates` plus the four `idx_...` indexes, and no errors.
-All statements use `IF NOT EXISTS`, so the script is safe to re-run.
+Expected: `null_message_ids = 0`, one `summary_rows` row per
+conversation, `indexes_present = 4`.
 
 Notes:
 
-- No existing table, trigger or row is touched; there are no destructive migrations.
-- The code assumes `id` columns are integer autoincrement primary keys (the D1 default). If your memory tables use TEXT UUID ids instead, stop and report back — ordering would need to switch to `created_at` cursors.
+- No existing table, trigger or view is dropped. The only data change is
+  removing duplicate summary rows (the newest is kept) so the unique
+  index can be created, and filling NULL ids with generated ones.
+- If some legacy rows have an unparseable `created_at`, their id stays
+  NULL; the worker treats such rows as the oldest messages and never
+  breaks on them.
 
 ## 2. New environment variables or bindings
 
@@ -73,16 +138,18 @@ Notes:
 
 ## 3. Deploy
 
-1. Replace the contents of your existing worker entry file (for example
+1. Run the D1 migration first (section 1) — the worker's summary upsert
+   needs the unique index it creates.
+2. Replace the contents of your existing worker entry file (for example
    `src/index.js` or `worker.js` in your project) with the contents of
    `worker.js` from this package.
-2. Deploy as usual:
+3. Deploy as usual:
 
 ```bash
 npx wrangler deploy
 ```
 
-3. The Telegram webhook URL and secret stay exactly as they are — nothing
+4. The Telegram webhook URL and secret stay exactly as they are — nothing
    needs to be re-registered.
 
 ## 4. How the system works (tuning reference)
@@ -99,6 +166,7 @@ All tunable values live in the exported `LIMITS` object at the top of
 | `MEMORY_MAX_PER_USER` | 200 | Active memories per user |
 | `MEMORY_CONTEXT_LIMIT` | 8 | Memories injected into one Groq call |
 | `RATE_LIMIT_MAX_MESSAGES` | 20 per 60s | Best-effort abuse protection (per isolate) |
+| `UPDATE_LEASE_MS` | 180s | Webhook processing lease; redeliveries reclaim an update only after it expires |
 | `GROQ_TIMEOUT_MS` / `GROQ_RETRY_ATTEMPTS` | 30s / 2 | Transient-failure handling (429, 5xx, timeouts) |
 
 Behavioral rules:
@@ -106,8 +174,20 @@ Behavioral rules:
 - Memory is stored only on explicit `/remember` requests; nothing is auto-extracted from chats.
 - Secrets are never stored: passwords, API keys, tokens, private keys, payment-card-like digits and long high-entropy strings are refused with an explanation.
 - History is isolated by platform + user + chat; memories are per user and follow the user across their chats; nothing from one user is ever sent to Groq for another.
-- Telegram webhook retries are absorbed via `processed_updates` (`{"ok":true,"duplicate":true}`), so retried updates never double-store messages or double-send answers.
-- Summarization runs after the reply is already delivered (via `ctx.waitUntil` when available), updates the single existing summary row, and is skipped entirely below the threshold to control API costs.
+- Webhook idempotency uses a processing lease: an update is claimed on
+  arrival and only marked done after its response succeeded. A retry of
+  a completed update answers `{"ok":true,"duplicate":true}`; a retry
+  while the update is still processing answers 503 (Telegram retries
+  later); a retry after the lease expired reclaims the update and
+  processes it again, so failed deliveries are never silently lost. In
+  the rare case a delivery fails after the answer was already saved to
+  history, a reclaimed redelivery can insert that exchange twice —
+  preferable to losing the message.
+- Every insert into the TEXT-primary-key memory tables supplies an
+  explicit id; conversation-message ids are timestamp-prefixed and
+  lexicographically sortable, so ordering and summary boundaries work
+  with plain string comparison.
+- Summarization runs after the reply is already delivered (via `ctx.waitUntil` when available), updates the single existing summary row via upsert, and is skipped entirely below the threshold to control API costs.
 - A D1 or memory failure never breaks ordinary chat: history/memory reads degrade to empty context, commands answer with a clear error message, and the health endpoint reports 503.
 
 ## 5. Local tests (offline, already run in this package)
@@ -121,21 +201,25 @@ cd personal-automation-hub
 npm test
 # or directly:
 node local-tests/worker-tests.mjs
+node local-tests/migration-tests.mjs
 ```
 
 Expected output (verified in this environment):
 
 ```
-RESULT: 95 passed, 0 failed
+RESULT: 111 passed, 0 failed
 ALL TESTS PASSED
+RESULT: 16 passed, 0 failed
+ALL MIGRATION TESTS PASSED
 ```
 
-The suite runs the real worker code against a real SQLite database through
-a D1-compatible adapter with mocked Groq/Telegram APIs, and covers all 15
-required scenarios plus regression checks:
+The worker suite runs the real worker code against a real SQLite
+database (with the production shape: TEXT primary keys) through a
+D1-compatible adapter with mocked Groq/Telegram APIs:
 
 1. New Telegram user conversation.
-2. Multiple consecutive messages (chronological context).
+2. Multiple consecutive messages (chronological context; explicit text
+   ids are timestamp-prefixed and lexically sortable).
 3. History retrieval after a Worker restart (fresh process, same database).
 4. Explicit memory creation (row + audit trail).
 5. Memory retrieval in a later conversation (injected as Groq context).
@@ -143,16 +227,29 @@ required scenarios plus regression checks:
 7. Memory deactivation (`/forget`, removed from future context).
 8. Clear-memory confirmation flow.
 9. Different users, chats and group members fully isolated.
-10. Long conversations: rolling summary created, then updated in place (never duplicated), recent raw messages kept.
+10. Long conversations: rolling summary upserted in place (never
+    duplicated), boundary stored as the exact text id of the last
+    summarized message, recent raw messages kept.
 11. Groq API failures: 500s (retried), 429 (retried, recovers), timeouts, empty answers.
-12. Telegram webhook duplicate deliveries (no double storage, no double answer).
+12. Webhook idempotency: duplicate deliveries absorbed; a live lease
+    answers 503 without processing; an expired lease is reclaimed; a
+    failed Telegram delivery is redelivered successfully (no silent
+    loss); HTTP 200 with `ok:false` in the Telegram body is a failure.
 13. Missing optional memory data (no memory/summary/history).
 14. D1 database errors (chat still answers, commands degrade, health 503).
-15. `/health` endpoint: all checks, missing table/queue/secret reporting, 401/400/404 routing.
+15. `/health` endpoint: all checks, missing table/columns/queue/secret reporting, 401/400/404 routing.
+16. Legacy rows with NULL ids (previous deployment): safe ordering,
+    inclusion as older history, correct `/history` counts.
 
 Extras: secret refusal, memory limits, over-long input, unknown command
 passthrough, message chunking, rate limiting, history window cap, `/start`
 and `/help` content.
+
+The migration suite verifies `schema-upgrades.sql` against a simulated
+legacy database: NULL-id backfills (unique, sortable, chronological),
+duplicate summary removal, the unique index and the summary upsert
+behavior, lease columns added to an existing `processed_updates` table,
+and the documented re-run behavior.
 
 ## 6. Post-deploy verification
 
@@ -179,10 +276,11 @@ Expected while everything is configured:
 }
 ```
 
-If `schema-upgrades.sql` has not been run yet, expect HTTP 503 with
-`"checks": { ..., "webhookIdempotency": "missing" }` and
-`"missingIdempotencyTables": ["processed_updates"]` — secret values are
-never exposed, only secret names.
+If the migration has not fully run, expect HTTP 503 with
+`"webhookIdempotency": "missing"` (table absent) or
+`"webhookIdempotency": "incomplete"` with
+`"missingIdempotencyColumns": ["state","lease_expires_at"]` (lease
+columns absent) — secret values are never exposed, only secret names.
 
 Webhook auth still enforced:
 
@@ -203,6 +301,13 @@ curl -s -X POST http://localhost:8787/telegram \
 # First delivery:  {"ok":true}
 # Same update again: {"ok":true,"duplicate":true}
 ```
+
+Note: if the same update is redelivered while the first delivery is
+still being processed (for example during a slow Groq call), the worker
+replies HTTP 503 `{"ok":false,"error":"update is already being
+processed"}` — that is correct lease behavior; Telegram retries and the
+answer is delivered once. Only completed updates are absorbed as
+duplicates.
 
 Telegram manual test script (in your bot chat) and expected replies:
 
@@ -232,17 +337,27 @@ npx wrangler d1 execute <YOUR_D1_NAME> --remote \
 npx wrangler d1 execute <YOUR_D1_NAME> --remote \
   --command "SELECT chat_id, last_message_id, length(summary) FROM conversation_summaries"
 npx wrangler d1 execute <YOUR_D1_NAME> --remote \
-  --command "SELECT COUNT(*) FROM processed_updates"
+  --command "SELECT state, COUNT(*) FROM processed_updates GROUP BY state"
 ```
+
+Expected: no NULL `id` values, exactly one summary row per
+`(platform, platform_user_id, chat_id)`, and `processed_updates` rows
+almost always in state `done` (a long-lived `processing` row means an
+update whose delivery failed; it self-heals on Telegram's next retry
+after the lease expires).
 
 ## 7. Verification status (honest)
 
-Verified locally in this environment: the full offline suite above
-(95 checks, all 15 required scenarios plus regression extras) runs green
-against the actual `worker.js` delivered here, including a fresh-process
-restart test against a persisted database.
+Verified locally in this environment: the full offline worker suite
+(111 checks, all 16 scenarios plus regression extras) and the migration
+suite (16 checks against a simulated legacy database) run green against
+the actual `worker.js` and `schema-upgrades.sql` delivered here,
+including a fresh-process restart test against a persisted database.
+Both suites were run repeatedly (3 consecutive runs) with identical
+results.
 
-Not verified here: an actual deployment to Cloudflare, live Groq calls and
-live Telegram delivery — this environment has no access to your
+Not verified here: an actual deployment to Cloudflare, live Groq calls
+and live Telegram delivery — this environment has no access to your
 Cloudflare account, D1 instance or bot token. Run the steps in sections
-1–3, then the post-deploy checks in section 6.
+1–3 (migration first, then deploy), then the post-deploy checks in
+section 6.

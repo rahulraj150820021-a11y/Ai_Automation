@@ -213,6 +213,26 @@ async function scenario2() {
     "SELECT COUNT(*) AS count FROM conversation_messages"
   ).first();
   check("six messages stored after three exchanges", count.count === 6, String(count.count));
+
+  // Explicit text ids: timestamp-prefixed, lexicographically sortable.
+  const idRows = await env.DB.prepare(
+    "SELECT id FROM conversation_messages ORDER BY rowid"
+  ).all();
+  const idList = idRows.results.map(row => row.id);
+  check(
+    "message ids are explicit timestamp-prefixed text ids",
+    idList.every(id => /^\d{13}-\d{4}-[0-9a-f]{6}$/.test(id)),
+    JSON.stringify(idList.slice(0, 2))
+  );
+  check(
+    "lexical id order equals chronological insertion order",
+    [...idList].sort().every((id, index) => id === idList[index]),
+    JSON.stringify(idList)
+  );
+  check(
+    "no NULL ids were inserted",
+    idList.every(id => id !== null)
+  );
   mock.restore();
 }
 
@@ -569,16 +589,20 @@ async function scenario10() {
       "SELECT summary, last_message_id FROM conversation_summaries WHERE platform_user_id = '8001'"
     ).all();
     check(
-      "exactly one summary row (updated, not duplicated)",
+      "exactly one summary row (upserted, never duplicated)",
       summaryRows.results.length === 1,
       String(summaryRows.results.length)
     );
+    // The control user occupies rowids 1-6, so user 8001's second
+    // summarized batch (the six messages after the first six) ends at
+    // the 18th inserted row. The boundary must be that row's text id.
+    const boundary = await env.DB.prepare(
+      "SELECT id FROM conversation_messages WHERE rowid = 18"
+    ).first();
     check(
-      "summary covers the expected message boundary",
-      // The control user occupies table ids 1-6, so user 8001's second
-      // summarized batch (6 messages after the first 6) ends at id 18.
-      summaryRows.results[0].last_message_id === 18,
-      String(summaryRows.results[0]?.last_message_id)
+      "summary boundary is the exact text id of the 18th message",
+      summaryRows.results[0].last_message_id === boundary?.id,
+      `${summaryRows.results[0]?.last_message_id} vs ${boundary?.id}`
     );
     check(
       "summary content stored",
@@ -697,10 +721,10 @@ async function scenario11() {
 }
 
 // ---------------------------------------------------------------------
-// Scenario 12: Telegram webhook duplicate deliveries
+// Scenario 12: duplicate webhook deliveries and processing lease
 // ---------------------------------------------------------------------
 async function scenario12() {
-  section("Scenario 12: duplicate webhook deliveries");
+  section("Scenario 12: duplicate webhook deliveries and lease");
   const mock = installFetchMock();
   const env = makeEnv(freshDb());
 
@@ -708,6 +732,15 @@ async function scenario12() {
     chatId: 8201, userId: 8201, text: "Duplicate test message"
   });
   check("first delivery ok", first.body.ok === true, JSON.stringify(first.body));
+
+  const claimRow = await env.DB.prepare(
+    "SELECT state, lease_expires_at FROM processed_updates WHERE update_id = ?"
+  ).bind(first.updateId).first();
+  check(
+    "update marked done only after the response succeeded",
+    claimRow?.state === "done" && claimRow?.lease_expires_at === null,
+    JSON.stringify(claimRow)
+  );
 
   const groqBefore = mock.state.groqChatCalls.length;
   const telegramBefore = mock.state.telegramCalls.length;
@@ -721,7 +754,7 @@ async function scenario12() {
     { forceUpdateId: first.updateId }
   );
   check(
-    "retry absorbed and flagged as duplicate",
+    "retry of a completed update absorbed and flagged as duplicate",
     retry.body.ok === true && retry.body.duplicate === true,
     JSON.stringify(retry.body)
   );
@@ -730,12 +763,109 @@ async function scenario12() {
     "SELECT COUNT(*) AS count FROM conversation_messages"
   ).first();
   check(
-    "no duplicate message storage",
+    "no duplicate message storage or double answer",
     rowsAfter.count === rowsBefore.count &&
       mock.state.groqChatCalls.length === groqBefore &&
       mock.state.telegramCalls.length === telegramBefore,
     `rows ${rowsBefore.count}->${rowsAfter.count}, groq ${groqBefore}->${mock.state.groqChatCalls.length}, tg ${telegramBefore}->${mock.state.telegramCalls.length}`
   );
+
+  // A redelivery while the first delivery is still processing answers
+  // 503 (Telegram retries later) instead of double-processing.
+  const leaseUpdateId = first.updateId + 10000;
+  await env.DB.prepare(
+    `INSERT INTO processed_updates (update_id, chat_id, state, lease_expires_at, processed_at)
+     VALUES (?, 8201, 'processing', ?, ?)`
+  ).bind(leaseUpdateId, new Date(Date.now() + 60000).toISOString(), new Date().toISOString()).run();
+
+  const busyBefore = mock.state.groqChatCalls.length;
+  const busy = await sendTelegramMessage(
+    env,
+    { chatId: 8201, userId: 8201, text: "Should not run yet" },
+    { forceUpdateId: leaseUpdateId }
+  );
+  check(
+    "update with a live lease answers 503 and is not processed",
+    busy.response.status === 503 &&
+      busy.body.ok === false &&
+      mock.state.groqChatCalls.length === busyBefore,
+    `${busy.response.status} ${JSON.stringify(busy.body)} groqDelta=${mock.state.groqChatCalls.length - busyBefore}`
+  );
+
+  // An expired lease means the previous attempt died: the update is
+  // reclaimed and processed normally.
+  await env.DB.prepare(
+    "UPDATE processed_updates SET lease_expires_at = ? WHERE update_id = ?"
+  ).bind(new Date(Date.now() - 1000).toISOString(), leaseUpdateId).run();
+
+  const reclaimed = await sendTelegramMessage(
+    env,
+    { chatId: 8201, userId: 8201, text: "Should run after reclaim" },
+    { forceUpdateId: leaseUpdateId }
+  );
+  check("expired lease is reclaimed and processed", reclaimed.body.ok === true, JSON.stringify(reclaimed.body));
+
+  const reclaimedRow = await env.DB.prepare(
+    "SELECT state FROM processed_updates WHERE update_id = ?"
+  ).bind(leaseUpdateId).first();
+  check("reclaimed update completes as done", reclaimedRow?.state === "done", JSON.stringify(reclaimedRow));
+
+  // A failed Telegram delivery must not lose the message: the update is
+  // NOT marked done, and a later redelivery (after the lease expires)
+  // delivers the answer.
+  mock.setTelegramHandler(() => jsonResponse({ ok: false, error_code: 500 }, { status: 500 }));
+
+  const failedUpdateId = leaseUpdateId + 1;
+  const failed = await sendTelegramMessage(
+    env,
+    { chatId: 8202, userId: 8202, text: "Delivery will fail" },
+    { forceUpdateId: failedUpdateId }
+  );
+  check("failed delivery returns 502 to Telegram", failed.response.status === 502, String(failed.response.status));
+
+  let failedRow = await env.DB.prepare(
+    "SELECT state FROM processed_updates WHERE update_id = ?"
+  ).bind(failedUpdateId).first();
+  check(
+    "failed update is not marked done (lease kept for redelivery)",
+    failedRow?.state === "processing",
+    JSON.stringify(failedRow)
+  );
+
+  mock.setTelegramHandler(null);
+  await env.DB.prepare(
+    "UPDATE processed_updates SET lease_expires_at = ? WHERE update_id = ?"
+  ).bind(new Date(Date.now() - 1000).toISOString(), failedUpdateId).run();
+
+  const redelivered = await sendTelegramMessage(
+    env,
+    { chatId: 8202, userId: 8202, text: "Delivery will fail" },
+    { forceUpdateId: failedUpdateId }
+  );
+  check("redelivered update succeeds", redelivered.body.ok === true, JSON.stringify(redelivered.body));
+  check(
+    "user receives the answer on redelivery (no silent loss)",
+    mock.state.telegramCalls.at(-1).body.text.startsWith("Groq reply #"),
+    mock.state.telegramCalls.at(-1).body.text
+  );
+  failedRow = await env.DB.prepare(
+    "SELECT state FROM processed_updates WHERE update_id = ?"
+  ).bind(failedUpdateId).first();
+  check("redelivered update completes as done", failedRow?.state === "done", JSON.stringify(failedRow));
+
+  // HTTP 200 with ok:false in the Telegram JSON body is a failure.
+  mock.setTelegramHandler(() =>
+    jsonResponse({ ok: false, error_code: 400, description: "Bad Request: chat not found" })
+  );
+  const rejected = await sendTelegramMessage(env, {
+    chatId: 8203, userId: 8203, text: "Bot API rejects this"
+  });
+  check(
+    "Telegram ok:false body treated as a delivery failure (502)",
+    rejected.response.status === 502,
+    String(rejected.response.status)
+  );
+  mock.setTelegramHandler(null);
   mock.restore();
 }
 
@@ -922,6 +1052,54 @@ async function scenario15() {
 }
 
 // ---------------------------------------------------------------------
+// Scenario 16: pre-existing rows with NULL ids (legacy deployment)
+// ---------------------------------------------------------------------
+async function scenario16() {
+  section("Scenario 16: legacy rows with NULL ids");
+  const mock = installFetchMock();
+  const env = makeEnv(freshDb());
+
+  // Rows written by the previous worker version: inserts without an
+  // explicit id leave NULL in the TEXT primary key column.
+  await env.DB.prepare(
+    `INSERT INTO conversation_messages
+       (platform, platform_user_id, chat_id, role, content, created_at)
+     VALUES ('telegram', '9501', '9501', 'user', 'Legacy question', ?)`
+  ).bind(new Date(Date.now() - 120000).toISOString()).run();
+  await env.DB.prepare(
+    `INSERT INTO conversation_messages
+       (platform, platform_user_id, chat_id, role, content, created_at)
+     VALUES ('telegram', '9501', '9501', 'assistant', 'Legacy answer', ?)`
+  ).bind(new Date(Date.now() - 90000).toISOString()).run();
+
+  const { body } = await sendTelegramMessage(env, {
+    chatId: 9501, userId: 9501, text: "New question after upgrade"
+  });
+  check("webhook ok with legacy rows present", body.ok === true, JSON.stringify(body));
+
+  const payload = mock.state.groqChatCalls.at(-1).body;
+  const contents = payload.messages.map(m => m.content);
+  check(
+    "legacy rows treated as older history, current message last and exactly once",
+    contents.indexOf("Legacy question") !== -1 &&
+      contents.indexOf("Legacy question") < contents.indexOf("New question after upgrade") &&
+      contents.indexOf("New question after upgrade") === contents.length - 1 &&
+      contents.filter(c => c === "New question after upgrade").length === 1,
+    JSON.stringify(contents)
+  );
+
+  await sendTelegramMessage(env, { chatId: 9501, userId: 9501, text: "/history" });
+  const historyReply = mock.state.telegramCalls.at(-1).body.text;
+  check(
+    "/history counts legacy and new rows without crashing",
+    historyReply.includes("Messages stored for this chat: 4") &&
+      historyReply.includes("across all your chats: 4"),
+    historyReply.replace(/\n/g, " | ")
+  );
+  mock.restore();
+}
+
+// ---------------------------------------------------------------------
 // Extra regression and safety tests
 // ---------------------------------------------------------------------
 async function extraTests() {
@@ -1070,6 +1248,7 @@ async function main() {
   await scenario13();
   await scenario14();
   await scenario15();
+  await scenario16();
   await extraTests();
 
   console.log = realLog;

@@ -1,0 +1,261 @@
+#!/usr/bin/env node
+/**
+ * Migration verification for schema-upgrades.sql.
+ *
+ * Builds a database in the "legacy" state — the four memory tables
+ * with TEXT primary keys containing rows written by the previous
+ * worker version (NULL ids, duplicate summary rows), plus a
+ * processed_updates table without the lease columns — runs the real
+ * migration file against it, and verifies the outcome.
+ *
+ * Usage (from this directory):  node migration-tests.mjs
+ */
+import { D1Database } from "./d1-adapter.mjs";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const MIGRATION = readFileSync(join(HERE, "..", "schema-upgrades.sql"), "utf8");
+
+let passed = 0;
+let failed = 0;
+
+function check(label, condition, detail = "") {
+  if (condition) {
+    passed += 1;
+    console.log(`  PASS  ${label}`);
+  } else {
+    failed += 1;
+    console.log(`  FAIL  ${label}${detail ? " -- " + detail : ""}`);
+  }
+}
+
+// ---------------------------------------------------------------------
+// Legacy state: what the previous deployed version left behind.
+// ---------------------------------------------------------------------
+const db = new D1Database(":memory:");
+
+db.exec(`
+CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT);
+CREATE TABLE automations (id INTEGER PRIMARY KEY AUTOINCREMENT);
+CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT);
+CREATE TABLE conversations (id INTEGER PRIMARY KEY AUTOINCREMENT);
+CREATE TABLE execution_logs (id INTEGER PRIMARY KEY AUTOINCREMENT);
+CREATE TABLE confirmations (id INTEGER PRIMARY KEY AUTOINCREMENT);
+CREATE TABLE automation_schedules (id INTEGER PRIMARY KEY AUTOINCREMENT);
+
+CREATE TABLE conversation_messages (
+  id TEXT PRIMARY KEY, platform TEXT NOT NULL, platform_user_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE user_memory (
+  id TEXT PRIMARY KEY, platform TEXT NOT NULL, platform_user_id TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'other', memory_key TEXT NOT NULL,
+  memory_value TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'user_command',
+  confidence REAL NOT NULL DEFAULT 1.0, active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE conversation_summaries (
+  id TEXT PRIMARY KEY, platform TEXT NOT NULL, platform_user_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL, summary TEXT NOT NULL, last_message_id INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE memory_audit (
+  id TEXT PRIMARY KEY, platform TEXT NOT NULL, platform_user_id TEXT NOT NULL,
+  memory_key TEXT NOT NULL, action TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE processed_updates (
+  update_id INTEGER PRIMARY KEY, chat_id INTEGER, processed_at TEXT NOT NULL
+);
+`);
+
+const iso = offsetSeconds =>
+  new Date(Date.now() - offsetSeconds * 1000).toISOString();
+
+// Legacy conversation rows: inserted without ids (NULL id).
+for (const [role, content, age] of [
+  ["user", "Legacy question one", 300],
+  ["assistant", "Legacy answer one", 290],
+  ["user", "Legacy question two", 280],
+  ["assistant", "Legacy answer two", 270],
+  ["user", "Legacy question three", 260]
+]) {
+  await db.prepare(
+    `INSERT INTO conversation_messages
+       (platform, platform_user_id, chat_id, role, content, created_at)
+     VALUES ('telegram', '9501', '9501', ?, ?, ?)`
+  ).bind(role, content, iso(age)).run();
+}
+
+// Legacy memory rows without ids.
+await db.prepare(
+  `INSERT INTO user_memory
+     (platform, platform_user_id, category, memory_key, memory_value,
+      source, confidence, active, created_at, updated_at)
+   VALUES ('telegram', '9501', 'project', 'Project Aurora',
+           'launch planned for March', 'user_command', 1.0, 1, ?, ?)`
+).bind(iso(400), iso(400)).run();
+await db.prepare(
+  `INSERT INTO memory_audit
+     (platform, platform_user_id, memory_key, action, created_at)
+   VALUES ('telegram', '9501', 'Project Aurora', 'create', ?)`
+).bind(iso(400)).run();
+
+// Duplicate summary rows for one conversation (the old
+// select-then-insert race), plus one clean conversation.
+await db.prepare(
+  `INSERT INTO conversation_summaries
+     (platform, platform_user_id, chat_id, summary, last_message_id, updated_at)
+   VALUES ('telegram', '9501', '9501', 'stale first summary', 1, ?)`
+).bind(iso(300)).run();
+await db.prepare(
+  `INSERT INTO conversation_summaries
+     (platform, platform_user_id, chat_id, summary, last_message_id, updated_at)
+   VALUES ('telegram', '9501', '9501', 'newer merged summary', 3, ?)`
+).bind(iso(250)).run();
+await db.prepare(
+  `INSERT INTO conversation_summaries
+     (platform, platform_user_id, chat_id, summary, last_message_id, updated_at)
+   VALUES ('telegram', '9502', '9502', 'other conversation summary', 5, ?)`
+).bind(iso(200)).run();
+
+// A processed_updates row written by the old up-front dedupe logic.
+await db.prepare(
+  `INSERT INTO processed_updates (update_id, chat_id, processed_at)
+   VALUES (111000, 9501, ?)`
+).bind(iso(500)).run();
+
+// ---------------------------------------------------------------------
+// Run the real migration file.
+// ---------------------------------------------------------------------
+db.exec(MIGRATION);
+
+// ---------------------------------------------------------------------
+// Verify.
+// ---------------------------------------------------------------------
+console.log("\n=== Migration: explicit ids backfilled ===");
+
+for (const table of [
+  "conversation_messages",
+  "user_memory",
+  "conversation_summaries",
+  "memory_audit"
+]) {
+  const nullIds = await db.prepare(
+    `SELECT COUNT(*) AS count FROM ${table} WHERE id IS NULL`
+  ).first();
+  check(`${table}: no NULL ids remain`, nullIds.count === 0, String(nullIds.count));
+
+  const dupes = await db.prepare(
+    `SELECT COUNT(*) AS count FROM (
+       SELECT id FROM ${table} GROUP BY id HAVING COUNT(*) > 1
+     )`
+  ).first();
+  check(`${table}: ids are unique`, dupes.count === 0, String(dupes.count));
+}
+
+const messageIds = await db.prepare(
+  "SELECT id, content, created_at FROM conversation_messages"
+).all();
+check(
+  "message ids use the sortable worker format",
+  messageIds.results.every(row => /^\d{13}-legacy-\d{8}$/.test(row.id)),
+  JSON.stringify(messageIds.results.slice(0, 2))
+);
+
+// Lexical id order must match created_at order (oldest first).
+const byId = await db.prepare(
+  "SELECT created_at FROM conversation_messages ORDER BY id"
+).all();
+const chronological = [...messageIds.results].sort(
+  (a, b) => a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0
+);
+check(
+  "ORDER BY id is chronological across backfilled rows",
+  byId.results.every((row, index) => row.created_at === chronological[index].created_at),
+  JSON.stringify(byId.results.map(r => r.created_at))
+);
+
+console.log("\n=== Migration: summaries deduplicated with unique index ===");
+
+const summaries = await db.prepare(
+  "SELECT chat_id, summary FROM conversation_summaries ORDER BY chat_id"
+).all();
+check(
+  "exactly one summary row per conversation (newest kept)",
+  summaries.results.length === 2 &&
+    summaries.results.some(row => row.summary === "newer merged summary") &&
+    summaries.results.some(row => row.summary === "other conversation summary"),
+  JSON.stringify(summaries.results)
+);
+
+const uniqueIndex = await db.prepare(
+  `SELECT name FROM sqlite_master
+   WHERE type = 'index' AND name = 'idx_conversation_summaries_unique'
+     AND tbl_name = 'conversation_summaries'`
+).first();
+check("unique index idx_conversation_summaries_unique exists", Boolean(uniqueIndex));
+
+// The worker's upsert relies on the unique index: a second insert for
+// the same conversation must update, not duplicate.
+await db.prepare(
+  `INSERT INTO conversation_summaries
+     (id, platform, platform_user_id, chat_id, summary, last_message_id, updated_at)
+   VALUES ('sum-test', 'telegram', '9501', '9501', 'upserted summary', 5, ?)
+   ON CONFLICT (platform, platform_user_id, chat_id) DO UPDATE SET
+     summary = excluded.summary, updated_at = excluded.updated_at`
+).bind(iso(1)).run();
+const afterUpsert = await db.prepare(
+  "SELECT COUNT(*) AS count, MAX(summary) AS latest FROM conversation_summaries WHERE chat_id = '9501'"
+).first();
+check(
+  "summary upsert updates the single row in place",
+  afterUpsert.count === 1 && afterUpsert.latest === "upserted summary",
+  JSON.stringify(afterUpsert)
+);
+
+console.log("\n=== Migration: lease columns added to processed_updates ===");
+
+const leaseRow = await db.prepare(
+  "SELECT state, lease_expires_at FROM processed_updates WHERE update_id = 111000"
+).first();
+check(
+  "legacy processed_updates row defaults to state done",
+  leaseRow?.state === "done",
+  JSON.stringify(leaseRow)
+);
+
+const insertWithLease = await db.prepare(
+  `INSERT INTO processed_updates
+     (update_id, chat_id, state, lease_expires_at, processed_at)
+   VALUES (111001, 9501, 'processing', ?, ?)`
+).bind(new Date(Date.now() + 60000).toISOString(), new Date().toISOString()).run();
+check(
+  "new claims can insert lease rows (columns writable)",
+  insertWithLease.meta.changes === 1,
+  JSON.stringify(insertWithLease)
+);
+
+console.log("\n=== Migration: re-run behavior ===");
+
+let rerunError = null;
+try {
+  db.exec(MIGRATION);
+} catch (error) {
+  rerunError = error;
+}
+check(
+  "re-run fails only on the documented ALTER statements",
+  rerunError === null || /duplicate column/i.test(String(rerunError?.message)),
+  String(rerunError?.message)
+);
+if (rerunError) {
+  console.log("  NOTE  re-run stopped at an ALTER (documented); the remaining");
+  console.log("        statements are idempotent and were verified separately.");
+}
+
+console.log(`\nRESULT: ${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);
+console.log("ALL MIGRATION TESTS PASSED");

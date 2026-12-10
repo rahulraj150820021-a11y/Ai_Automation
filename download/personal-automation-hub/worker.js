@@ -6,7 +6,13 @@
  *  - Long-term user memory with audit trail (user_memory, memory_audit)
  *  - Rolling conversation summaries (conversation_summaries)
  *  - Telegram memory commands (/remember, /memory, /forget, /clear_memory, /history)
- *  - Webhook idempotency for Telegram retries (processed_updates)
+ *  - Webhook idempotency with a processing lease (processed_updates):
+ *    an update is only marked done after its response succeeded, and
+ *    failed or crashed deliveries are retried or reclaimed, never
+ *    silently lost
+ *  - Explicit lexicographically sortable ids for every insert into the
+ *    TEXT-primary-key memory tables (legacy NULL-id rows are handled
+ *    safely; schema-upgrades.sql backfills them)
  *
  * The existing architecture is fully preserved: Telegram webhook with secret
  * validation, Groq integration (openai/gpt-oss-120b), D1, Cloudflare Queues,
@@ -91,7 +97,12 @@ export const LIMITS = {
   TELEGRAM_TIMEOUT_MS: 15000,
   TELEGRAM_RETRY_ATTEMPTS: 1,
 
-  // Webhook idempotency
+  // Webhook idempotency: an update is claimed with a processing lease and
+  // only marked done after its response succeeded. A redelivery arriving
+  // while the lease is live answers 503 (Telegram retries later); a
+  // redelivery after the lease expired reclaims the update, so failed
+  // deliveries are never silently lost.
+  UPDATE_LEASE_MS: 180000,
   DEDUPE_RETENTION_DAYS: 7,
   DEDUPE_PRUNE_PROBABILITY: 0.05
 };
@@ -287,11 +298,32 @@ async function healthCheck(env) {
       name => !existing.has(name)
     );
 
+    // The lease columns come from schema-upgrades.sql; report exactly
+    // what is missing so the migration state is visible.
+    const missingIdempotencyColumns = [];
+    if (!missingIdempotencyTables.length) {
+      for (const column of ["state", "lease_expires_at"]) {
+        try {
+          await env.DB.prepare(
+            `SELECT ${column} FROM processed_updates LIMIT 1`
+          ).all();
+        } catch {
+          missingIdempotencyColumns.push(column);
+        }
+      }
+    }
+
+    const webhookIdempotency = missingIdempotencyTables.length
+      ? "missing"
+      : missingIdempotencyColumns.length
+        ? "incomplete"
+        : "verified";
+
     const checks = {
       database: "connected",
       databaseTables: missingTables.length ? "missing" : "verified",
       memoryTables: missingMemoryTables.length ? "missing" : "verified",
-      webhookIdempotency: missingIdempotencyTables.length ? "missing" : "verified",
+      webhookIdempotency,
       queue: env.JOB_QUEUE?.send ? "configured" : "missing",
       secrets: missingSecrets.length ? "missing" : "configured"
     };
@@ -301,6 +333,7 @@ async function healthCheck(env) {
       missingTables.length === 0 &&
       missingMemoryTables.length === 0 &&
       missingIdempotencyTables.length === 0 &&
+      missingIdempotencyColumns.length === 0 &&
       !!env.JOB_QUEUE?.send;
 
     return Response.json({
@@ -310,7 +343,8 @@ async function healthCheck(env) {
       ...(missingSecrets.length ? { missingSecrets } : {}),
       ...(missingTables.length ? { missingTables } : {}),
       ...(missingMemoryTables.length ? { missingMemoryTables } : {}),
-      ...(missingIdempotencyTables.length ? { missingIdempotencyTables } : {})
+      ...(missingIdempotencyTables.length ? { missingIdempotencyTables } : {}),
+      ...(missingIdempotencyColumns.length ? { missingIdempotencyColumns } : {})
     }, {
       status: ok ? 200 : 503
     });
@@ -374,14 +408,59 @@ async function handleTelegram(request, env, ctx) {
   };
   const chatKey = String(chatId);
 
-  // Absorb Telegram webhook retries of an already-processed update.
-  if (await isDuplicateUpdate(env, update.update_id, chatId)) {
+  // Idempotency: claim the update with a processing lease. An update is
+  // only marked done after its response succeeded, so redeliveries of
+  // failed or crashed updates are processed again instead of being
+  // absorbed (no message is ever silently lost).
+  const claim = await claimUpdate(env, update.update_id, chatId);
+
+  if (claim === "duplicate") {
     return Response.json({
       ok: true,
       duplicate: true
     });
   }
 
+  if (claim === "busy") {
+    // Another delivery of the same update is still being processed;
+    // tell Telegram to try again later (after the lease expires).
+    return Response.json({
+      ok: false,
+      error: "update is already being processed"
+    }, {
+      status: 503
+    });
+  }
+
+  let response;
+
+  try {
+    response = await processUpdate(env, ctx, chatId, chatKey, userText, identity);
+  } catch (error) {
+    logError("telegram.unhandled", error, { chatId: chatKey, userId: identity.platformUserId });
+
+    return Response.json({
+      ok: false,
+      error: "Internal error"
+    }, {
+      status: 500
+    });
+  }
+
+  // Mark the update done only once a successful response is on its way;
+  // failed deliveries keep the lease so Telegram's retries are answered.
+  if (response.status >= 200 && response.status < 300) {
+    await markUpdateDone(env, update.update_id);
+  }
+
+  return response;
+}
+
+/**
+ * The actual update handling, run only after the update was claimed:
+ * rate limiting, length limits, bot commands and the AI pipeline.
+ */
+async function processUpdate(env, ctx, chatId, chatKey, userText, identity) {
   // Basic abuse protection (best effort, per isolate).
   if (!rateLimitAllow(`${identity.platform}:${identity.platformUserId}`)) {
     return sendTelegram(env, chatId, RATE_LIMIT_MESSAGE);
@@ -530,10 +609,11 @@ async function handleRemember(env, chatId, arg, identity) {
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO user_memory
-         (platform, platform_user_id, category, memory_key, memory_value,
+         (id, platform, platform_user_id, category, memory_key, memory_value,
           source, confidence, active, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'user_command', 1.0, 1, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, 'user_command', 1.0, 1, ?, ?)`
     ).bind(
+      generateId("mem"),
       identity.platform,
       identity.platformUserId,
       category,
@@ -794,17 +874,78 @@ async function handleAiMessage(env, ctx, chatId, chatKey, userText, identity) {
 }
 
 // =====================================================================
+// ID GENERATION
+// =====================================================================
+
+/**
+ * The memory tables use TEXT primary keys, so every insert supplies an
+ * explicit id. Conversation-message ids are timestamp-prefixed and
+ * lexicographically sortable: ordering by the id string equals ordering
+ * by time, which makes
+ *   ORDER BY id DESC       -> newest messages first
+ *   id > last_message_id   -> messages not yet covered by the summary
+ *   id <= last_message_id  -> messages covered by the summary
+ *   current-message exclusion and /history coverage counts
+ * all work with plain string comparison.
+ *
+ * Format: <13-digit epoch ms>-<4-digit sequence>-<6 hex random digits>.
+ * The sequence is monotonic within one isolate, so two messages saved in
+ * the same millisecond still sort in save order; the random part keeps
+ * ids unique across isolates. Legacy rows that were written with a NULL
+ * id by the previous deployment sort last in DESC order (treated as the
+ * oldest messages) and are excluded from summary-boundary comparisons,
+ * so they are safe until backfilled by schema-upgrades.sql.
+ */
+let lastIdTimestamp = 0;
+let lastIdSequence = 0;
+
+function nextSortableId() {
+  const timestamp = Math.max(Date.now(), lastIdTimestamp);
+  if (timestamp === lastIdTimestamp) {
+    lastIdSequence += 1;
+  } else {
+    lastIdTimestamp = timestamp;
+    lastIdSequence = 0;
+  }
+  return (
+    String(timestamp).padStart(13, "0") + "-" +
+    String(lastIdSequence).padStart(4, "0") + "-" +
+    randomHex(6)
+  );
+}
+
+/** Prefixed unique id for the non-message memory tables. */
+function generateId(prefix) {
+  return `${prefix}-${nextSortableId()}`;
+}
+
+function randomHex(length) {
+  const bytes = new Uint8Array(Math.ceil(length / 2));
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, length);
+}
+
+// =====================================================================
 // CONVERSATION HISTORY
 // =====================================================================
 
+/**
+ * Inserts a conversation message with an explicit, sortable id and
+ * returns exactly that id, so callers can exclude the current message
+ * from the history they build and summaries can reference the boundary.
+ */
 async function saveConversationMessage(env, identity, chatKey, role, content) {
-  const result = await env.DB.prepare(
-    `INSERT INTO conversation_messages
-       (platform, platform_user_id, chat_id, role, content, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).bind(identity.platform, identity.platformUserId, chatKey, role, content, nowIso()).run();
+  const id = nextSortableId();
 
-  return result?.meta?.last_row_id ?? null;
+  await env.DB.prepare(
+    `INSERT INTO conversation_messages
+       (id, platform, platform_user_id, chat_id, role, content, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(id, identity.platform, identity.platformUserId, chatKey, role, content, nowIso()).run();
+
+  return id;
 }
 
 /**
@@ -885,9 +1026,9 @@ async function getActiveMemories(env, identity) {
 
 function auditStatement(env, identity, memoryKey, action) {
   return env.DB.prepare(
-    `INSERT INTO memory_audit (platform, platform_user_id, memory_key, action, created_at)
-     VALUES (?, ?, ?, ?, ?)`
-  ).bind(identity.platform, identity.platformUserId, memoryKey, action, nowIso());
+    `INSERT INTO memory_audit (id, platform, platform_user_id, memory_key, action, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).bind(generateId("aud"), identity.platform, identity.platformUserId, memoryKey, action, nowIso());
 }
 
 // =====================================================================
@@ -1221,20 +1362,28 @@ async function summarizeConversation(env, identity, chatKey) {
   const lastMessageId = batch[batch.length - 1].id;
   const timestamp = nowIso();
 
-  // Update the existing summary row instead of creating duplicates.
-  if (summaryRow) {
-    await env.DB.prepare(
-      `UPDATE conversation_summaries
-       SET summary = ?, last_message_id = ?, updated_at = ?
-       WHERE id = ?`
-    ).bind(trimmed, lastMessageId, timestamp, summaryRow.id).run();
-  } else {
-    await env.DB.prepare(
-      `INSERT INTO conversation_summaries
-         (platform, platform_user_id, chat_id, summary, last_message_id, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).bind(identity.platform, identity.platformUserId, chatKey, trimmed, lastMessageId, timestamp).run();
-  }
+  // Upsert the single summary row for this conversation. The unique
+  // index on (platform, platform_user_id, chat_id) from
+  // schema-upgrades.sql makes this atomic: an existing summary row is
+  // updated in place and no duplicate summary rows can be created, even
+  // if two isolates summarize the same conversation concurrently.
+  await env.DB.prepare(
+    `INSERT INTO conversation_summaries
+       (id, platform, platform_user_id, chat_id, summary, last_message_id, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (platform, platform_user_id, chat_id) DO UPDATE SET
+       summary = excluded.summary,
+       last_message_id = excluded.last_message_id,
+       updated_at = excluded.updated_at`
+  ).bind(
+    generateId("sum"),
+    identity.platform,
+    identity.platformUserId,
+    chatKey,
+    trimmed,
+    lastMessageId,
+    timestamp
+  ).run();
 
   logInfo("summary.updated", {
     chatId: chatKey,
@@ -1461,7 +1610,34 @@ async function telegramApi(env, method, payload) {
         continue;
       }
 
-      return { ok: true };
+      // HTTP 200 alone does not mean Telegram accepted the request: the
+      // Bot API reports failures inside the JSON body with ok: false
+      // (for example an unknown chat id or a blocked bot), always
+      // accompanied by a 4xx status, but gateways can mask that as 200.
+      let data = null;
+      try {
+        data = await response.json();
+      } catch {
+        if (attempt === LIMITS.TELEGRAM_RETRY_ATTEMPTS) {
+          return {
+            ok: false,
+            status: response.status,
+            body: "invalid JSON response"
+          };
+        }
+        lastError = new Error("Telegram API returned an invalid JSON body");
+        continue;
+      }
+
+      if (!data || data.ok !== true) {
+        return {
+          ok: false,
+          status: response.status,
+          body: JSON.stringify(data || {}).slice(0, 300)
+        };
+      }
+
+      return { ok: true, result: data.result };
     } catch (error) {
       if (attempt === LIMITS.TELEGRAM_RETRY_ATTEMPTS) throw error;
       lastError = error;
@@ -1509,30 +1685,96 @@ function rateLimitAllow(key) {
 // =====================================================================
 
 /**
- * Telegram redelivers updates when a webhook response is lost. The
- * processed_updates table absorbs those retries so no message is stored
- * or answered twice. If the table is unavailable, the update is never
- * blocked (idempotency degrades gracefully).
+ * Telegram redelivers an update when the webhook response is lost, and
+ * can deliver the same update more than once while the first delivery
+ * is still running. Instead of marking an update as processed up front,
+ * the update is claimed with a processing lease:
+ *
+ *  - a first delivery inserts the update with state 'processing' and a
+ *    lease that expires after UPDATE_LEASE_MS, then processes it;
+ *  - a completed update (state 'done') is a duplicate and absorbed;
+ *  - an update still owned by a live lease answers 503 so Telegram
+ *    retries later;
+ *  - an update whose lease expired (the previous attempt crashed or
+ *    failed before responding) is taken over and processed again.
+ *
+ * If the table is unavailable, idempotency degrades gracefully and the
+ * update is processed without protection.
+ *
+ * Returns "new" (caller owns the update), "duplicate" (already
+ * completed) or "busy" (being processed elsewhere).
  */
-async function isDuplicateUpdate(env, updateId, chatId) {
-  if (updateId === undefined || updateId === null) return false;
+async function claimUpdate(env, updateId, chatId) {
+  if (updateId === undefined || updateId === null) return "new";
 
   try {
-    const result = await env.DB.prepare(
-      `INSERT OR IGNORE INTO processed_updates (update_id, chat_id, processed_at)
-       VALUES (?, ?, ?)`
-    ).bind(Number(updateId), Number(chatId), nowIso()).run();
+    const now = nowIso();
+    const leaseExpiresAt = new Date(
+      Date.now() + LIMITS.UPDATE_LEASE_MS
+    ).toISOString();
 
-    if (result?.meta?.changes === 0) {
-      logInfo("dedupe.duplicate", { updateId });
-      return true;
+    const insert = await env.DB.prepare(
+      `INSERT OR IGNORE INTO processed_updates
+         (update_id, chat_id, state, lease_expires_at, processed_at)
+       VALUES (?, ?, 'processing', ?, ?)`
+    ).bind(Number(updateId), Number(chatId), leaseExpiresAt, now).run();
+
+    if (insert?.meta?.changes > 0) {
+      maybePruneProcessedUpdates(env);
+      return "new";
     }
 
-    maybePruneProcessedUpdates(env);
-    return false;
+    const existing = await env.DB.prepare(
+      "SELECT state, lease_expires_at FROM processed_updates WHERE update_id = ?"
+    ).bind(Number(updateId)).first();
+
+    if (!existing || existing.state === "done") {
+      logInfo("dedupe.duplicate", { updateId });
+      return "duplicate";
+    }
+
+    // The update is still processing. Take it over only when the
+    // previous owner's lease expired (that attempt died mid-flight).
+    // The conditional WHERE makes the takeover safe when several
+    // redeliveries race at the same time: the first successful renewal
+    // moves the lease into the future, so all later attempts find a
+    // live lease and back off.
+    const takeover = await env.DB.prepare(
+      `UPDATE processed_updates
+       SET lease_expires_at = ?, processed_at = ?
+       WHERE update_id = ? AND state = 'processing'
+         AND COALESCE(lease_expires_at, '') <= ?`
+    ).bind(leaseExpiresAt, now, Number(updateId), now).run();
+
+    if (takeover?.meta?.changes > 0) {
+      logInfo("dedupe.leaseReclaimed", { updateId });
+      return "new";
+    }
+
+    return "busy";
   } catch (error) {
-    logError("dedupe", error, { updateId });
-    return false;
+    logError("dedupe.claim", error, { updateId });
+    return "new";
+  }
+}
+
+/**
+ * Marks an update as fully processed. Called only after the response
+ * was successfully returned — never before the work completed.
+ */
+async function markUpdateDone(env, updateId) {
+  if (updateId === undefined || updateId === null) return;
+
+  try {
+    await env.DB.prepare(
+      `UPDATE processed_updates
+       SET state = 'done', lease_expires_at = NULL, processed_at = ?
+       WHERE update_id = ?`
+    ).bind(nowIso(), Number(updateId)).run();
+  } catch (error) {
+    // The response is already delivered; a failed marker only means a
+    // possible redelivery later, which the expired lease safely absorbs.
+    logError("dedupe.complete", error, { updateId });
   }
 }
 
@@ -1543,8 +1785,12 @@ function maybePruneProcessedUpdates(env) {
     Date.now() - LIMITS.DEDUPE_RETENTION_DAYS * 86400000
   ).toISOString();
 
-  env.DB.prepare("DELETE FROM processed_updates WHERE processed_at < ?")
-    .bind(cutoff)
+  env.DB.prepare(
+    `DELETE FROM processed_updates
+     WHERE (state = 'done' AND processed_at < ?)
+        OR (lease_expires_at IS NOT NULL AND lease_expires_at < ?)`
+  )
+    .bind(cutoff, cutoff)
     .run()
     .catch(error => logError("dedupe.prune", error));
 }
