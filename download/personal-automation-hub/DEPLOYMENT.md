@@ -1,4 +1,4 @@
-# Personal Automation Hub — Deployment Guide (v5)
+# Personal Automation Hub — Deployment Guide (v6)
 
 The v5 upgrade adds the **AI Provider Control Center** (dashboard-managed,
 encrypted API keys with automatic health-aware rotation), a 20-section
@@ -6,9 +6,9 @@ dashboard, monitoring, alerts, security center, backups and performance
 work — on top of the v4 platform, preserving everything.
 
 **Local verification already performed** (offline, no network):
-`node --check` clean; **477 tests pass** (141 regression + 150 platform +
-127 v5 + 59 migration). Nothing below is "verified in production" until
-you run the live checks in section H.
+`node --check` clean; **574 checks pass** (141 + 150 + 127 v82 + 74 —
+see TESTING.md), plus a local benchmark (PERFORMANCE.md). Nothing
+below is "verified in production" until you run the live checks in H.
 
 ## Package contents
 
@@ -18,7 +18,9 @@ you run the live checks in section H.
 | `wrangler.toml` | Configuration template — edit names/ids/queues |
 | `schema-upgrades.sql` | v2/v3 migration (already applied; keep for history) |
 | `schema-upgrades-v4.sql` | v4 platform migration (additive, idempotent) |
-| `schema-upgrades-v5.sql` | **New** v5 migration — AI control center, monitoring, alerts, security, backups, settings |
+| `schema-upgrades-v5.sql` | v5 migration — AI control center, monitoring, alerts, security, backups, settings |
+| `schema-upgrades-v6.sql` | **New** v6 migration — free AI OS (see DATABASE.md) |
+| `local-tests/fixtures/` | real DOCX/XLSX/PDF test fixtures |
 | `local-tests/` | All four test suites |
 | `README.md` … `OPERATIONS.md` | Documentation set |
 
@@ -35,10 +37,11 @@ If `ai_api_credentials` or other v5 tables already exist from another
 attempt, compare their columns against DATABASE.md before applying
 anything — do not force the migration over a conflicting schema.
 
-## B. Apply the v5 migration
+## B. Apply the migrations (v5 then v6)
 
 ```bash
 npx wrangler d1 execute <DB_NAME> --remote --file=schema-upgrades-v5.sql
+npx wrangler d1 execute <DB_NAME> --remote --file=schema-upgrades-v6.sql
 
 # Verify:
 npx wrangler d1 execute <DB_NAME> --remote \
@@ -57,6 +60,10 @@ and touches no v1–v4 data.
 | `AI_CREDENTIAL_ENCRYPTION_KEY` | **secret** (32+ random chars) | dashboard key storage | AES-256-GCM encryption of stored API keys; without it the key manager **fails closed** (legacy `GROQ_API_KEY` keeps working) |
 | `AI_OPERATOR_USER_IDS` | var | multi-user bots | comma list `"<platform>:<id>"` allowed to manage keys / run `/ai_test`, `/backup`, change routing; unset = any dashboard session (single-user default) |
 | `TAVILY_API_KEY` | secret | research provider | optional |
+| `GROQ_STT_MODEL` | var | voice | default `whisper-large-v3-turbo` |
+| `GROQ_VISION_MODEL` | var | image analysis | required for vision (refused honestly without) |
+| `VOICE_TTS_BASE_URL` / `VOICE_TTS_SHARED_SECRET` | var/secret | spoken replies | your self-hosted Kokoro/Indic-TTS (VOICE.md) |
+| `FREE_ONLY_STRICT` | var | gateway | default strict; `false` opts out (not recommended) |
 
 ```bash
 npx wrangler secret put AI_CREDENTIAL_ENCRYPTION_KEY   # paste 32+ random chars
@@ -128,8 +135,13 @@ curl -s https://personal-automation-hub.rahulraj150820021.workers.dev/health | p
    retried on another key of the same provider.
 7. Security & Audit: your session is listed; Revoke sessions works;
    failed auth attempts are recorded.
-8. Backup & Recovery: create a backup (verified), download it, confirm
-   it contains no credentials.
+8. Voice: send a voice message → it transcribes and answers; /voice_settings
+   shows the honest TTS status (text until you self-host one).
+9. Files: send a DOCX/PDF → extraction summary; /files; /file <id> <question>.
+10. Images: /image → configuration status; with GROQ_VISION_MODEL set,
+    send a photo with a caption.
+11. Backup: create + download; preview a restore; confirm a restore and
+    verify plans return awaiting approval.
 9. `wrangler tail` during the above: watch `router.*`, `ai.*` events.
 
 <!-- v4 deployment guide superseded by the v5 section above; v4 steps still apply to a v4 baseline. -->

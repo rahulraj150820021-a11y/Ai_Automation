@@ -21,8 +21,11 @@ export function installFetchMock() {
   const state = {
     groqChatCalls: [],
     groqModelsCalls: [],
+    groqAudioCalls: [],
     groqSummaryCalls: [],
     telegramCalls: [],
+    fileDownloads: [],
+    ttsCalls: [],
     tavilyCalls: [],
     whatsappCalls: [],
     adapterCalls: [],
@@ -33,6 +36,9 @@ export function installFetchMock() {
   let telegramHandler = null;
   let tavilyHandler = null;
   let providerHandler = null;
+  let fileHandler = null;
+  let ttsHandler = null;
+  let adapterHandler = null;
   const realFetch = globalThis.fetch;
 
   globalThis.fetch = (url, options = {}) => {
@@ -47,8 +53,27 @@ export function installFetchMock() {
         const href = String(url);
 
         if (href.startsWith("https://api.groq.com/")) {
-          const body = options.body ? JSON.parse(options.body) : null;
+          // Multipart bodies (audio transcription) cannot be JSON.parsed.
+          const isMultipart = typeof FormData !== "undefined" && options.body instanceof FormData;
+          const body = isMultipart
+            ? null
+            : (options.body ? JSON.parse(options.body) : null);
           const isModelsRequest = options.method === "GET" || href.endsWith("/models");
+
+          if (href.includes("/audio/transcriptions")) {
+            state.groqAudioCalls.push({
+              url: href,
+              headers: options.headers || {},
+              multipart: isMultipart
+            });
+            if (groqHandler) {
+              const handled = await groqHandler(
+                { url: href, isAudio: true, multipart: isMultipart, headers: options.headers || {} }, options
+              );
+              if (handled) return resolve(handled);
+            }
+            return resolve(jsonResponse({ text: "This is the transcribed text." }));
+          }
 
           if (isModelsRequest) {
             state.groqModelsCalls.push({ url: href, headers: options.headers || {} });
@@ -84,13 +109,31 @@ export function installFetchMock() {
           }));
         }
 
+        if (href.startsWith("https://api.telegram.org/file/bot")) {
+          state.fileDownloads.push({ url: href });
+          if (fileHandler) {
+            const handled = await fileHandler(href, options);
+            if (handled) return resolve(handled);
+          }
+          return resolve(new Response(
+            new Uint8Array([0x4f, 0x47, 0x47, 0x2c, 0x66, 0x61, 0x6b, 0x65, 0x61, 0x75, 0x64, 0x69, 0x6f]),
+            { status: 200, headers: { "Content-Type": "audio/ogg" } }
+          ));
+        }
+
         if (href.startsWith("https://api.telegram.org/")) {
-          state.telegramCalls.push({
-            url: href,
-            body: options.body ? JSON.parse(options.body) : null
-          });
+          const body = typeof options.body === "string"
+            ? JSON.parse(options.body)
+            : (options.body ? { multipart: true } : null);
+          state.telegramCalls.push({ url: href, body });
           if (telegramHandler) {
             return resolve(await telegramHandler(state.telegramCalls.at(-1), options));
+          }
+          if (href.endsWith("/getFile")) {
+            return resolve(jsonResponse({
+              ok: true,
+              result: { file_id: body.file_id, file_path: "voice/file-1.ogg", file_size: 1234 }
+            }));
           }
           return resolve(jsonResponse({ ok: true }));
         }
@@ -129,6 +172,22 @@ export function installFetchMock() {
           return resolve(jsonResponse({ messages: [{ id: "wamid.out.1" }] }));
         }
 
+        // Self-hosted TTS endpoint used by the voice tests.
+        if (href.startsWith("https://tts.example.com/")) {
+          state.ttsCalls.push({
+            url: href,
+            body: options.body ? JSON.parse(options.body) : null
+          });
+          if (ttsHandler) {
+            const handled = await ttsHandler(state.ttsCalls.at(-1), options);
+            if (handled) return resolve(handled);
+          }
+          return resolve(new Response(
+            new Uint8Array([0x4f, 0x47, 0x47, 0x53, 0x2d, 0x74, 0x74, 0x73]),
+            { status: 200, headers: { "Content-Type": "audio/ogg" } }
+          ));
+        }
+
         // Custom OpenAI-compatible providers used by the v5 tests.
         if (href.startsWith("https://api.openai.com/") ||
             href.startsWith("https://provider-x.example.com/")) {
@@ -161,6 +220,10 @@ export function installFetchMock() {
             headers: options.headers || {},
             body: options.body ? JSON.parse(options.body) : null
           });
+          if (adapterHandler) {
+            const handled = await adapterHandler(state.adapterCalls.at(-1), options);
+            if (handled) return resolve(handled);
+          }
           return resolve(jsonResponse({ ok: true, fileId: "drive-file-1" }));
         }
 
@@ -182,6 +245,15 @@ export function installFetchMock() {
     },
     setProviderHandler(fn) {
       providerHandler = fn;
+    },
+    setFileHandler(fn) {
+      fileHandler = fn;
+    },
+    setTtsHandler(fn) {
+      ttsHandler = fn;
+    },
+    setAdapterHandler(fn) {
+      adapterHandler = fn;
     },
     restore() {
       globalThis.fetch = realFetch;

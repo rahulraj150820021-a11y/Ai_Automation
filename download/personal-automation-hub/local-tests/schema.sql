@@ -406,6 +406,7 @@ CREATE TABLE IF NOT EXISTS ai_model_catalog (
   provider_id TEXT NOT NULL,
   model TEXT NOT NULL,
   seen_at TEXT NOT NULL,
+  capabilities TEXT NOT NULL DEFAULT 'text',
   PRIMARY KEY (provider_id, model)
 );
 
@@ -468,3 +469,143 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+-- =====================================================================
+-- v6 platform tables (mirrors schema-upgrades-v6.sql; the ALTER-only
+-- columns are inlined here for fresh databases).
+-- =====================================================================
+ALTER TABLE ai_providers ADD COLUMN free_tier TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE ai_providers ADD COLUMN kind TEXT NOT NULL DEFAULT 'remote';
+ALTER TABLE ai_providers ADD COLUMN circuit_state TEXT NOT NULL DEFAULT 'closed';
+ALTER TABLE ai_providers ADD COLUMN circuit_opened_at TEXT;
+ALTER TABLE ai_providers ADD COLUMN consecutive_provider_failures INTEGER NOT NULL DEFAULT 0;
+UPDATE ai_providers SET free_tier = 'free' WHERE id = 'groq';
+
+ALTER TABLE ai_api_credentials ADD COLUMN daily_request_limit INTEGER;
+ALTER TABLE automation_plans ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS automation_plan_versions (
+  id TEXT PRIMARY KEY,
+  plan_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT,
+  trigger_config_json TEXT NOT NULL,
+  actions_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_plan_versions_plan
+  ON automation_plan_versions (plan_id, version);
+
+CREATE TABLE IF NOT EXISTS voice_settings (
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  voice_replies INTEGER NOT NULL DEFAULT 0,
+  language TEXT NOT NULL DEFAULT 'auto',
+  speed REAL NOT NULL DEFAULT 1.0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (platform, platform_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_notification_settings (
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  quiet_start TEXT,
+  quiet_end TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (platform, platform_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS uploaded_files (
+  id TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  title TEXT,
+  status TEXT NOT NULL,
+  extracted_chars INTEGER NOT NULL DEFAULT 0,
+  chunk_count INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_uploaded_files_user
+  ON uploaded_files (platform, platform_user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS document_chunks (
+  id TEXT PRIMARY KEY,
+  file_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_document_chunks_file
+  ON document_chunks (file_id, chunk_index);
+
+CREATE TABLE IF NOT EXISTS knowledge_entities (
+  id TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  source_id TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (platform, platform_user_id, kind, name)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_entities_user
+  ON knowledge_entities (platform, platform_user_id, kind);
+
+CREATE TABLE IF NOT EXISTS knowledge_relationships (
+  id TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  from_entity_id TEXT NOT NULL,
+  to_entity_id TEXT NOT NULL,
+  relation TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  source_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_relationships_from
+  ON knowledge_relationships (from_entity_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_relationships_to
+  ON knowledge_relationships (to_entity_id);
+
+CREATE TABLE IF NOT EXISTS skills (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  description TEXT NOT NULL,
+  version TEXT NOT NULL,
+  risk_level TEXT NOT NULL DEFAULT 'low',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  required_integrations_json TEXT NOT NULL DEFAULT '[]',
+  action_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+INSERT OR IGNORE INTO skills (id, name, description, version, risk_level, enabled, required_integrations_json, action_json, created_at)
+VALUES ('skl-morning-briefing', 'morning-briefing',
+  'Daily personal briefing: open tasks, goals, upcoming schedule and research highlights.',
+  '1.0.0', 'low', 1, '[]',
+  '{"actions":[{"type":"report_generate","sections":["briefing"]},{"type":"telegram_notify"}]}', datetime('now'));
+INSERT OR IGNORE INTO skills (id, name, description, version, risk_level, enabled, required_integrations_json, action_json, created_at)
+VALUES ('skl-evening-summary', 'evening-summary',
+  'Daily evening summary: what was completed, overdue tasks and tomorrow''s schedule.',
+  '1.0.0', 'low', 1, '[]',
+  '{"actions":[{"type":"report_generate","sections":["evening"]},{"type":"telegram_notify"}]}', datetime('now'));
+INSERT OR IGNORE INTO skills (id, name, description, version, risk_level, enabled, required_integrations_json, action_json, created_at)
+VALUES ('skl-tech-news-research', 'tech-news-research',
+  'Daily technology research briefing from the configured free sources, with citations.',
+  '1.0.0', 'low', 1, '["research_provider"]',
+  '{"actions":[{"type":"research_run","topic":"latest technology news"},{"type":"telegram_notify"}]}', datetime('now'));
+INSERT OR IGNORE INTO skills (id, name, description, version, risk_level, enabled, required_integrations_json, action_json, created_at)
+VALUES ('skl-weekly-review', 'weekly-review',
+  'Weekly productivity review: goals progress, completed tasks and statistics.',
+  '1.0.0', 'low', 1, '[]',
+  '{"actions":[{"type":"report_generate","sections":["weekly"]},{"type":"telegram_notify"}]}', datetime('now'));
+INSERT OR IGNORE INTO skills (id, name, description, version, risk_level, enabled, required_integrations_json, action_json, created_at)
+VALUES ('skl-daily-backup', 'daily-backup',
+  'Creates and verifies a backup of your hub data every day.',
+  '1.0.0', 'low', 1, '[]',
+  '{"actions":[{"type":"backup_create"}]}', datetime('now'));

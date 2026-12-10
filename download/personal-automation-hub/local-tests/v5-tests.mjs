@@ -392,7 +392,7 @@ async function testKeyManagement() {
   });
   check(
     "non-operator cannot manage keys",
-    bobDenied.response.status === 403,
+    bobDenied.response.status === 403 && bobDenied.body.error.code === 'forbidden',
     JSON.stringify(bobDenied.body).slice(0, 80)
   );
 
@@ -1400,7 +1400,7 @@ async function testAutomationBuilder() {
   });
   check(
     "dangerous actions rejected by server-side validation",
-    invalid.response.status === 400 && invalid.body.error.includes("Unsupported action type"),
+    invalid.response.status === 400 && invalid.body.error.message.includes("Unsupported action type"),
     JSON.stringify(invalid.body).slice(0, 80)
   );
 

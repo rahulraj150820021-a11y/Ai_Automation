@@ -96,6 +96,11 @@ stateless apart from D1 and queues.
 | cannot add API keys | `/health` → `credentialEncryption` | set the `AI_CREDENTIAL_ENCRYPTION_KEY` secret (key manager fails closed without it) |
 | keys not rotating | AI Control Center → rotation OFF or strict-priority | enable rotation and select `priority-rr` |
 | "AI provider is rate limited" | Provider Health → cooldown | cooldown clears at `rate_limit_reset_at`; other keys/providers take over automatically |
+| provider circuit open | 3 consecutive provider failures | automatic re-probe after 60s; check /ai_status and /logs |
+| provider marked paid | it answered 402 | free-only policy disabled it; re-verify terms, then relabel |
+| transcription failed | /logs scope voice.transcription | check Groq free-tier limits; text is the fallback |
+| file "no_text" | scanned PDF | OCR is not configured; the hub never fakes extraction |
+| images refused | GROQ_VISION_MODEL unset | configure a verified vision model (PROVIDERS.md) |
 | WhatsApp 404 | secrets not set | all three `WHATSAPP_*` values required (DEPLOYMENT.md) |
 | everything slow | D1-backed rate limiting adds one write per message | expected; verify with `wrangler tail` |
 

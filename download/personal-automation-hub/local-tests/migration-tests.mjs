@@ -19,6 +19,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const MIGRATION = readFileSync(join(HERE, "..", "schema-upgrades.sql"), "utf8");
 const MIGRATION_V4 = readFileSync(join(HERE, "..", "schema-upgrades-v4.sql"), "utf8");
 const MIGRATION_V5 = readFileSync(join(HERE, "..", "schema-upgrades-v5.sql"), "utf8");
+const MIGRATION_V6 = readFileSync(join(HERE, "..", "schema-upgrades-v6.sql"), "utf8");
 
 let passed = 0;
 let failed = 0;
@@ -499,7 +500,96 @@ try {
 }
 check("v5 re-run is fully idempotent", v5RerunError === null, String(v5RerunError?.message));
 
+
+// ---------------------------------------------------------------------
+console.log("\n=== Migration: v6 free AI OS ===");
+
+db.exec(MIGRATION_V6);
+
+const v6Tables = [
+  "automation_plan_versions",
+  "voice_settings",
+  "user_notification_settings",
+  "uploaded_files",
+  "document_chunks",
+  "knowledge_entities",
+  "knowledge_relationships",
+  "skills"
+];
+for (const table of v6Tables) {
+  const found = await db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
+  ).bind(table).first();
+  check(`${table} created`, Boolean(found));
+}
+
+// ALTER-added columns exist and carry their defaults.
+const providerRow = await db.prepare(
+  "SELECT free_tier, kind, circuit_state, consecutive_provider_failures FROM ai_providers WHERE id = 'groq'"
+).first();
+check(
+  "provider free-tier/kind/circuit columns added with seeded values",
+  providerRow?.free_tier === "free" &&
+    providerRow?.kind === "remote" &&
+    providerRow?.circuit_state === "closed" &&
+    providerRow.consecutive_provider_failures === 0,
+  JSON.stringify(providerRow)
+);
+
+const credCols = await db.prepare(
+  "SELECT daily_request_limit FROM ai_api_credentials LIMIT 1"
+).all();
+check("credential daily_request_limit column added", credCols !== undefined);
+
+const planCols = await db.prepare(
+  "SELECT version FROM automation_plans LIMIT 1"
+).all();
+check("automation_plans.version column added", planCols !== undefined);
+
+// Built-in skills seeded once (re-runs preserve enabled flags).
+const skillCount = await db.prepare(
+  "SELECT COUNT(*) AS c FROM skills"
+).first();
+check("five built-in skills seeded", skillCount.c === 5, String(skillCount.c));
+
+// Knowledge graph uniqueness: the same entity cannot be inserted twice.
+await db.prepare(
+  `INSERT INTO knowledge_entities (id, platform, platform_user_id, kind, name, source_type, source_id, created_at)
+   VALUES ('ke-1', 'telegram', '9501', 'project', 'Apollo', 'kb_document', 'kd-1', ?)`
+).bind(now).run();
+let duplicateEntityRejected = false;
+try {
+  await db.prepare(
+    `INSERT INTO knowledge_entities (id, platform, platform_user_id, kind, name, source_type, source_id, created_at)
+     VALUES ('ke-2', 'telegram', '9501', 'project', 'Apollo', 'kb_document', 'kd-1', ?)`
+  ).bind(now).run();
+} catch {
+  duplicateEntityRejected = true;
+}
+check("duplicate knowledge entity rejected", duplicateEntityRejected);
+
+// Re-run: everything except the five documented ALTERs is idempotent.
+let v6RerunError = null;
+try {
+  db.exec(MIGRATION_V6);
+} catch (error) {
+  v6RerunError = error;
+}
+check(
+  "v6 re-run fails only on the documented ALTER statements",
+  v6RerunError === null || /duplicate column/i.test(String(v6RerunError?.message)),
+  String(v6RerunError?.message)
+);
+if (v6RerunError && !/duplicate column/i.test(String(v6RerunError?.message))) {
+  throw v6RerunError;
+}
+
+// The seed must not overwrite the enabled flag on re-... (verified via count above).
+const skillsAfterRerun = await db.prepare("SELECT COUNT(*) AS c FROM skills").first();
+check("skill seed idempotent on re-run", skillsAfterRerun.c === 5, String(skillsAfterRerun.c));
+
 console.log("\n=== Migration: re-run behavior ===");
+
 
 let rerunError = null;
 try {

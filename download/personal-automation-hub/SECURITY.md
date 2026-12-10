@@ -156,3 +156,22 @@ mechanism first.
 `configured (AES-256-GCM)` only when the secret exists — its strength
 against a compromised Workers runtime is not claimed beyond
 encryption-at-rest in D1.
+
+## v6 additions
+
+- **Free-only policy**: 402 responses auto-disable a provider (labeled
+  paid) with an alert — paid fallback is impossible in strict mode.
+- **Vision/audio isolation**: images are only ever sent to an
+  explicitly configured vision-capable model (multimodal content parts);
+  image content is framed as untrusted data (prompt-injection
+  containment, tested).
+- **File hardening**: 5 MB cap, MIME allowlist, zip-bomb guards
+  (20 MB decompressed / 200 entries), path-traversal-free Telegram file
+  paths, per-user ownership, honest failure states.
+- **Local-only extraction**: documents are parsed in the Worker with an
+  in-repo DEFLATE decoder — no third-party parsing service, no uploads.
+- **Restore safety**: merges only (plans return awaiting approval),
+  explicit two-step confirmation, every restore recorded as a security
+  event; backups structurally exclude credentials and sessions.
+- **Skill system**: trusted, code-registered skills only — arbitrary
+  uploaded JavaScript/Python is never executed.

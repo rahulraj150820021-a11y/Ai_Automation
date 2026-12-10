@@ -3,10 +3,12 @@
 A personal AI operating system running on Cloudflare Workers with D1,
 Queues and Cron Triggers. You talk to it in natural language on
 Telegram (WhatsApp optional); it remembers, plans, asks for approval,
-executes on schedule and reports honestly — and since v5 it manages
-its own AI providers: dashboard-managed, AES-256-GCM-encrypted API
-keys with automatic health-aware rotation, budgets, monitoring,
-alerts, verified backups and a 20-section control center.
+executes on schedule and reports honestly. Since v5 it manages its own
+AI providers (dashboard-managed, AES-256-GCM-encrypted API keys with
+health-aware rotation); since v6 it is a free-only personal AI OS:
+voice (Whisper STT + self-hosted TTS), file and image intelligence,
+knowledge graph, skills, agents, analytics, restore-capable backups
+and a 26-section dashboard — all on free infrastructure.
 
 ## What it does
 
@@ -34,8 +36,21 @@ alerts, verified backups and a 20-section control center.
   again), automatic priority + round-robin rotation, quota-respecting
   failover, provider health, model catalog, token budgets.
 - **Monitoring, alerts, backups**: system events, deduplicated alerts
-  with per-category notification preferences, verified data exports,
-  security center with session revocation.
+  with per-category preferences + quiet hours, verified data exports
+  **with preview + confirmed restore**, security center with session
+  revocation.
+- **Free-only AI gateway** (Rule 1): provider free-tier labels,
+  strict mode, 402 auto-disable, circuit breakers, per-key daily limits,
+  task-aware model routing with a capability registry.
+- **Voice assistant**: Whisper transcription of voice messages;
+  spoken replies via a self-hosted open-source TTS (text always kept).
+- **File intelligence**: PDF/DOCX/XLSX/TXT/CSV/JSON/MD extracted
+  locally in the Worker (own DEFLATE engine, no dependencies) with
+  grounded Q&A.
+- **Image intelligence**: photos answered only by a vision-capable
+  model (honest refusal otherwise).
+- **Knowledge graph, skills, agents, analytics** and email/calendar
+  through your own Google adapter.
 - **WhatsApp channel** (official WhatsApp Business Cloud API,
   config-gated) sharing the same engine and per-platform memory.
 
@@ -75,8 +90,9 @@ finish the deck --due 2026-12-20 18:00".
 ## Local tests
 
 ```bash
-npm test     # 141 regression + 150 platform + 127 v5 + 59 migration = 477 tests
+npm test          # 141 + 150 + 127 + 82 + 74 = 574 checks
 npm run check
+npm run benchmark  # local performance numbers
 ```
 
 No network access, Cloudflare account or real secrets are required —

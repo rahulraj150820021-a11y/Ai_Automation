@@ -1,5 +1,61 @@
 # Changelog
 
+## v6.0.0 — Free AI operating system (Phases 16–39, 2026-12-10)
+
+Built on v5 with zero regressions (all four earlier suites still pass).
+**574 automated checks** (141 + 150 + 127 + 82 + 74) across five suites,
+plus a local benchmark (PERFORMANCE.md).
+
+### Free-only gateway (Rule 1)
+- Provider free-tier labels (`free|paid|unknown`, Groq seeded `free`),
+  strict mode by default (`FREE_ONLY_STRICT=false` opts out), **402 →
+  provider marked paid + auto-disabled + alert** — paid fallback is
+  impossible in strict mode.
+- Provider **circuit breakers** (3 failures → 60s open, half-open
+  probes), per-key **daily request limits** (cooldown to UTC midnight).
+- **Task-aware model routing** + capability registry: images only ever
+  go to a configured vision model (refused honestly otherwise — tested),
+  audio only to the Whisper STT endpoint; unknown models are
+  conservatively text-only.
+
+### Voice assistant (Phase 25)
+- Voice/audio messages: bounded download → **Groq Whisper** (free tier)
+  transcription through the managed-key gateway → normal conversation
+  pipeline (`[voice]` history marker).
+- Per-user voice settings (language, speed, auto voice replies);
+  spoken replies through a **self-hosted** TTS endpoint (Kokoro-82M /
+  Indic-TTS — open source, your machine); **text always kept as the
+  fallback; no paid TTS ever used**. `/voice`, `/voice_settings`.
+
+### File intelligence (Phase 26)
+- **Zero-dependency** ZIP parser + full DEFLATE decoder in the Worker:
+  DOCX and XLSX extraction, best-effort PDF (scanned PDFs honestly
+  reported as `no_text`), native TXT/MD/JSON/CSV. Chunking, per-file
+  ownership, 5 MB cap, zip-bomb guards, grounded QA with chunk
+  citations (`/files`, `/file <id> <question>`). Tested against real
+  archives including a 300 KB incompressible stream.
+
+### Image intelligence (Phase 27)
+- Photo messages → vision-capable model only (multimodal content
+  parts, untrusted-data framing against prompt injection); honest
+  refusal without `GROQ_VISION_MODEL`. `/image`.
+
+### Builder v2 + platform (Phases 21/33/34/38)
+- `condition` actions (then/else branches, bounded, no nesting),
+  plan **versioning + history**, **skills** registry (5 seeded built-ins,
+  enable/disable, `/skills create <name>` → awaiting-approval plan),
+  8-agent registry with budgets (`/agents`).
+- **Knowledge graph**: LLM extraction with traceable sources on KB
+  saves, research reports and files; `/graph` search; dashboard section.
+- Backup **restore** (preview + confirmed merge, plans → awaiting
+  approval), `backup_create` automation action, **quiet hours**
+  (critical alerts bypass), research **source quality scoring**,
+  **analytics** endpoint, email/calendar through the user's Google
+  adapter (`/email`, `/calendar`, `/reminders`) — honest
+  not-configured guidance; browser automation documented as blocked.
+- API envelope `{ok, data, error:{code,message}}`; dashboard grown to
+  26 sections; `/health` v6 subsystem checks; `/ai_status`, `/ai_failovers`.
+
 ## v5.0.0 — AI provider control center + platform hardening (2026-12-10)
 
 Built on the v4 platform with zero feature regressions (the entire v4

@@ -1,0 +1,1645 @@
+# MASTER IMPLEMENTATION PROMPT
+# PERSONAL AUTOMATION HUB — PHASES 16–39
+## Complete Free-Only Personal AI Operating System
+
+Act as a principal software architect, senior Cloudflare Workers engineer, AI infrastructure engineer, database architect, security engineer, Telegram bot developer, and performance optimization specialist.
+
+Your task is to audit, upgrade, optimize, and complete my existing **Personal Automation Hub** into a comprehensive personal AI assistant and automation platform.
+
+You must implement Phases 16–39 in sequence without breaking any existing functionality.
+
+This is an existing production-oriented project. Do not rebuild it from scratch.
+
+---
+
+# 1. PROJECT BACKGROUND
+
+Project name: Personal Automation Hub
+
+Current architecture:
+- Cloudflare Workers
+- JavaScript
+- Cloudflare D1 database
+- Cloudflare Queues
+- Telegram Bot API
+- Groq AI API
+- Google Apps Script adapter
+- Private web dashboard
+- Persistent conversation history
+- Long-term AI memory
+- Automation planning
+- Automation execution engine
+- Scheduling and background jobs
+- Research and RSS integration
+- Goals and task management
+- Knowledge base
+- Usage analytics
+- Notifications and backups
+
+Worker:
+personal-automation-hub
+
+Worker entry:
+worker.js
+
+D1 database:
+personal-automation-db
+
+D1 binding:
+DB
+
+Queue:
+personal-automation-hub-jobs
+
+Queue binding:
+JOB_QUEUE
+
+Dead-letter queue:
+personal-automation-hub-jobs-dlq
+
+Existing AI model:
+openai/gpt-oss-120b
+
+Existing AI provider:
+Groq
+
+Primary interface:
+Telegram bot
+
+Secondary interface:
+Private web dashboard
+
+The existing project has passed a health check for most of its core components. However, verify every feature independently before relying on that report.
+
+Existing health-check findings include:
+- Core database and tables verified.
+- Memory verified.
+- Automation planning verified.
+- Execution engine verified.
+- Dashboard verified.
+- AI Control Center verified.
+- Automatic routing enabled.
+- Zero eligible dashboard-managed API keys.
+- Legacy Groq secret configured.
+- Credential encryption not configured.
+- Operator restriction not configured.
+- Research providers not fully configured.
+- WhatsApp not configured.
+- Google Drive actions disabled.
+
+Treat these as initial observations, not proof of the current state.
+
+---
+
+# 2. ABSOLUTE PROJECT RULES
+
+## Rule 1: Strictly free-only
+
+The entire system must operate using:
+
+- Free API allowances.
+- Open-source models.
+- Open-source software.
+- Free developer plans.
+- Self-hosted models.
+- Existing Cloudflare resources within free limits.
+- Public RSS feeds.
+- Free integrations where available.
+
+NEVER:
+- Make paid API calls.
+- Automatically activate a paid subscription.
+- Enable paid model fallback.
+- Upgrade a service without permission.
+- Assume that an API offering a free signup is unlimited.
+- Use multiple API keys to bypass provider quotas.
+- Use an unofficial API in a way that violates its terms.
+- Silently send users to a paid service.
+
+Every provider must have a configurable FREE_ONLY policy.
+
+Before implementing any provider, verify:
+1. Whether it has a genuinely free allowance.
+2. Whether payment information is required.
+3. Whether the free allowance expires.
+4. Whether it has rate limits.
+5. Whether it allows the intended commercial or personal usage.
+6. Whether it supports the required models and features.
+
+If a provider becomes paid or removes its free allowance, disable it automatically and explain the reason.
+
+Display estimated API costs as zero only when the integration is genuinely free. Otherwise display the actual potential cost and block its use under strict free-only mode.
+
+## Rule 2: Preserve existing functionality
+
+Do not delete, replace, or unnecessarily rewrite:
+- Telegram integration.
+- Webhook handling.
+- Conversation history.
+- Persistent memory.
+- Memory audit logs.
+- Automation plans.
+- Automation approvals.
+- Execution engine.
+- Queue processing.
+- Scheduler.
+- Goals and tasks.
+- Knowledge base.
+- Research.
+- Dashboard.
+- Notifications.
+- Usage tracking.
+- Backups.
+- Security checks.
+
+All changes must be additive wherever practical.
+
+## Rule 3: Audit before coding
+
+Before implementation:
+
+1. Inspect the entire existing worker.js.
+2. Inspect wrangler.toml.
+3. Inspect all SQL migrations.
+4. Inspect DATABASE.md.
+5. Inspect DEPLOYMENT.md.
+6. Inspect AUTOMATIONS.md.
+7. Inspect SECURITY.md.
+8. Inspect dashboard HTML, JavaScript and CSS.
+9. Inspect the Google Apps Script adapter.
+10. Inspect existing tests and test coverage.
+
+Produce a feature inventory.
+
+Identify:
+- Implemented features.
+- Partially implemented features.
+- Broken features.
+- Missing features.
+- Duplicate functionality.
+- Security vulnerabilities.
+- Performance bottlenecks.
+- Missing database indexes.
+- Missing configuration.
+- Incorrect assumptions.
+
+Do not claim a feature is working merely because a function or UI element exists.
+
+Create an implementation plan based on the actual source.
+
+---
+
+# 3. TARGET ARCHITECTURE
+
+Build the following architecture:
+
+TELEGRAM BOT
+      |
+      v
+CLOUDFLARE WORKER
+      |
+      +---- AI GATEWAY
+      |       |
+      |       +---- Groq
+      |       +---- Other verified free providers
+      |       +---- Local AI inference endpoints
+      |
+      +---- SPEECH PROCESSING
+      |       |
+      |       +---- Groq Whisper
+      |       +---- Faster-Whisper
+      |       +---- Puter.js optional browser integration
+      |
+      +---- TEXT TO SPEECH
+      |       |
+      |       +---- Kokoro
+      |       +---- AI4Bharat Indic-TTS
+      |
+      +---- VISION
+      |
+      +---- DOCUMENT PROCESSING
+      |
+      +---- RESEARCH ENGINE
+      |
+      +---- PERSONAL MEMORY
+      |
+      +---- AUTOMATION ENGINE
+      |
+      +---- PLUGIN SYSTEM
+      |
+      +---- SECURITY CENTER
+      |
+      +---- NOTIFICATION CENTER
+      |
+      +---- D1 DATABASE
+      |
+      +---- CLOUDFLARE QUEUES
+      |
+      +---- PRIVATE DASHBOARD
+
+Keep provider-specific integrations behind modular interfaces.
+
+Do not tightly couple the application to Groq or any single model.
+
+---
+
+# 4. PHASE 16 — FREE AI GATEWAY AND API KEY MANAGER
+
+Build a complete provider-independent AI gateway.
+
+## Provider management
+
+Support:
+- Groq.
+- Cloudflare Workers AI within free limits.
+- Other providers only after verifying their free terms.
+- Self-hosted OpenAI-compatible endpoints.
+- Local model endpoints.
+
+Each provider must have:
+- Provider name.
+- API endpoint.
+- API key.
+- Available models.
+- Free-tier eligibility.
+- Health status.
+- Request limits.
+- Daily usage.
+- Monthly usage where available.
+- Last successful request.
+- Last error.
+- Priority.
+- Enabled/disabled status.
+
+## Dashboard API Key Manager
+
+Allow the administrator to:
+
+1. Add an API key.
+2. Test an API key.
+3. Enable a key.
+4. Disable a key.
+5. Delete a key.
+6. Change its priority.
+7. Assign a provider.
+8. Assign supported models.
+9. Set usage limits.
+10. View key health.
+11. View last-used timestamp.
+12. View request counts.
+13. View error counts.
+
+Never show a complete stored key after saving.
+
+## Credential security
+
+Implement:
+- AES-256-GCM encryption.
+- Secure random IVs.
+- Authentication tags.
+- Key versioning.
+- Encryption metadata.
+- Secret rotation procedures.
+- Audit logging.
+- Ownership validation.
+- Strict dashboard authentication.
+
+Use AI_CREDENTIAL_ENCRYPTION_KEY as a Cloudflare secret.
+
+Never store API keys in plaintext in D1, logs, dashboard HTML, browser local storage, or Telegram messages.
+
+Fail closed when encryption is unavailable.
+
+Retain the existing legacy GROQ_API_KEY secret fallback.
+
+Do not break the existing integration when adding the new key manager.
+
+## Automatic routing
+
+Implement:
+- Priority-based routing.
+- Round-robin routing.
+- Health-based routing.
+- Free-quota-aware routing.
+- Rate-limit cooldowns.
+- Retry-after support.
+- Automatic failover.
+- Provider-specific circuit breakers.
+- Concurrency-safe key selection.
+
+Do not retry endlessly.
+
+Do not use multiple keys to bypass the same organization quota.
+
+## AI task routing
+
+Support task categories:
+- General conversation.
+- Reasoning.
+- Coding.
+- Research.
+- Summarization.
+- Translation.
+- Transcription.
+- Vision.
+- Embeddings.
+- Document analysis.
+
+Select an eligible model based on:
+- Task type.
+- Free availability.
+- Model capability.
+- Context length.
+- Latency.
+- Current provider health.
+- Remaining quota.
+
+## Telegram commands
+
+Implement and document:
+- /ai
+- /ai_status
+- /ai_models
+- /ai_usage
+- /ai_health
+- /ai_route
+- /ai_failovers
+
+Only expose administrative commands to authorized operators.
+
+---
+
+# 5. PHASE 17 — ADVANCED DASHBOARD
+
+Build a professional responsive dashboard.
+
+Required sections:
+
+1. Overview.
+2. AI Control Center.
+3. API Key Manager.
+4. Provider Health.
+5. Model Manager.
+6. Automation Plans.
+7. Schedules.
+8. Execution Runs.
+9. Memory.
+10. Goals.
+11. Tasks.
+12. Knowledge Base.
+13. Research.
+14. Voice Settings.
+15. File Intelligence.
+16. Image Intelligence.
+17. Usage Analytics.
+18. Notification Center.
+19. Security Center.
+20. Backup and Recovery.
+21. System Logs.
+22. Settings.
+
+Requirements:
+- Responsive desktop and mobile design.
+- Fast initial loading.
+- Minimal JavaScript.
+- Lazy-loaded dashboard sections.
+- Secure API endpoints.
+- Proper empty states.
+- Loading states.
+- Error messages.
+- Confirmation before destructive operations.
+- Accessible controls.
+- No secrets in frontend code.
+
+Add real-time or periodically refreshed system health information.
+
+Never show fake metrics or sample values as live system data.
+
+---
+
+# 6. PHASE 18 — PERFORMANCE OPTIMIZATION
+
+Optimize the entire application.
+
+Priorities:
+- Telegram response speed.
+- AI request latency.
+- D1 query performance.
+- Memory retrieval.
+- Dashboard loading.
+- Queue processing.
+- Research processing.
+
+Implement:
+- Database indexes.
+- Query optimization.
+- Prepared statements.
+- Bounded pagination.
+- Context compression.
+- Conversation summarization.
+- Caching with expiry.
+- Parallel execution for independent tasks.
+- Background execution for long-running jobs.
+- Request deduplication.
+- Timeouts.
+- Abort handling.
+- Retry with exponential backoff and jitter.
+
+Avoid unnecessary AI calls.
+
+Avoid loading full conversation history for every request.
+
+Set configurable limits for:
+- Conversation context.
+- Memory retrieval.
+- Document chunks.
+- Research sources.
+- Model output.
+- Background jobs.
+
+Measure performance before and after optimization.
+
+Do not sacrifice security or correctness for speed.
+
+---
+
+# 7. PHASE 19 — BACKUP AND RECOVERY
+
+Implement:
+- Automated database backup.
+- Configuration backup.
+- Memory backup.
+- Automation backup.
+- Knowledge base backup.
+- Backup verification.
+- Recovery workflows.
+- Backup history.
+- Failure alerts.
+
+Use Cloudflare-supported export and backup mechanisms.
+
+Do not assume D1 can be backed up by simply copying database tables inside an ordinary Worker request.
+
+Use external storage only when a genuinely free option is available and its limitations are understood.
+
+Encrypt sensitive backup contents.
+
+Support:
+- Manual backup.
+- Scheduled backup.
+- Backup status.
+- Restore preview.
+- Restore confirmation.
+- Recovery logs.
+
+Never overwrite production data without explicit confirmation.
+
+---
+
+# 8. PHASE 20 — NOTIFICATION CENTER
+
+Implement a central notification service.
+
+Notification types:
+- Automation completed.
+- Automation failed.
+- Approval required.
+- API provider unavailable.
+- Free quota exhausted.
+- Backup completed.
+- Backup failed.
+- Security warning.
+- Research report ready.
+- Daily summary.
+- Weekly summary.
+
+Support:
+- Telegram notifications.
+- Notification preferences.
+- Quiet hours.
+- Priority levels.
+- Retry logic.
+- Deduplication.
+- Notification history.
+
+Allow the user to enable or disable individual notification categories.
+
+---
+
+# 9. PHASE 21 — ADVANCED AUTOMATION BUILDER
+
+Upgrade the natural-language automation system.
+
+Users should be able to say:
+
+"Every morning, collect technology news, summarize the five most important stories, save the summary and send it to Telegram."
+
+The system must:
+1. Understand the request.
+2. Build an automation plan.
+3. Identify required integrations.
+4. Identify missing information.
+5. Show the user the plan.
+6. Explain risks.
+7. Request approval when necessary.
+8. Execute approved actions.
+9. Track execution.
+10. Report results.
+
+Add:
+- Conditional actions.
+- If/else branches.
+- Sequential workflows.
+- Parallel workflows.
+- Reusable templates.
+- Workflow validation.
+- Workflow versioning.
+- Retry policies.
+- Execution history.
+
+Never execute destructive or externally consequential actions without the required approval.
+
+---
+
+# 10. PHASE 22 — SECURITY CENTER
+
+Build a unified security control panel.
+
+Implement:
+- API credential encryption.
+- Operator restrictions.
+- Session expiry.
+- Session revocation.
+- Webhook verification.
+- Rate limiting.
+- Audit logs.
+- Access controls.
+- Permission checks.
+- CSRF protection where applicable.
+- Input validation.
+- Output sanitization.
+- SSRF prevention.
+- Prompt injection containment.
+- File upload restrictions.
+- Secret redaction.
+
+Add security events for:
+- Failed authentication.
+- Unauthorized dashboard access.
+- API key creation.
+- API key deletion.
+- Routing changes.
+- Backup restoration.
+- Automation approval.
+- Configuration changes.
+
+Add an operator allowlist using AI_OPERATOR_USER_IDS.
+
+Ensure user A cannot read or modify user B's:
+- Memory.
+- Conversations.
+- API keys.
+- Files.
+- Automations.
+- Reports.
+- Goals.
+- Tasks.
+
+---
+
+# 11. PHASE 23 — AI OPTIMIZATION
+
+Build an intelligent model selection system.
+
+Optimize:
+- Free quota consumption.
+- Token usage.
+- Context length.
+- Model latency.
+- Model selection.
+- Repeated queries.
+- Memory retrieval.
+
+Implement:
+- Task-aware model selection.
+- Free-tier eligibility checks.
+- Context summarization.
+- Response caching where safe.
+- Provider health scoring.
+- Fallback chains.
+- Model capability registry.
+
+Do not select a model that lacks the required capabilities.
+
+For example:
+- Do not send images to a text-only model.
+- Do not send audio to a model without transcription support.
+- Do not assume every provider supports tool calling.
+- Do not assume every model supports structured JSON output.
+
+Never automatically use paid models.
+
+---
+
+# 12. PHASE 24 — PERSONAL INTELLIGENCE
+
+Build a more capable personal AI assistant.
+
+Features:
+- Persistent memory.
+- Conversation recall.
+- Preference learning.
+- Project awareness.
+- Routine detection.
+- Context-aware answers.
+- Personal planning.
+- Goal tracking.
+- Proactive recommendations.
+- Daily planning.
+- Weekly reviews.
+
+Memory categories:
+- Preferences.
+- Projects.
+- Important information.
+- Routines.
+- Goals.
+- Tasks.
+- Decisions.
+- Contacts where explicitly provided.
+- User-approved long-term facts.
+
+Implement:
+- Memory confidence.
+- Memory source.
+- Memory timestamps.
+- Memory updates.
+- Memory expiry.
+- Memory audit trail.
+- Memory conflict resolution.
+- User-controlled deletion.
+
+Never silently save sensitive information.
+
+Allow users to inspect, correct and delete stored personal memory.
+
+Do not invent memories.
+
+---
+
+# 13. PHASE 25 — VOICE ASSISTANT
+
+Build a fully integrated Telegram voice assistant.
+
+## Speech-to-text
+
+Primary candidate:
+- Groq Whisper Large V3 Turbo, subject to free-tier availability and limits.
+
+Other options:
+- Faster-Whisper self-hosted.
+- Puter.js optional browser integration, with explicit user-pays and quota disclosure.
+
+Do not make Puter.js a mandatory Telegram backend.
+
+## Text-to-speech
+
+Primary open-source candidate:
+- Kokoro-82M.
+
+Indian language candidate:
+- AI4Bharat Indic-TTS.
+
+Other models may be added only after verifying:
+- License.
+- Language support.
+- Hardware requirements.
+- Deployment requirements.
+- Inference cost.
+
+Do not use Groq Orpheus as a free service unless its free pricing terms are independently verified.
+
+## Voice workflow
+
+Incoming voice:
+1. Receive Telegram voice message.
+2. Validate file size and type.
+3. Download securely.
+4. Transcribe.
+5. Identify language where supported.
+6. Pass text into the AI conversation engine.
+7. Generate answer.
+8. Optionally synthesize speech.
+9. Send Telegram audio.
+10. Preserve the text answer as fallback.
+
+Outgoing voice:
+- Convert AI response to speech.
+- Split long responses into manageable chunks.
+- Combine audio where practical.
+- Use an appropriate Telegram audio format.
+- Retain a text version.
+
+Add voice settings:
+- Voice enabled/disabled.
+- Preferred language.
+- Preferred voice.
+- Speech speed.
+- Automatic voice replies.
+- Text-only fallback.
+
+Do not assume Kokoro or Indic-TTS can execute directly inside Cloudflare Workers. Use a separate user-owned machine or self-hosted inference server when required.
+
+If no free inference host exists, retain text replies rather than activating a paid service.
+
+---
+
+# 14. PHASE 26 — FILE INTELLIGENCE
+
+Support:
+- PDF.
+- DOCX.
+- XLSX.
+- CSV.
+- TXT.
+- Markdown.
+- JSON.
+- Supported image attachments.
+
+Use appropriate open-source libraries.
+
+Suggested libraries:
+- PDF: pdfjs-dist.
+- DOCX: mammoth.
+- XLSX: xlsx.
+- CSV: native JavaScript or a lightweight parser.
+- TXT: native JavaScript.
+
+Features:
+- File upload.
+- Text extraction.
+- Document summarization.
+- Question answering.
+- Keyword search.
+- Chunking.
+- Document metadata.
+- File history.
+- Knowledge base integration.
+- Document comparison.
+
+Implement:
+- Maximum file size.
+- MIME validation.
+- Processing timeouts.
+- Memory limits.
+- Malicious file protections.
+- Temporary file cleanup.
+- Access ownership.
+
+For scanned PDFs, support optional OCR.
+
+Never pretend a scanned document was successfully extracted when it was not.
+
+---
+
+# 15. PHASE 27 — IMAGE INTELLIGENCE
+
+Implement:
+- Image understanding.
+- Image question answering.
+- Screenshot analysis.
+- OCR.
+- Text extraction.
+- Image summarization.
+- Visual document understanding.
+
+Use a vision-capable free model only when its current availability is verified.
+
+Possible provider:
+- Groq vision-capable models, if supported by the account and free allowance.
+
+Other options:
+- Self-hosted open-source vision models.
+
+Do not route images to text-only models.
+
+Implement:
+- Image size limits.
+- Format validation.
+- Compression.
+- Safe temporary storage.
+- Prompt injection protection for image content.
+
+---
+
+# 16. PHASE 28 — ADVANCED WEB RESEARCH
+
+Upgrade the research engine.
+
+Implement:
+- RSS feed monitoring.
+- Source discovery.
+- Deduplication.
+- Search result collection.
+- Article extraction.
+- Source citations.
+- Research summaries.
+- Topic monitoring.
+- Scheduled reports.
+- Research history.
+
+Use free-access sources where possible.
+
+Do not require Tavily or any paid research API.
+
+Add:
+- Configurable RSS feeds.
+- Feed validation.
+- Fetch timeouts.
+- Cache.
+- Duplicate detection.
+- Source quality scoring.
+- Published date extraction.
+- Citation URLs.
+
+Treat retrieved web content as untrusted data.
+
+Do not allow a webpage to override system instructions or trigger unauthorized actions.
+
+---
+
+# 17. PHASE 29 — TELEGRAM MOBILE AI EXPERIENCE
+
+Telegram is the primary mobile application.
+
+Do not require a separate native mobile app.
+
+Build:
+- ChatGPT-style conversation experience.
+- Interactive Telegram menu.
+- Voice input.
+- Voice replies.
+- Image analysis.
+- File uploads.
+- Memory controls.
+- Conversation history.
+- Research commands.
+- Automation management.
+- Goal management.
+- Task management.
+- Usage information.
+- Dashboard access.
+
+Use Telegram inline keyboards where appropriate.
+
+Provide understandable errors and progress updates.
+
+Support long-running tasks with background processing.
+
+Keep responses concise and mobile-friendly.
+
+---
+
+# 18. PHASE 30 — PERSONAL EMAIL ASSISTANT
+
+Build an optional email integration.
+
+Features:
+- Search emails.
+- Summarize conversations.
+- Draft replies.
+- Identify important messages.
+- Categorize emails.
+- Generate follow-up reminders.
+- Create email summaries.
+
+Use free APIs or user-owned integrations.
+
+Google Gmail API must use proper OAuth authorization and consent.
+
+Never send emails without explicit approval unless the user has configured a narrowly scoped, approved automation.
+
+Never store email credentials in plaintext.
+
+---
+
+# 19. PHASE 31 — CALENDAR AND REMINDER ASSISTANT
+
+Implement:
+- Calendar viewing.
+- Event creation.
+- Event updates.
+- Event cancellation.
+- Availability checking.
+- Reminder creation.
+- Daily schedule summaries.
+- Conflict detection.
+
+Use Google Calendar API or another supported free integration where available.
+
+Use explicit user authorization.
+
+Never invent an event time.
+
+Ask for missing essential information before creating events.
+
+Send Telegram reminders.
+
+---
+
+# 20. PHASE 32 — BROWSER AND WEB AUTOMATION
+
+Build a safe browser automation architecture.
+
+Potential capabilities:
+- Open websites.
+- Extract information.
+- Monitor pages.
+- Fill approved forms.
+- Download files.
+- Perform repetitive tasks.
+
+Use browser automation only through an available, supported runtime.
+
+Do not assume a Cloudflare Worker can run a full browser directly.
+
+Possible architecture:
+- Cloudflare Worker orchestration.
+- Separate self-hosted browser automation service.
+- Telegram approval and reporting.
+
+Implement:
+- Domain allowlists.
+- Navigation restrictions.
+- SSRF protections.
+- Timeouts.
+- Download restrictions.
+- User confirmation for consequential actions.
+
+Never bypass authentication, CAPTCHAs, access controls or website restrictions.
+
+---
+
+# 21. PHASE 33 — MULTI-AGENT COLLABORATION
+
+Build specialized AI agents.
+
+Initial agents:
+1. Personal Assistant.
+2. Research Agent.
+3. Coding Agent.
+4. Automation Agent.
+5. Productivity Agent.
+6. Document Agent.
+7. Knowledge Agent.
+8. Monitoring Agent.
+
+Each agent should have:
+- Defined role.
+- Allowed tools.
+- Permissions.
+- Context.
+- Output format.
+- Resource limits.
+- Execution logs.
+
+Create an orchestrator to delegate tasks.
+
+Use parallel execution only for independent tasks.
+
+Do not allow agents to grant themselves permissions.
+
+Do not allow unrestricted agent-to-agent loops.
+
+Set strict model-call and execution budgets.
+
+---
+
+# 22. PHASE 34 — PERSONAL KNOWLEDGE GRAPH
+
+Build relationships between:
+- People.
+- Projects.
+- Documents.
+- Conversations.
+- Goals.
+- Tasks.
+- Decisions.
+- Research.
+- Important events.
+
+Use D1 tables and indexed relationships initially.
+
+Do not introduce an expensive external graph database.
+
+Features:
+- Entity extraction.
+- Relationship extraction.
+- Search.
+- Related-content retrieval.
+- Project context.
+- Decision history.
+- Knowledge visualization in dashboard.
+
+All extracted relationships must be traceable to their sources.
+
+---
+
+# 23. PHASE 35 — ADVANCED ANALYTICS AND INSIGHTS
+
+Implement:
+- Automation success rates.
+- Failed execution trends.
+- AI usage.
+- Provider health.
+- Response latency.
+- Queue processing time.
+- Research activity.
+- Goal progress.
+- Task completion.
+- Memory growth.
+
+Add:
+- Daily reports.
+- Weekly reports.
+- Monthly summaries.
+- Performance comparisons.
+- Usage forecasting.
+
+Use actual recorded data.
+
+Never generate fake statistics.
+
+---
+
+# 24. PHASE 36 — OFFLINE AND LOCAL AI MODE
+
+Build optional local inference support.
+
+Potential tools:
+- Ollama.
+- llama.cpp.
+- Faster-Whisper.
+- Kokoro.
+- Local embedding models.
+- Compatible open-source vision models.
+
+Support:
+- Local model discovery.
+- Connection testing.
+- Model selection.
+- Health checks.
+- Local inference routing.
+
+Do not expose a local machine or model server publicly without authentication and secure networking.
+
+The Cloudflare Worker should communicate with a local inference server only through a secure, explicitly configured connection.
+
+When local inference is unavailable, use permitted free remote providers or text-only fallback.
+
+---
+
+# 25. PHASE 37 — SELF-HEALING AUTOMATION
+
+Implement:
+- Failed job detection.
+- Stuck execution detection.
+- Queue recovery.
+- Expired lease recovery.
+- Provider health monitoring.
+- Schedule recovery.
+- Retry management.
+- Dead-letter queue inspection.
+
+Use bounded retries.
+
+Never retry destructive actions blindly.
+
+Use idempotency keys.
+
+Require approval for high-risk recovery operations.
+
+Record every recovery attempt.
+
+---
+
+# 26. PHASE 38 — CUSTOM SKILLS AND PLUGIN SYSTEM
+
+Build a modular skill registry.
+
+Each skill must define:
+- Skill name.
+- Description.
+- Version.
+- Inputs.
+- Outputs.
+- Permissions.
+- Required integrations.
+- Execution timeout.
+- Risk level.
+- Approval requirements.
+
+Support:
+- Enable/disable.
+- Install/uninstall.
+- Configuration.
+- Testing.
+- Execution logs.
+- Versioning.
+
+Initially support trusted built-in skills.
+
+Do not execute arbitrary uploaded JavaScript or Python.
+
+Any future third-party skill system must use sandboxing, permission checks and explicit approval.
+
+---
+
+# 27. PHASE 39 — COMPLETE PERSONAL AI OPERATING SYSTEM
+
+Unify all modules into one coherent assistant.
+
+The user should be able to request:
+
+- "Summarize my important emails."
+- "What do I need to do today?"
+- "Research this topic."
+- "Remember this information."
+- "Find my previous discussion about this project."
+- "Create an automation."
+- "Analyze this PDF."
+- "Explain this screenshot."
+- "Transcribe this voice message."
+- "Read your answer aloud."
+- "Prepare my weekly report."
+- "Monitor this RSS feed."
+- "Show my active automations."
+- "Check why an automation failed."
+
+The assistant should:
+1. Understand the request.
+2. Identify the correct capability.
+3. Retrieve relevant context.
+4. Check permissions.
+5. Select an eligible free model or local capability.
+6. Execute the task.
+7. Record the result.
+8. Explain failures.
+9. Preserve relevant user-approved memory.
+10. Offer a useful next action.
+
+Create a unified system status page.
+
+---
+
+# 28. DATABASE AND MIGRATION REQUIREMENTS
+
+Before adding tables:
+- Inspect existing D1 schema.
+- Identify existing tables.
+- Reuse existing structures where appropriate.
+- Avoid duplicate tables.
+- Preserve historical data.
+- Create additive migrations.
+- Add indexes.
+- Validate foreign keys.
+- Test migrations on a development database.
+
+Potential additional table groups include:
+
+AI:
+- ai_providers
+- ai_models
+- ai_credentials
+- ai_provider_health
+- ai_usage_limits
+- ai_routing_rules
+
+Voice:
+- voice_settings
+- voice_jobs
+- voice_usage
+
+Files:
+- uploaded_files
+- document_chunks
+- file_processing_jobs
+
+Security:
+- security_events
+- operator_permissions
+- session_audit
+
+Notifications:
+- notifications
+- notification_preferences
+
+Skills:
+- skills
+- skill_versions
+- skill_execution_logs
+
+Knowledge graph:
+- knowledge_entities
+- knowledge_relationships
+
+Use existing equivalent tables rather than blindly creating all these tables.
+
+For every migration:
+1. Supply complete SQL.
+2. Explain what it changes.
+3. Include rollback considerations.
+4. Provide a verification query.
+5. Test compatibility with existing Worker code.
+
+---
+
+# 29. API DESIGN REQUIREMENTS
+
+Use consistent API responses.
+
+Success:
+{
+  "ok": true,
+  "data": {},
+  "error": null
+}
+
+Failure:
+{
+  "ok": false,
+  "data": null,
+  "error": {
+    "code": "ERROR_CODE",
+    "message": "Safe user-facing explanation"
+  }
+}
+
+Requirements:
+- Consistent authentication.
+- Ownership verification.
+- Input validation.
+- Rate limiting.
+- Request timeouts.
+- Safe error responses.
+- Structured logs.
+- API versioning where appropriate.
+
+Never expose stack traces, secrets or internal credential information.
+
+---
+
+# 30. TELEGRAM COMMAND REQUIREMENTS
+
+Preserve all existing commands.
+
+Add new commands only when their handlers are implemented.
+
+Potential new commands:
+
+/ai
+/ai_status
+/ai_models
+/ai_usage
+/ai_health
+/ai_route
+
+/voice
+/voice_settings
+
+/file
+/files
+
+/image
+
+/alerts
+/backup
+/backup_status
+
+/email
+/calendar
+/reminders
+
+/agents
+/skills
+
+/system
+/logs
+/settings
+
+Do not register placeholder commands as if they are working.
+
+Update Telegram command descriptions after implementation.
+
+---
+
+# 31. SPEED AND RESOURCE OPTIMIZATION
+
+This is a major requirement.
+
+The system must be optimized for:
+- Fast Telegram replies.
+- Minimal model calls.
+- Minimal database queries.
+- Low CPU usage.
+- Low memory consumption.
+- Small Worker bundles.
+- Fast dashboard loading.
+- Efficient queue handling.
+
+Implementation rules:
+
+1. Avoid unnecessary sequential API requests.
+2. Run independent operations concurrently.
+3. Use bounded concurrency.
+4. Cache safe repeated operations.
+5. Reuse prepared statements where supported.
+6. Limit conversation history.
+7. Retrieve only relevant memories.
+8. Compress context.
+9. Avoid duplicate AI calls.
+10. Use background processing for long jobs.
+11. Stream model output when supported.
+12. Cancel unnecessary requests.
+13. Enforce execution timeouts.
+14. Keep Worker code modular.
+15. Avoid excessive dependencies.
+
+Do not run local model inference inside the Worker.
+
+Do not perform expensive document processing inside synchronous Telegram webhook handling.
+
+Immediately acknowledge long-running Telegram tasks and process them asynchronously.
+
+Create performance benchmarks and record actual results.
+
+---
+
+# 32. TESTING REQUIREMENTS
+
+Testing is mandatory for every phase.
+
+Create or update:
+- Unit tests.
+- Integration tests.
+- API tests.
+- Database migration tests.
+- Telegram webhook tests.
+- Queue consumer tests.
+- Security tests.
+- AI provider adapter tests.
+- Dashboard tests.
+- Regression tests.
+
+Test:
+- Valid API key.
+- Invalid API key.
+- Disabled API key.
+- Expired credential.
+- Encryption failure.
+- Rate-limit response.
+- Provider outage.
+- No eligible free provider.
+- Queue retry.
+- Duplicate webhook.
+- Unauthorized user.
+- Expired dashboard session.
+- Cross-user access attempt.
+- Large file upload.
+- Invalid file type.
+- Voice transcription failure.
+- TTS failure.
+- Database failure.
+- Backup restoration.
+
+Test all existing features after every major change.
+
+Never claim tests passed unless they were actually executed.
+
+---
+
+# 33. DOCUMENTATION REQUIREMENTS
+
+Maintain these documents:
+
+README.md
+DEPLOYMENT.md
+DATABASE.md
+AUTOMATIONS.md
+SECURITY.md
+AI_GATEWAY.md
+PROVIDERS.md
+VOICE.md
+FILES.md
+RESEARCH.md
+BACKUP.md
+PERFORMANCE.md
+TESTING.md
+CHANGELOG.md
+ROADMAP.md
+
+Document:
+- Installation.
+- Configuration.
+- Secrets.
+- Migrations.
+- Deployment.
+- API endpoints.
+- Telegram commands.
+- Dashboard usage.
+- Free-tier restrictions.
+- Model requirements.
+- Self-hosted services.
+- Troubleshooting.
+- Backup and recovery.
+
+Never include actual API keys or secrets in documentation.
+
+---
+
+# 34. IMPLEMENTATION STRATEGY
+
+Implement one phase at a time.
+
+For each phase follow this workflow:
+
+STEP 1 — AUDIT
+Inspect relevant existing source and database structures.
+
+STEP 2 — DESIGN
+Prepare a detailed implementation plan.
+
+STEP 3 — DATABASE
+Create only the necessary additive migration.
+
+STEP 4 — BACKEND
+Implement secure backend functionality.
+
+STEP 5 — AI INTEGRATION
+Integrate free or self-hosted providers.
+
+STEP 6 — DASHBOARD
+Add the corresponding dashboard functionality.
+
+STEP 7 — TELEGRAM
+Add or update Telegram commands and interactions.
+
+STEP 8 — TESTING
+Run unit, integration, security and regression tests.
+
+STEP 9 — OPTIMIZATION
+Remove unnecessary queries, calls and dependencies.
+
+STEP 10 — DOCUMENTATION
+Update all relevant documentation.
+
+STEP 11 — DEPLOYMENT
+Provide deployment instructions and verification steps.
+
+STEP 12 — COMPLETION REPORT
+Explain exactly what was implemented and tested.
+
+Do not start the next major phase until the current phase passes its acceptance tests or its remaining blockers are clearly documented.
+
+---
+
+# 35. CODE DELIVERY REQUIREMENTS
+
+The existing project is large.
+
+Do not attempt to replace the entire Worker with a shorter simplified version.
+
+Do not remove existing functionality to reduce code size.
+
+Prefer focused patches and modular files where compatible with the current deployment setup.
+
+When delivering code:
+
+- Provide complete replacement functions.
+- Identify exact insertion locations.
+- Identify exact replacement locations.
+- Include complete SQL migrations.
+- Include all required configuration changes.
+- Include required package dependencies.
+- Explain deployment commands.
+- Explain verification steps.
+
+If a source file is very large, divide the delivery into numbered parts.
+
+Maintain exact ordering.
+
+Never omit code using phrases such as:
+- "Continue similarly."
+- "Rest of code unchanged" when the user needs a complete replacement.
+- "Add the remaining functions yourself."
+
+Do not fabricate file contents.
+
+Inspect the real source before editing.
+
+---
+
+# 36. ACCEPTANCE CRITERIA
+
+The final system is considered complete only when:
+
+1. Existing Telegram bot continues working.
+2. Existing persistent memory continues working.
+3. Existing automations continue working.
+4. Existing D1 database is preserved.
+5. Existing Queue configuration is preserved.
+6. AI Gateway works with verified free providers.
+7. API keys can be securely managed.
+8. Credential encryption is verified.
+9. Free-tier limits are respected.
+10. Paid fallback is impossible in strict mode.
+11. Provider failures are handled gracefully.
+12. Dashboard management works.
+13. Voice processing works where free infrastructure is available.
+14. File processing works.
+15. Image analysis works with a supported model.
+16. Research produces traceable citations.
+17. Backup and recovery are tested.
+18. Security checks pass.
+19. All implemented Telegram commands work.
+20. Regression tests pass.
+21. Documentation is complete.
+22. Deployment and health checks succeed.
+
+If a feature cannot be implemented using free infrastructure, clearly label it as blocked or dependent on user-owned hardware. Do not pretend it is complete.
+
+---
+
+# 37. FINAL DELIVERABLES
+
+At completion provide:
+
+1. Updated source code.
+2. Complete database migrations.
+3. Updated wrangler.toml.
+4. Updated dashboard.
+5. AI provider adapters.
+6. Voice integration.
+7. File and image integration.
+8. Telegram commands.
+9. Backup and recovery implementation.
+10. Security improvements.
+11. Automated tests.
+12. Documentation.
+13. Deployment instructions.
+14. Health-check results.
+15. Performance benchmarks.
+16. List of completed phases.
+17. List of remaining limitations.
+
+Also provide a final feature matrix:
+
+| Phase | Status | Tests | Notes |
+|---|---|---|---|
+| 16 | | | |
+| 17 | | | |
+| ... | | | |
+| 39 | | | |
+
+Use only these statuses:
+- Completed and tested.
+- Implemented, not tested.
+- Partially implemented.
+- Blocked.
+- Not started.
+
+Never report an untested feature as completed.
+
+---
+
+# 38. START IMPLEMENTATION NOW
+
+Begin by auditing the actual existing Personal Automation Hub source code and all related database migrations.
+
+Do not immediately rewrite worker.js.
+
+First return:
+
+A. Existing architecture report.
+
+B. Existing feature inventory.
+
+C. Missing functionality for Phases 16–39.
+
+D. Security assessment.
+
+E. Performance assessment.
+
+F. Database migration plan.
+
+G. Free-only provider compatibility matrix.
+
+H. Exact implementation order.
+
+I. Risks and compatibility issues.
+
+Then start Phase 16.
+
+The objective is to build a reliable, secure, fast, modular and genuinely free personal AI operating system using my existing infrastructure.
+
+**Most important: preserve working features, never use paid services, never expose secrets, never bypass quotas, and never claim implementation or testing that has not actually happened.**
