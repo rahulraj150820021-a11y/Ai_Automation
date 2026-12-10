@@ -123,6 +123,9 @@ const SECTIONS = [
   ["backup","Backup and Recovery"],
   ["skills","Skills & Agents"],
   ["tools","Tools"],
+  ["agent-activity","Agent Activity"],
+  ["integrations","Integrations"],
+  ["oauth","OAuth Connections"],
   ["monitors","Page Monitors"],
   ["settings","Settings"],
   ["monitoring","System Logs"]
@@ -134,6 +137,7 @@ const NAV_TARGETS = {
   research:"research", files:"files", images:"images", voice:"voice/settings",
   usage:"usage", analytics:"analytics", alerts:"alerts", security:"security/overview",
   backup:"backups", skills:"skills", tools:"tools", monitors:"monitors",
+  "agent-activity":"agent-activity", integrations:"integrations", oauth:"oauth",
   settings:"settings", monitoring:"monitoring/summary"
 };
 let current = "overview";
@@ -499,6 +503,71 @@ function renderTools(d){
   ])) +
   emptyNote("Tools are code-registered and permission-checked. Disabling a tool refuses it in both new plans and already-approved plans (the run fails honestly).");
 }
+function renderAgentActivity(d){
+  if (!d || typeof d !== "object") return emptyNote("No agent activity yet.");
+  const suggestions = d.suggestions || [];
+  const usage = d.modelUsage || [];
+  return (suggestions.length
+    ? "<h3>Proactive suggestions</h3>" +
+      table(["When","Kind","Reason","Status"], suggestions.map(s => [
+        when(s.created_at), esc(s.kind), esc(String(s.reason || "").slice(0, 100)), badge(s.status)
+      ]))
+    : emptyNote("No proactive suggestions yet — the agent observes failures and deadlines, never acts on its own.")) +
+    "<h3>Model usage by purpose</h3>" +
+    (usage.length
+      ? table(["Purpose","Calls","Tokens"], usage.map(u => [
+          esc(u.purpose), String(u.calls), String(u.tokens || 0)
+        ]))
+      : emptyNote("No model calls recorded yet."));
+}
+function renderIntegrations(d){
+  if (!d || typeof d !== "object") return emptyNote("No integration data.");
+  const list = d.integrations || [];
+  const forms = (d.kinds || []).map(kind =>
+    '<div class="card"><p><b>' + esc(kind.label) + '</b></p>' +
+    '<div class="rowbtns">' + (kind.credentialFields || []).map(f =>
+      '<input class="txt" id="int-' + esc(kind.kind) + "-" + esc(f.key) + '" placeholder="' + esc(f.label) + (f.required ? " (required)" : " (optional)") + '">').join("") +
+    '<input class="txt" id="int-' + esc(kind.kind) + '-name" placeholder="Name (optional)">' +
+    '<button class="hbtn r-ok" data-act="integration-add" data-id="' + esc(kind.kind) + '">Connect</button></div></div>'
+  ).join("");
+  return "<div class='card'><p><b>Connected integrations</b></p>" +
+    (list.length
+      ? table(["Service","Name","Status","Last check","Actions"], list.map(i => [
+          esc(i.kindLabel), esc(i.name),
+          i.status === "connected" ? badge("connected") : badge(i.status),
+          when(i.last_health_check_at) + (i.last_health_ok === 0 && i.last_error ? "<br><span class='note'>" + esc(i.last_error) + "</span>" : ""),
+          '<span class="rowbtns"><button class="hbtn" data-act="integration-health" data-id="' + esc(i.id) + '">Health</button>' +
+          '<button class="r-warn" data-act="integration-delete" data-id="' + esc(i.id) + '">Remove</button></span>'
+        ]))
+      : emptyNote("Nothing connected yet. Credentials are encrypted at rest and never displayed again after saving.")) +
+    "</div><h3>Add a service</h3>" + forms +
+    emptyNote("Weather (Open-Meteo) needs no integration — /weather works out of the box.");
+}
+function renderOauth(d){
+  if (!d || typeof d !== "object") return emptyNote("No OAuth data.");
+  const accounts = d.accounts || [];
+  const accountRows = accounts.map(a => [
+    "<b>" + esc(a.email) + "</b>" + (a.primary ? " (primary)" : "") +
+      "<br><span class='note'>" + (a.scopes || []).length + " scopes granted</span>",
+    a.status === "connected" ? badge("connected") : badge(a.status),
+    when(a.connectedAt),
+    when(a.lastHealthCheckAt),
+    '<span class="rowbtns"><button class="hbtn" data-act="google-health">Health</button>' +
+    '<button class="r-warn" data-act="google-disconnect" data-id="' + esc(a.id) + '">Disconnect</button></span>'
+  ]);
+  return "<div class='card'><p><b>Google Workspace — native OAuth 2.0</b></p>" +
+    (d.configured
+      ? "<p class='note'>Client configured. Redirect URI to register in Google Cloud: <code>" + esc(d.redirectUri) + "</code></p>" +
+        "<button class='hbtn r-ok' data-act='google-connect'>Connect a Google account</button>"
+      : "<p class='note'>GOOGLE_OAUTH_CLIENT_ID is not set — see INTEGRATIONS.md for the one-time Google Cloud setup (free).</p>") +
+    "</div>" +
+    (accountRows.length
+      ? table(["Account","Status","Connected","Last health","Actions"], accountRows)
+      : emptyNote("No Google account connected. The Apps Script adapter path keeps working independently.")) +
+    "<div class='card'><p><b>Requested scopes (least privilege)</b></p><p class='note'>" +
+      (d.scopes || []).map(s => esc(s.replace("https://www.googleapis.com/auth/", ""))).join(" · ") +
+      "</p><p class='note'>gmail.send can be omitted when connecting to disable sending entirely.</p></div>";
+}
 function renderMonitors(d){
   if (!Array.isArray(d) || !d.length) return emptyNote("No page monitors. Create one from Telegram: /monitor <https url>");
   return table(["URL","Last checked","Last changed","Id"], d.map(m => [
@@ -666,6 +735,9 @@ async function load(){
       case "files": html = renderFiles(data.data); break;
       case "tools": html = renderTools(data.data); break;
       case "monitors": html = renderMonitors(data.data); break;
+      case "agent-activity": html = renderAgentActivity(data.data); break;
+      case "integrations": html = renderIntegrations(data.data); break;
+      case "oauth": html = renderOauth(data.data); break;
       case "graph": html = renderGraph(data.data); break;
       case "images": html = renderImages(data.data); break;
       case "voice": html = renderVoice(data.data); break;
@@ -889,6 +961,56 @@ document.addEventListener("click", async event => {
       if (!confirmDialog("Delete this API key permanently? It can never be recovered or displayed again.")) return;
       const result = await post("ai/keys/delete", { credentialId: id, confirm: true });
       if (result) { toast(result.message); load(); }
+      break;
+    }
+    case "google-connect": {
+      const result = await api("google/connect");
+      if (result && result.url) {
+        window.location.href = result.url;
+      } else if (result) {
+        toast(result.error || "Could not start the OAuth flow.");
+      }
+      break;
+    }
+    case "google-disconnect": {
+      if (!confirmDialog("Disconnect this Google account? Its tokens are revoked and deleted.")) return;
+      const result = await post("google/disconnect", { accountId: id });
+      if (result) { toast(result.message || "Disconnected."); load(); }
+      break;
+    }
+    case "google-health": {
+      const result = await post("google/health", {});
+      if (result) { toast("Health check finished."); load(); }
+      break;
+    }
+    case "integration-add": {
+      const kind = id;
+      const fields = [...document.querySelectorAll('input[id^="int-' + kind + '-"]')];
+      const credentials = {};
+      let missing = false;
+      fields.forEach(field => {
+        const key = field.id.replace("int-" + kind + "-", "");
+        if (key === "name") return;
+        if (field.value.trim()) credentials[key] = field.value.trim();
+        else if (field.placeholder.includes("required")) missing = true;
+      });
+      if (missing) { toast("Fill the required fields first."); break; }
+      const nameField = document.getElementById("int-" + kind + "-name");
+      const result = await post("integrations/add", {
+        kind, name: nameField ? nameField.value : "", credentials
+      });
+      if (result) { toast(result.message || result.error); load(); }
+      break;
+    }
+    case "integration-delete": {
+      if (!confirmDialog("Remove this integration? Its stored credentials are deleted.")) return;
+      const result = await post("integrations/delete", { integrationId: id });
+      if (result) { toast(result.message || "Removed."); load(); }
+      break;
+    }
+    case "integration-health": {
+      const result = await post("integrations/health", { integrationId: id });
+      if (result) { toast("Health: " + (result.healthy ? "OK — " + (result.detail || "") : "FAILED — " + (result.detail || ""))); load(); }
       break;
     }
     case "emergency-stop": {

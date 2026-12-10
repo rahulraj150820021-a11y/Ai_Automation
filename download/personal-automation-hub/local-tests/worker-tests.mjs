@@ -1551,8 +1551,13 @@ async function extraTests() {
     startReply.includes("/remember") && startReply.includes("/clear_memory") && startReply.includes("/history"),
     startReply.slice(0, 80)
   );
+  const callsBeforeHelp = mock.state.telegramCalls.length;
   await sendTelegramMessage(env, { chatId: 8951, userId: 8951, text: "/help" });
-  const helpReply = mock.state.telegramCalls.at(-1).body.text;
+  // Long help text is chunked; the full reply is all chunks together.
+  const helpReply = mock.state.telegramCalls
+    .slice(callsBeforeHelp)
+    .map(call => call.body.text)
+    .join("\n");
   check(
     "/help lists all commands",
     ["/start", "/help", "/menu", "/remember", "/memory", "/forget", "/clear_memory", "/history"]

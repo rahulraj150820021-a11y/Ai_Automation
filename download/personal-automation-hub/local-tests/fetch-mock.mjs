@@ -29,7 +29,10 @@ export function installFetchMock() {
     tavilyCalls: [],
     whatsappCalls: [],
     adapterCalls: [],
-    providerCalls: []
+    providerCalls: [],
+    googleCalls: [],
+    integrationCalls: [],
+    weatherCalls: []
   };
 
   let groqHandler = null;
@@ -38,6 +41,8 @@ export function installFetchMock() {
   let providerHandler = null;
   let fileHandler = null;
   let ttsHandler = null;
+  let googleHandler = null;
+  let integrationHandler = null;
   let adapterHandler = null;
   const realFetch = globalThis.fetch;
 
@@ -172,6 +177,60 @@ export function installFetchMock() {
           return resolve(jsonResponse({ messages: [{ id: "wamid.out.1" }] }));
         }
 
+        // Google OAuth + Google API surface (v8).
+        if (href.startsWith("https://oauth2.googleapis.com/") ||
+            href.startsWith("https://www.googleapis.com/oauth2/v3/userinfo") ||
+            href.startsWith("https://gmail.googleapis.com/") ||
+            href.startsWith("https://www.googleapis.com/drive/") ||
+            href.startsWith("https://www.googleapis.com/calendar/") ||
+            href.startsWith("https://www.googleapis.com/upload/drive/") ||
+            href.startsWith("https://sheets.googleapis.com/") ||
+            href.startsWith("https://docs.googleapis.com/") ||
+            href.startsWith("https://accounts.google.com/")) {
+          state.googleCalls.push({ url: href, method: options.method || "GET", options });
+          if (googleHandler) {
+            const handled = googleHandler(href, options);
+            if (handled) return resolve(handled);
+          }
+          if (href.includes("/token")) return resolve(jsonResponse({
+            access_token: "ga-new-access", refresh_token: "ga-refresh",
+            expires_in: 3600, scope: "openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/drive.metadata.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/calendar"
+          }));
+          if (href.includes("userinfo")) return resolve(jsonResponse({
+            email: "me@gmail.com", name: "Test User"
+          }));
+          return resolve(jsonResponse({}));
+        }
+
+        // Generic integrations: GitHub, Notion, Todoist, Slack (v8).
+        if (href.startsWith("https://api.github.com/") ||
+            href.startsWith("https://api.notion.com/") ||
+            href.startsWith("https://api.todoist.com/") ||
+            href.startsWith("https://slack.com/")) {
+          state.integrationCalls.push({ url: href, method: options.method || "GET", options });
+          if (integrationHandler) {
+            const handled = integrationHandler(href, options);
+            if (handled) return resolve(handled);
+          }
+          return resolve(jsonResponse({}));
+        }
+
+        // Open-Meteo (keyless weather, v8) — always succeeds.
+        if (href.startsWith("https://geocoding-api.open-meteo.com/") ||
+            href.startsWith("https://api.open-meteo.com/")) {
+          state.weatherCalls.push({ url: href });
+          if (href.includes("/search")) {
+            return resolve(jsonResponse({
+              results: [{ name: "Mumbai", latitude: 19.07, longitude: 72.87,
+                admin1: "Maharashtra", country: "India" }]
+            }));
+          }
+          return resolve(jsonResponse({
+            current_weather: { temperature: 31.2, windspeed: 12 },
+            daily: { temperature_2m_max: [33], temperature_2m_min: [26], precipitation_sum: [0] }
+          }));
+        }
+
         // Web pages for the extract/monitor tests.
         if (href.startsWith("https://web.example.com/")) {
           state.webCalls = state.webCalls || [];
@@ -274,6 +333,12 @@ export function installFetchMock() {
     },
     setAdapterHandler(fn) {
       adapterHandler = fn;
+    },
+    setGoogleHandler(fn) {
+      googleHandler = fn;
+    },
+    setIntegrationHandler(fn) {
+      integrationHandler = fn;
     },
     restore() {
       globalThis.fetch = realFetch;

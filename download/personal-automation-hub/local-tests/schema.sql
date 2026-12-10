@@ -638,3 +638,55 @@ CREATE TABLE IF NOT EXISTS website_monitors (
 );
 CREATE INDEX IF NOT EXISTS idx_website_monitors_active
   ON website_monitors (active, last_checked_at);
+
+-- =====================================================================
+-- v8 tables (mirrors schema-upgrades-v8.sql)
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS google_oauth_accounts (
+  id TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  email TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  access_token_encrypted TEXT NOT NULL,
+  refresh_token_encrypted TEXT NOT NULL,
+  token_expires_at TEXT NOT NULL,
+  scopes TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'connected',
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  connected_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_health_check_at TEXT,
+  last_health_ok INTEGER,
+  UNIQUE (platform, platform_user_id, email)
+);
+CREATE INDEX IF NOT EXISTS idx_google_accounts_user
+  ON google_oauth_accounts (platform, platform_user_id, status);
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  code_verifier TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS integrations (
+  id TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  credentials_encrypted TEXT NOT NULL,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'connected',
+  connected_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_health_check_at TEXT,
+  last_health_ok INTEGER,
+  last_error TEXT,
+  UNIQUE (platform, platform_user_id, kind, name)
+);
+CREATE INDEX IF NOT EXISTS idx_integrations_user
+  ON integrations (platform, platform_user_id, kind, status);

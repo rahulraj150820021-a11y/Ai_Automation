@@ -21,6 +21,7 @@ const MIGRATION_V4 = readFileSync(join(HERE, "..", "schema-upgrades-v4.sql"), "u
 const MIGRATION_V5 = readFileSync(join(HERE, "..", "schema-upgrades-v5.sql"), "utf8");
 const MIGRATION_V6 = readFileSync(join(HERE, "..", "schema-upgrades-v6.sql"), "utf8");
 const MIGRATION_V7 = readFileSync(join(HERE, "..", "schema-upgrades-v7.sql"), "utf8");
+const MIGRATION_V8 = readFileSync(join(HERE, "..", "schema-upgrades-v8.sql"), "utf8");
 
 let passed = 0;
 let failed = 0;
@@ -654,6 +655,74 @@ check(
 if (v7RerunError && !/duplicate column/i.test(String(v7RerunError?.message))) {
   throw v7RerunError;
 }
+
+
+// ---------------------------------------------------------------------
+console.log("\n=== Migration: v8 Google OAuth + integrations ===");
+
+db.exec(MIGRATION_V8);
+
+const v8Tables = ["google_oauth_accounts", "oauth_states", "integrations"];
+for (const table of v8Tables) {
+  const found = await db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
+  ).bind(table).first();
+  check(`${table} created`, Boolean(found));
+}
+
+// Duplicate Google account per user rejected; tokens never stored plaintext.
+await db.prepare(
+  `INSERT INTO google_oauth_accounts (id, platform, platform_user_id, email, display_name,
+     access_token_encrypted, refresh_token_encrypted, token_expires_at, scopes, status,
+     is_primary, connected_at, updated_at)
+   VALUES ('ga-1', 'telegram', '9601', 'me@gmail.com', 'Me', 'enc-a', 'enc-r', '2030-01-01T00:00:00Z',
+     'gmail.readonly', 'connected', 1, ?, ?)`
+).bind(now, now).run();
+let dupAccountRejected = false;
+try {
+  await db.prepare(
+    `INSERT INTO google_oauth_accounts (id, platform, platform_user_id, email, display_name,
+       access_token_encrypted, refresh_token_encrypted, token_expires_at, scopes, status,
+       is_primary, connected_at, updated_at)
+     VALUES ('ga-2', 'telegram', '9601', 'me@gmail.com', 'Me', 'enc-a2', 'enc-r2', '2030-01-01T00:00:00Z',
+       'gmail.readonly', 'connected', 0, ?, ?)`
+  ).bind(now, now).run();
+} catch {
+  dupAccountRejected = true;
+}
+check("duplicate Google account per user rejected", dupAccountRejected);
+
+// Second distinct account is allowed (multi-account support).
+await db.prepare(
+  `INSERT INTO google_oauth_accounts (id, platform, platform_user_id, email, display_name,
+     access_token_encrypted, refresh_token_encrypted, token_expires_at, scopes, status,
+     is_primary, connected_at, updated_at)
+   VALUES ('ga-3', 'telegram', '9601', 'work@gmail.com', 'Work', 'enc-a3', 'enc-r3', '2030-01-01T00:00:00Z',
+     'gmail.readonly', 'connected', 0, ?, ?)`
+).bind(now, now).run();
+check("second Google account allowed", true);
+
+// Integration uniqueness per kind+name.
+await db.prepare(
+  `INSERT INTO integrations (id, platform, platform_user_id, kind, name, credentials_encrypted,
+     config_json, status, connected_at, updated_at)
+   VALUES ('int-1', 'telegram', '9601', 'github', 'My GitHub', 'enc-gh', '{}', 'connected', ?, ?)`
+).bind(now, now).run();
+let dupIntegrationRejected = false;
+try {
+  await db.prepare(
+    `INSERT INTO integrations (id, platform, platform_user_id, kind, name, credentials_encrypted,
+       config_json, status, connected_at, updated_at)
+     VALUES ('int-2', 'telegram', '9601', 'github', 'My GitHub', 'enc-gh2', '{}', 'connected', ?, ?)`
+  ).bind(now, now).run();
+} catch {
+  dupIntegrationRejected = true;
+}
+check("duplicate integration name per kind rejected", dupIntegrationRejected);
+
+// v8 is pure CREATE IF NOT EXISTS — re-run must be safe.
+db.exec(MIGRATION_V8);
+check("v8 re-run safe (idempotent)", true);
 
 console.log("\n=== Migration: re-run behavior ===");
 

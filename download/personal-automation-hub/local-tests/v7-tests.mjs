@@ -649,13 +649,18 @@ async function testToolRegistry() {
   const env = makeEnv(db, { AI_OPERATOR_USER_IDS: "telegram:8601" });
   const token = await mintToken(env, mock, 8601);
 
-  // 6a: /tools lists the registry.
+  // 6a: /tools lists the registry (chunked — join all chunks).
+  const callsBeforeTools = mock.state.telegramCalls.length;
   await sendText(env, 8601, "/tools");
-  const toolsReply = mock.state.telegramCalls.at(-1).body.text;
+  const toolsReply = mock.state.telegramCalls
+    .slice(callsBeforeTools)
+    .map(call => call.body.text)
+    .join("\n");
   check(
     "/tools lists registered tools with risk and approval info",
     toolsReply.includes("TOOLS") && toolsReply.includes("email_send") &&
-      toolsReply.includes("approval required")
+      toolsReply.includes("approval required") &&
+      toolsReply.includes("gmail_search") && toolsReply.includes("weather_forecast")
   );
 
   // 6b: disable a tool → rejected in NEW plans.
