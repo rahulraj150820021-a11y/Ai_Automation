@@ -106,6 +106,38 @@ async function sendTelegramMessage(env, { chatId, userId, text }, options = {}) 
   return { updateId, response, body };
 }
 
+/** Sends a Telegram callback_query update to the worker. */
+async function sendCallbackQuery(env, { userId, chatId, messageId, data }, options = {}) {
+  const updateId = options.forceUpdateId ?? ++updateIdCounter;
+  const request = new Request("https://worker.example/telegram", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET
+    },
+    body: JSON.stringify({
+      update_id: updateId,
+      callback_query: {
+        id: `cbq-${updateId}`,
+        from: { id: userId, is_bot: false, first_name: "Tester" },
+        ...(messageId === undefined
+          ? {}
+          : { message: { message_id: messageId, chat: { id: chatId, type: "private" } } }),
+        ...(data === undefined ? {} : { data })
+      }
+    })
+  });
+  const response = await worker.fetch(request, env);
+  const textBody = await response.text();
+  let body;
+  try {
+    body = JSON.parse(textBody);
+  } catch {
+    body = textBody;
+  }
+  return { updateId, response, body };
+}
+
 // Shared environments for multi-scenario lifecycles: scenarios 1-2 build
 // one conversation, scenarios 4-7 walk one memory lifecycle.
 const chatEnv = makeEnv(freshDb());
@@ -962,9 +994,19 @@ async function scenario15() {
       good.body.checks.databaseTables === "verified" &&
       good.body.checks.memoryTables === "verified" &&
       good.body.checks.webhookIdempotency === "verified" &&
+      good.body.checks.indexes === "verified" &&
+      good.body.checks.rateLimiting === "verified" &&
+      good.body.checks.queueConsumer === "verified" &&
       good.body.checks.queue === "configured" &&
       good.body.checks.secrets === "configured",
     JSON.stringify(good.body.checks)
+  );
+  check(
+    "healthy: reports the default model and no secret values",
+    good.body.model === "openai/gpt-oss-120b" &&
+      !JSON.stringify(good.body).includes("test-groq-key") &&
+      !JSON.stringify(good.body).includes("test-bot-token"),
+    JSON.stringify({ model: good.body.model })
   );
 
   // 15b: idempotency table missing.
@@ -1020,16 +1062,48 @@ async function scenario15() {
   );
   check("wrong webhook secret rejected", unauthorized.status === 401, String(unauthorized.status));
 
-  // 15g: invalid JSON rejected.
+  // 15g: invalid JSON rejected (with a JSON content type).
   const invalid = await worker.fetch(
     new Request("https://worker.example/telegram", {
       method: "POST",
-      headers: { "X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET
+      },
       body: "not-json{"
     }),
     makeEnv(freshDb())
   );
   check("invalid JSON rejected", invalid.status === 400, String(invalid.status));
+
+  // 15g2: non-JSON content type rejected before parsing.
+  const wrongType = await worker.fetch(
+    new Request("https://worker.example/telegram", {
+      method: "POST",
+      headers: {
+        "Content-Type": "text/plain",
+        "X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET
+      },
+      body: "not-json{"
+    }),
+    makeEnv(freshDb())
+  );
+  check("non-JSON content type rejected", wrongType.status === 415, String(wrongType.status));
+
+  // 15g3: oversized payload rejected before parsing.
+  const tooLarge = await worker.fetch(
+    new Request("https://worker.example/telegram", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": "9999999",
+        "X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET
+      },
+      body: "{}"
+    }),
+    makeEnv(freshDb())
+  );
+  check("oversized payload rejected", tooLarge.status === 413, String(tooLarge.status));
 
   // 15h: non-message updates ignored.
   const ignored = await sendTelegramMessage(makeEnv(freshDb()), {
@@ -1041,14 +1115,19 @@ async function scenario15() {
     JSON.stringify(ignored.body)
   );
 
-  // 15i: routing preserved.
+  // 15i: routing preserved (with correct method-status codes).
   const notFound = await worker.fetch(new Request("https://worker.example/nope"), makeEnv(freshDb()));
   check("unknown path 404", notFound.status === 404);
   const postHealth = await worker.fetch(
     new Request("https://worker.example/health", { method: "POST" }),
     makeEnv(freshDb())
   );
-  check("POST /health still 404 (existing routing)", postHealth.status === 404);
+  check("POST /health rejected with 405", postHealth.status === 405);
+  const getTelegram = await worker.fetch(
+    new Request("https://worker.example/telegram", { method: "GET" }),
+    makeEnv(freshDb())
+  );
+  check("GET /telegram rejected with 405", getTelegram.status === 405);
 }
 
 // ---------------------------------------------------------------------
@@ -1095,6 +1174,316 @@ async function scenario16() {
     historyReply.includes("Messages stored for this chat: 4") &&
       historyReply.includes("across all your chats: 4"),
     historyReply.replace(/\n/g, " | ")
+  );
+  mock.restore();
+}
+
+// ---------------------------------------------------------------------
+// Scenario 17: interactive dashboard (/menu and callback queries)
+// ---------------------------------------------------------------------
+async function scenario17() {
+  section("Scenario 17: interactive dashboard and callbacks");
+  const mock = installFetchMock();
+  const env = makeEnv(freshDb());
+  const user = { chatId: 9601, userId: 9601, messageId: 500 };
+
+  // 17a: /menu sends the home page with an inline keyboard.
+  await sendTelegramMessage(env, { ...user, text: "/menu" });
+  const menuCall = mock.state.telegramCalls.at(-1);
+  const homeKeyboard = menuCall?.body?.reply_markup?.inline_keyboard;
+  check(
+    "/menu sends a message with an inline keyboard",
+    menuCall.body.text.includes("PERSONAL AUTOMATION HUB") && Array.isArray(homeKeyboard),
+    JSON.stringify(menuCall.body.text.slice(0, 60))
+  );
+  const homeButtons = (homeKeyboard || []).flat().map(button => button.callback_data);
+  check(
+    "home keyboard covers all menu pages",
+    ["hub:chat", "hub:memory", "hub:auto", "hub:sched", "hub:jobs", "hub:history", "hub:settings", "hub:help"]
+      .every(page => homeButtons.includes(page)),
+    JSON.stringify(homeButtons)
+  );
+
+  // 17b: valid callback renders the page by editing the menu message.
+  const answered1 = await sendCallbackQuery(env, { ...user, data: "hub:memory" });
+  check("memory callback ok", answered1.body.ok === true, JSON.stringify(answered1.body));
+
+  const answerCall = mock.state.telegramCalls.find(
+    call => call.url.includes("answerCallbackQuery")
+  );
+  check(
+    "callback answered (loading indicator cleared)",
+    Boolean(answerCall) && answerCall.body.callback_query_id === `cbq-${answered1.updateId}`,
+    JSON.stringify(answerCall?.body)
+  );
+
+  const editCall = mock.state.telegramCalls.find(call => call.url.includes("editMessageText"));
+  check(
+    "menu edited in place with the memory page and keyboard",
+    editCall?.body?.text?.startsWith("MEMORY") &&
+      editCall?.body?.message_id === user.messageId &&
+      Array.isArray(editCall?.body?.reply_markup?.inline_keyboard),
+    JSON.stringify(editCall?.body?.text?.slice(0, 60))
+  );
+  const subButtons = (editCall?.body?.reply_markup?.inline_keyboard || [])
+    .flat()
+    .map(button => button.callback_data);
+  check(
+    "subpage keyboard offers Home navigation",
+    subButtons.includes("hub:home"),
+    JSON.stringify(subButtons)
+  );
+
+  // 17c: dynamic pages render real database data and honest placeholders.
+  await sendCallbackQuery(env, { ...user, messageId: 501, data: "hub:auto" });
+  const autoText = mock.state.telegramCalls.at(-1).body.text;
+  check(
+    "automations page shows empty state, never fake executions",
+    autoText.includes("No automations are configured yet") &&
+      autoText.includes("read-only"),
+    autoText.slice(0, 90)
+  );
+
+  await env.DB.prepare(
+    `INSERT INTO automations (id, name, status) VALUES (1, 'Morning briefing', 'active')`
+  ).run();
+  await sendCallbackQuery(env, { ...user, messageId: 502, data: "hub:auto" });
+  const autoText2 = mock.state.telegramCalls.at(-1).body.text;
+  check(
+    "automations page lists rows from D1",
+    autoText2.includes("Morning briefing") && autoText2.includes("active"),
+    autoText2.replace(/\n/g, " | ").slice(0, 120)
+  );
+
+  await sendCallbackQuery(env, { ...user, messageId: 503, data: "hub:jobs" });
+  const jobsText = mock.state.telegramCalls.at(-1).body.text;
+  check(
+    "jobs page shows empty job state honestly",
+    jobsText.includes("No jobs recorded yet") && jobsText.includes("read-only"),
+    jobsText.replace(/\n/g, " | ").slice(0, 120)
+  );
+
+  await sendCallbackQuery(env, { ...user, messageId: 504, data: "hub:settings" });
+  const settingsText = mock.state.telegramCalls.at(-1).body.text;
+  check(
+    "settings page shows model and limits but no secrets",
+    settingsText.includes("openai/gpt-oss-120b") &&
+      !settingsText.includes("test-groq-key") &&
+      !settingsText.includes("test-bot-token"),
+    settingsText.replace(/\n/g, " | ").slice(0, 120)
+  );
+
+  // 17d: memory page reflects saved memories.
+  await sendTelegramMessage(env, { chatId: 9602, userId: 9602, text: "/remember Project Aurora: launch in March" });
+  await sendCallbackQuery(env, { chatId: 9602, userId: 9602, messageId: 510, data: "hub:memory" });
+  const memoryText = mock.state.telegramCalls.at(-1).body.text;
+  check("memory page counts active memories", memoryText.includes("You have 1 active memories"), memoryText.slice(0, 60));
+
+  // 17e: unknown callback data is answered safely and never crashes.
+  const unknown = await sendCallbackQuery(env, { ...user, messageId: 505, data: "hub:delete_everything" });
+  check(
+    "unknown callback answered and ignored",
+    unknown.response.status === 200 && unknown.body.ignored === true,
+    JSON.stringify(unknown.body)
+  );
+  const unknownAnswer = mock.state.telegramCalls
+    .filter(call => call.url.includes("answerCallbackQuery"))
+    .at(-1);
+  check(
+    "unknown callback answer explains the problem",
+    unknownAnswer.body.text === "Unknown or expired menu action.",
+    JSON.stringify(unknownAnswer.body)
+  );
+
+  // 17f: malformed callback (no data) is answered and ignored.
+  const malformed = await sendCallbackQuery(env, { ...user, messageId: 506 });
+  check(
+    "callback without data answered and ignored",
+    malformed.response.status === 200 && malformed.body.ignored === true,
+    JSON.stringify(malformed.body)
+  );
+
+  // 17g: callback without a usable message is answered and ignored.
+  const noMessage = await sendCallbackQuery(env, { userId: 9603, chatId: 9603, data: "hub:home" });
+  check(
+    "callback without message answered and ignored",
+    noMessage.response.status === 200 && noMessage.body.ignored === true,
+    JSON.stringify(noMessage.body)
+  );
+
+  // 17h: duplicate callback delivery is absorbed by the idempotency lease.
+  const first = await sendCallbackQuery(env, { ...user, messageId: 507, data: "hub:help" });
+  const editsBefore = mock.state.telegramCalls.filter(call => call.url.includes("editMessageText")).length;
+  const retry = await sendCallbackQuery(
+    env,
+    { ...user, messageId: 507, data: "hub:help" },
+    { forceUpdateId: first.updateId }
+  );
+  const editsAfter = mock.state.telegramCalls.filter(call => call.url.includes("editMessageText")).length;
+  check(
+    "duplicate callback update absorbed",
+    retry.body.ok === true && retry.body.duplicate === true && editsAfter === editsBefore,
+    JSON.stringify(retry.body)
+  );
+
+  // 17i: callbacks are rate limited through the same D1-backed limiter
+  // (fresh user so the counter starts at zero).
+  const savedRate = LIMITS.RATE_LIMIT_MAX_MESSAGES;
+  LIMITS.RATE_LIMIT_MAX_MESSAGES = 2;
+  try {
+    const results = [];
+    for (let i = 0; i < 3; i++) {
+      results.push(await sendCallbackQuery(env, {
+        chatId: 9604, userId: 9604, messageId: 520 + i, data: "hub:history"
+      }));
+    }
+    check(
+      "callback rate limit engages without answering menus",
+      results[0].body.ok === true && results[0].body.rateLimited === undefined &&
+        results[1].body.ok === true && results[1].body.rateLimited === undefined &&
+        results[2].body.rateLimited === true,
+      JSON.stringify(results.map(r => r.body))
+    );
+  } finally {
+    LIMITS.RATE_LIMIT_MAX_MESSAGES = savedRate;
+  }
+  mock.restore();
+}
+
+// ---------------------------------------------------------------------
+// Scenario 18: queue consumer and model configuration
+// ---------------------------------------------------------------------
+async function scenario18() {
+  section("Scenario 18: queue consumer and model configuration");
+  const mock = installFetchMock();
+
+  const makeBatch = messages =>
+    messages.map(spec => ({
+      id: spec.id,
+      body: spec.body,
+      acked: false,
+      retried: false,
+      ack() {
+        this.acked = true;
+      },
+      retry() {
+        this.retried = true;
+      }
+    }));
+
+  // 18a: a notify message sends a Telegram message and is acked.
+  const env = makeEnv(freshDb());
+  const batch1 = makeBatch([
+    { id: "queue-1", body: { type: "notify", chatId: 9701, text: "Automation report ready" } }
+  ]);
+  await worker.queue({ messages: batch1 }, env, {});
+  check(
+    "queue notify sends exactly one Telegram message and acks",
+    mock.state.telegramCalls.filter(call => call.url.includes("sendMessage")).length === 1 &&
+      mock.state.telegramCalls.at(-1).body.text === "Automation report ready" &&
+      batch1[0].acked === true,
+    JSON.stringify(mock.state.telegramCalls.map(c => c.body.text))
+  );
+
+  // 18b: redelivery of the same message id is skipped (idempotent).
+  const batch2 = makeBatch([
+    { id: "queue-1", body: { type: "notify", chatId: 9701, text: "Automation report ready" } }
+  ]);
+  await worker.queue({ messages: batch2 }, env, {});
+  check(
+    "queue duplicate message skipped",
+    mock.state.telegramCalls.filter(call => call.url.includes("sendMessage")).length === 1,
+    String(mock.state.telegramCalls.length)
+  );
+
+  // 18c: invalid and unknown message bodies are acked, never retried.
+  const batch3 = makeBatch([
+    { id: "queue-2", body: "not-an-object" },
+    { id: "queue-3", body: { type: "future_feature", payload: {} } },
+    { id: "queue-4", body: { type: "notify", chatId: "not-a-number", text: "broken" } }
+  ]);
+  await worker.queue({ messages: batch3 }, env, {});
+  check(
+    "invalid/unknown queue messages acknowledged without side effects",
+    batch3.every(message => message.acked && !message.retried) &&
+      mock.state.telegramCalls.filter(call => call.url.includes("sendMessage")).length === 1,
+    JSON.stringify(batch3.map(m => ({ acked: m.acked, retried: m.retried })))
+  );
+
+  // 18d: a Telegram delivery failure retries the message instead of losing it.
+  mock.setTelegramHandler(() => jsonResponse({ ok: false, error_code: 500 }, { status: 500 }));
+  const batch4 = makeBatch([
+    { id: "queue-5", body: { type: "notify", chatId: 9701, text: "Will fail" } }
+  ]);
+  await worker.queue({ messages: batch4 }, env, {});
+  check(
+    "failed queue delivery is retried, not acked",
+    batch4[0].retried === true && batch4[0].acked === false,
+    JSON.stringify({ acked: batch4[0].acked, retried: batch4[0].retried })
+  );
+  mock.setTelegramHandler(null);
+
+  // 18e: GROQ_MODEL override is used when valid, default otherwise.
+  const envCustom = makeEnv(freshDb(), { GROQ_MODEL: "llama-3.3-70b-versatile" });
+  await sendTelegramMessage(envCustom, { chatId: 9801, userId: 9801, text: "Hello model" });
+  check(
+    "valid GROQ_MODEL override reaches the Groq request",
+    mock.state.groqChatCalls.at(-1).body.model === "llama-3.3-70b-versatile",
+    mock.state.groqChatCalls.at(-1).body.model
+  );
+
+  const envBadModel = makeEnv(freshDb(), { GROQ_MODEL: "bad model; drop table" });
+  await sendTelegramMessage(envBadModel, { chatId: 9802, userId: 9802, text: "Hello default" });
+  check(
+    "malformed GROQ_MODEL falls back to the default model",
+    mock.state.groqChatCalls.at(-1).body.model === "openai/gpt-oss-120b",
+    mock.state.groqChatCalls.at(-1).body.model
+  );
+
+  const envBadHealth = makeEnv(freshDb(), { GROQ_MODEL: "bad model; drop table" });
+  const badModelHealth = await worker.fetch(
+    new Request("https://worker.example/health"),
+    envBadHealth
+  );
+  const badModelBody = await badModelHealth.json();
+  check(
+    "malformed GROQ_MODEL reported by /health without values",
+    badModelHealth.status === 503 &&
+      JSON.stringify(badModelBody).includes("GROQ_MODEL is malformed"),
+    JSON.stringify(badModelBody)
+  );
+
+  // 18f: Groq invalid JSON is retried and then degrades gracefully.
+  let groqAttempts = 0;
+  mock.setGroqHandler(() => {
+    groqAttempts += 1;
+    return new Response("<html>gateway error</html>", {
+      status: 200,
+      headers: { "Content-Type": "text/html" }
+    });
+  });
+  const failedGroq = await sendTelegramMessage(makeEnv(freshDb()), {
+    chatId: 9803, userId: 9803, text: "Trigger invalid JSON"
+  });
+  mock.setGroqHandler(null);
+  check(
+    "Groq invalid JSON is retried then reported as unavailable",
+    groqAttempts === LIMITS.GROQ_RETRY_ATTEMPTS + 1 &&
+      mock.state.telegramCalls.at(-1).body.text === "My AI service is temporarily unavailable. Please try again shortly.",
+    JSON.stringify({ groqAttempts, reply: mock.state.telegramCalls.at(-1)?.body?.text })
+  );
+
+  // 18g: missing addon tables reported by /health.
+  const dbNoAddon = freshDb();
+  dbNoAddon.exec("DROP TABLE rate_limit_counters");
+  const noAddon = await worker.fetch(new Request("https://worker.example/health"), makeEnv(dbNoAddon));
+  const noAddonBody = await noAddon.json();
+  check(
+    "missing rate-limit table reported as degraded",
+    noAddon.status === 503 &&
+      noAddonBody.checks.rateLimiting === "degraded (in-memory only)" &&
+      noAddonBody.missingAddonTables.includes("rate_limit_counters"),
+    JSON.stringify(noAddonBody.checks)
   );
   mock.restore();
 }
@@ -1166,7 +1555,7 @@ async function extraTests() {
   const helpReply = mock.state.telegramCalls.at(-1).body.text;
   check(
     "/help lists all commands",
-    ["/start", "/help", "/remember", "/memory", "/forget", "/clear_memory", "/history"]
+    ["/start", "/help", "/menu", "/remember", "/memory", "/forget", "/clear_memory", "/history"]
       .every(command => helpReply.includes(command))
   );
 
@@ -1249,6 +1638,8 @@ async function main() {
   await scenario14();
   await scenario15();
   await scenario16();
+  await scenario17();
+  await scenario18();
   await extraTests();
 
   console.log = realLog;

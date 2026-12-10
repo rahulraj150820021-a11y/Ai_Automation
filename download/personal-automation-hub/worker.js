@@ -6,6 +6,9 @@
  *  - Long-term user memory with audit trail (user_memory, memory_audit)
  *  - Rolling conversation summaries (conversation_summaries)
  *  - Telegram memory commands (/remember, /memory, /forget, /clear_memory, /history)
+ *  - Interactive Telegram dashboard (/menu) with inline keyboards and
+ *    callback query handling (Home, AI Chat, Memory, Automations,
+ *    Schedules, Jobs, History, Settings, Help)
  *  - Webhook idempotency with a processing lease (processed_updates):
  *    an update is only marked done after its response succeeded, and
  *    failed or crashed deliveries are retried or reclaimed, never
@@ -13,11 +16,15 @@
  *  - Explicit lexicographically sortable ids for every insert into the
  *    TEXT-primary-key memory tables (legacy NULL-id rows are handled
  *    safely; schema-upgrades.sql backfills them)
+ *  - D1-backed per-user and global rate limiting (in-memory fallback)
+ *  - Idempotent queue consumer for JOB_QUEUE with a documented
+ *    message schema
  *
  * The existing architecture is fully preserved: Telegram webhook with secret
- * validation, Groq integration (openai/gpt-oss-120b), D1, Cloudflare Queues,
- * professional plain-text Telegram formatting, message chunking, the /health
- * endpoint and all existing secrets, tables and automation infrastructure.
+ * validation, Groq integration (openai/gpt-oss-120b by default, optionally
+ * GROQ_MODEL), D1, Cloudflare Queues, professional plain-text Telegram
+ * formatting, message chunking, the /health endpoint and all existing
+ * secrets, tables and automation infrastructure.
  *
  * All tunable limits are collected in the exported LIMITS object.
  */
@@ -26,7 +33,12 @@
 // CONFIGURATION
 // =====================================================================
 
-const GROQ_MODEL = "openai/gpt-oss-120b";
+// Default model; can be overridden with the optional GROQ_MODEL variable.
+const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
+
+// Groq model identifiers: vendor/name with letters, digits, dots,
+// dashes and underscores. Anything else falls back to the default.
+const GROQ_MODEL_PATTERN = /^[A-Za-z0-9._/-]{1,120}$/;
 
 const REQUIRED_SECRETS = [
   "TELEGRAM_BOT_TOKEN",
@@ -58,6 +70,16 @@ const REQUIRED_MEMORY_TABLES = [
 // Additive table used to absorb Telegram webhook retry deliveries.
 const REQUIRED_IDEMPOTENCY_TABLES = ["processed_updates"];
 
+// Hot-path indexes created by schema-upgrades.sql. The unique summary
+// index is functionally required (the summary upsert relies on it); the
+// others keep the frequent queries fast.
+const REQUIRED_INDEXES = [
+  "idx_conversation_messages_lookup",
+  "idx_user_memory_active",
+  "idx_conversation_summaries_unique",
+  "idx_memory_audit_lookup"
+];
+
 /**
  * Central configuration for all history, memory, summarization, retry and
  * rate-limit behavior. Adjust values here without touching the logic.
@@ -65,6 +87,9 @@ const REQUIRED_IDEMPOTENCY_TABLES = ["processed_updates"];
 export const LIMITS = {
   // Input
   MAX_USER_MESSAGE_LENGTH: 4000,
+
+  // Largest accepted webhook body (Telegram updates are far smaller).
+  MAX_WEBHOOK_BODY_BYTES: 262144,
 
   // Conversation history sent to Groq (requirement: 12-20 recent messages)
   RECENT_HISTORY_MESSAGES: 16,
@@ -87,8 +112,15 @@ export const LIMITS = {
   SUMMARY_TRANSCRIPT_TOTAL_CHARS: 40000,
   SUMMARY_MAX_CHARS: 3500,
 
-  // Abuse protection (best effort, per isolate)
+  // Dashboard
+  DASHBOARD_LIST_LIMIT: 8,
+  DASHBOARD_ITEM_MAX_CHARS: 120,
+  DASHBOARD_HISTORY_MESSAGES: 5,
+
+  // Abuse protection: per-user and global, D1-backed so limits hold
+  // across all isolates (in-memory fallback only when D1 is down).
   RATE_LIMIT_MAX_MESSAGES: 20,
+  RATE_LIMIT_GLOBAL_MAX: 120,
   RATE_LIMIT_WINDOW_MS: 60000,
 
   // External API reliability
@@ -104,7 +136,12 @@ export const LIMITS = {
   // deliveries are never silently lost.
   UPDATE_LEASE_MS: 180000,
   DEDUPE_RETENTION_DAYS: 7,
-  DEDUPE_PRUNE_PROBABILITY: 0.05
+  DEDUPE_PRUNE_PROBABILITY: 0.05,
+
+  // Queue consumer: seconds before a failed message is retried, and the
+  // dedupe retention for processed queue messages.
+  QUEUE_RETRY_DELAY_SECONDS: 30,
+  QUEUE_DEDUPE_RETENTION_DAYS: 7
 };
 
 const SYSTEM_PROMPT = `
@@ -181,6 +218,8 @@ const START_MESSAGE =
   "3. /forget [keyword] removes matching memories.\n" +
   "4. /clear_memory removes all your memories (confirmation required).\n" +
   "5. /history shows how many messages are stored.\n\n" +
+  "Interactive dashboard:\n\n" +
+  "Type /menu to open the dashboard with buttons for Memory, Automations, Schedules, Jobs, History and Settings.\n\n" +
   "Examples:\n\n" +
   "1. /remember I prefer short, direct answers.\n" +
   "2. /remember Project Aurora: launch planned for March.\n\n" +
@@ -198,7 +237,8 @@ const HELP_MESSAGE =
   "5. /history shows the number of stored conversation messages.\n\n" +
   "Other commands:\n\n" +
   "1. /start shows the welcome message and feature overview.\n" +
-  "2. /help shows this command overview.\n\n" +
+  "2. /help shows this command overview.\n" +
+  "3. /menu opens the interactive dashboard with buttons.\n\n" +
   "Examples:\n\n" +
   "1. Suggest useful automations.\n" +
   "2. Help me plan daily briefings.\n" +
@@ -255,16 +295,39 @@ export default {
     const url = new URL(request.url);
 
     // Health check
-    if (url.pathname === "/health" && request.method === "GET") {
+    if (url.pathname === "/health") {
+      if (request.method !== "GET") {
+        return new Response("Method Not Allowed", {
+          status: 405,
+          headers: { Allow: "GET" }
+        });
+      }
       return healthCheck(env);
     }
 
     // Telegram webhook
-    if (url.pathname === "/telegram" && request.method === "POST") {
+    if (url.pathname === "/telegram") {
+      if (request.method !== "POST") {
+        return new Response("Method Not Allowed", {
+          status: 405,
+          headers: { Allow: "POST" }
+        });
+      }
       return handleTelegram(request, env, ctx);
     }
 
     return new Response("Not Found", { status: 404 });
+  },
+
+  /**
+   * Cloudflare Queues consumer for the JOB_QUEUE binding. Only active
+   * once a consumer is configured for the queue (see DEPLOYMENT.md);
+   * without it this handler is never invoked. Processing is idempotent
+   * via the queue_dedupe table, unknown message types are acknowledged
+   * and logged, and failures are retried with a bounded delay.
+   */
+  async queue(batch, env, ctx) {
+    return handleQueueBatch(batch, env, ctx);
   }
 };
 
@@ -294,9 +357,38 @@ async function healthCheck(env) {
       name => !existing.has(name)
     );
 
+    // Optional GROQ_MODEL override: validated shape only, never a value
+    // that could leak configuration details.
+    const model = env.GROQ_MODEL;
+    if (model !== undefined && model !== null && model !== "" &&
+        !(typeof model === "string" && GROQ_MODEL_PATTERN.test(model))) {
+      return Response.json({
+        ok: false,
+        service: "personal-automation-hub",
+        error: "GROQ_MODEL is malformed; remove it or set a valid model id"
+      }, {
+        status: 503
+      });
+    }
+
     const missingIdempotencyTables = REQUIRED_IDEMPOTENCY_TABLES.filter(
       name => !existing.has(name)
     );
+
+    // Tables added by the latest migration: persistent rate limiting and
+    // queue-message dedupe. The worker degrades gracefully without them,
+    // but /health reports the migration state.
+    const missingAddonTables = ["rate_limit_counters", "queue_dedupe"].filter(
+      name => !existing.has(name)
+    );
+
+    // Hot-path indexes (see schema-upgrades.sql). The unique summary
+    // index is functionally required by the summary upsert.
+    const indexRows = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type='index'"
+    ).all();
+    const existingIndexes = new Set((indexRows.results || []).map(row => row.name));
+    const missingIndexes = REQUIRED_INDEXES.filter(name => !existingIndexes.has(name));
 
     // The lease columns come from schema-upgrades.sql; report exactly
     // what is missing so the migration state is visible.
@@ -324,6 +416,13 @@ async function healthCheck(env) {
       databaseTables: missingTables.length ? "missing" : "verified",
       memoryTables: missingMemoryTables.length ? "missing" : "verified",
       webhookIdempotency,
+      indexes: missingIndexes.length ? "missing" : "verified",
+      rateLimiting: missingAddonTables.includes("rate_limit_counters")
+        ? "degraded (in-memory only)"
+        : "verified",
+      queueConsumer: missingAddonTables.includes("queue_dedupe")
+        ? "degraded"
+        : "verified",
       queue: env.JOB_QUEUE?.send ? "configured" : "missing",
       secrets: missingSecrets.length ? "missing" : "configured"
     };
@@ -334,17 +433,22 @@ async function healthCheck(env) {
       missingMemoryTables.length === 0 &&
       missingIdempotencyTables.length === 0 &&
       missingIdempotencyColumns.length === 0 &&
+      missingAddonTables.length === 0 &&
+      missingIndexes.length === 0 &&
       !!env.JOB_QUEUE?.send;
 
     return Response.json({
       ok,
       service: "personal-automation-hub",
+      model: resolveGroqModel(env),
       checks,
       ...(missingSecrets.length ? { missingSecrets } : {}),
       ...(missingTables.length ? { missingTables } : {}),
       ...(missingMemoryTables.length ? { missingMemoryTables } : {}),
       ...(missingIdempotencyTables.length ? { missingIdempotencyTables } : {}),
-      ...(missingIdempotencyColumns.length ? { missingIdempotencyColumns } : {})
+      ...(missingIdempotencyColumns.length ? { missingIdempotencyColumns } : {}),
+      ...(missingAddonTables.length ? { missingAddonTables } : {}),
+      ...(missingIndexes.length ? { missingIndexes } : {})
     }, {
       status: ok ? 200 : 503
     });
@@ -380,6 +484,22 @@ async function handleTelegram(request, env, ctx) {
     });
   }
 
+  // Telegram always sends JSON; anything else is rejected early so a
+  // oversized or malformed payload never reaches the parser.
+  const contentType = (request.headers.get("Content-Type") || "").toLowerCase();
+  if (!contentType.startsWith("application/json")) {
+    return new Response("Unsupported Media Type", {
+      status: 415
+    });
+  }
+
+  const contentLength = Number(request.headers.get("Content-Length") || 0);
+  if (contentLength > LIMITS.MAX_WEBHOOK_BODY_BYTES) {
+    return new Response("Payload Too Large", {
+      status: 413
+    });
+  }
+
   let update;
 
   try {
@@ -390,11 +510,39 @@ async function handleTelegram(request, env, ctx) {
     });
   }
 
+  if (!update || typeof update !== "object" || Array.isArray(update)) {
+    return new Response("Invalid JSON", {
+      status: 400
+    });
+  }
+
+  // Interactive dashboard: inline-keyboard callbacks.
+  if (update.callback_query) {
+    return handleCallbackQueryUpdate(update, env);
+  }
+
   const message = update.message;
   const chatId = message?.chat?.id;
-  const userText = message?.text?.trim();
+  const userText = typeof message?.text === "string" ? message.text.trim() : "";
 
   if (!chatId || !userText) {
+    return Response.json({
+      ok: true,
+      ignored: true
+    });
+  }
+
+  // Telegram chat and user identifiers must be integers; anything else
+  // is a malformed update and is ignored without touching the database.
+  if (!Number.isSafeInteger(chatId)) {
+    return Response.json({
+      ok: true,
+      ignored: true
+    });
+  }
+
+  const fromId = message.from?.id ?? chatId;
+  if (!Number.isSafeInteger(fromId)) {
     return Response.json({
       ok: true,
       ignored: true
@@ -404,7 +552,7 @@ async function handleTelegram(request, env, ctx) {
   // History and memory are isolated per platform, user and chat.
   const identity = {
     platform: "telegram",
-    platformUserId: String(message?.from?.id ?? chatId)
+    platformUserId: String(fromId)
   };
   const chatKey = String(chatId);
 
@@ -457,12 +605,115 @@ async function handleTelegram(request, env, ctx) {
 }
 
 /**
+ * Callback query entry: validates the payload shape, applies the same
+ * lease-based idempotency as ordinary messages, always answers the
+ * callback (so Telegram's loading indicator never stays active) and
+ * renders the requested dashboard page.
+ */
+async function handleCallbackQueryUpdate(update, env) {
+  const callbackQuery = update.callback_query;
+
+  const callbackId = callbackQuery?.id;
+  const fromId = callbackQuery?.from?.id;
+  const chat = callbackQuery?.message?.chat;
+  const chatId = chat?.id;
+  const messageId = callbackQuery?.message?.message_id;
+  const data = callbackQuery?.data;
+
+  // Malformed callbacks (missing id or sender) are answered when
+  // possible and otherwise ignored — they must never throw.
+  if (!Number.isSafeInteger(fromId) || typeof callbackId !== "string" || !callbackId) {
+    return Response.json({ ok: true, ignored: true });
+  }
+
+  const dataIsValid = typeof data === "string" && data.length <= 64 &&
+    MENU_CALLBACK_PATTERN.test(data);
+
+  // Always answer, so the loading indicator on the button is cleared.
+  await answerCallbackQuerySafe(
+    env,
+    callbackId,
+    dataIsValid ? undefined : "Unknown or expired menu action."
+  );
+
+  if (!dataIsValid) {
+    logInfo("dashboard.unknownCallback", { userId: String(fromId) });
+    return Response.json({ ok: true, ignored: true });
+  }
+
+  // Callbacks need a usable chat to reply into. A callback without a
+  // message (too old, or from an inline mode result) cannot render a
+  // menu page.
+  if (!Number.isSafeInteger(chatId)) {
+    logInfo("dashboard.callbackWithoutMessage", { userId: String(fromId) });
+    return Response.json({ ok: true, ignored: true });
+  }
+
+  const identity = {
+    platform: "telegram",
+    platformUserId: String(fromId)
+  };
+  const chatKey = String(chatId);
+
+  // Same lease-based idempotency as ordinary messages: a retried
+  // callback update is absorbed, an in-flight one answers 503, and a
+  // crashed one is reclaimed after the lease expires.
+  const claim = await claimUpdate(env, update.update_id, chatId);
+
+  if (claim === "duplicate") {
+    return Response.json({ ok: true, duplicate: true });
+  }
+
+  if (claim === "busy") {
+    return Response.json({
+      ok: false,
+      error: "update is already being processed"
+    }, {
+      status: 503
+    });
+  }
+
+  let response;
+
+  try {
+    response = await processCallbackUpdate(env, chatId, chatKey, messageId, data, identity);
+  } catch (error) {
+    // Internal errors are logged but never exposed to the user.
+    logError("dashboard.callback", error, { chatId: chatKey, userId: identity.platformUserId });
+
+    response = Response.json({ ok: true, ignored: true });
+  }
+
+  if (response.status >= 200 && response.status < 300) {
+    await markUpdateDone(env, update.update_id);
+  }
+
+  return response;
+}
+
+/**
+ * Renders and presents a dashboard page for a validated callback.
+ * Menu navigation is read-only, so a repeated tap is harmless.
+ */
+async function processCallbackUpdate(env, chatId, chatKey, messageId, data, identity) {
+  if (!(await checkRateLimit(env, `${identity.platform}:${identity.platformUserId}`))) {
+    return Response.json({ ok: true, rateLimited: true });
+  }
+
+  const page = data.slice(MENU_CALLBACK_PREFIX.length);
+  const menu = await renderMenuPage(env, identity, chatKey, page);
+
+  return presentMenu(env, chatId, messageId, menu.text, menu.keyboard);
+}
+
+/**
  * The actual update handling, run only after the update was claimed:
  * rate limiting, length limits, bot commands and the AI pipeline.
  */
 async function processUpdate(env, ctx, chatId, chatKey, userText, identity) {
-  // Basic abuse protection (best effort, per isolate).
-  if (!rateLimitAllow(`${identity.platform}:${identity.platformUserId}`)) {
+  // Abuse protection: D1-backed per-user and global limits (with an
+  // in-memory fallback when the database is unavailable).
+  if (!(await checkUserAndGlobalRateLimit(env, identity))) {
     return sendTelegram(env, chatId, RATE_LIMIT_MESSAGE);
   }
 
@@ -510,6 +761,8 @@ async function handleCommand(env, chatId, chatKey, command, arg, identity) {
       return sendTelegram(env, chatId, START_MESSAGE);
     case "/help":
       return sendTelegram(env, chatId, HELP_MESSAGE);
+    case "/menu":
+      return sendMenuCommand(env, chatId, identity, chatKey);
     case "/remember":
       return withMemoryDbGuard(env, chatId, () =>
         handleRemember(env, chatId, arg, identity)
@@ -815,6 +1068,424 @@ async function handleHistory(env, chatId, chatKey, identity) {
     "History is saved automatically, so I remember our recent conversations.\n\n" +
     "/clear_memory only removes saved memories, never your conversation history."
   );
+}
+
+// =====================================================================
+// INTERACTIVE DASHBOARD (inline keyboards)
+// =====================================================================
+
+/**
+ * Dashboard menu pages. Callback data uses a strict, constant
+ * allowlist ("hub:<page>"), so no user-controlled data ever reaches a
+ * query or a template, and every callback is at most 64 bytes.
+ */
+const MENU_CALLBACK_PREFIX = "hub:";
+const MENU_CALLBACK_PATTERN =
+  /^hub:(home|chat|memory|auto|sched|jobs|history|settings|help)$/;
+
+function menuButton(label, page) {
+  return { text: label, callback_data: `${MENU_CALLBACK_PREFIX}${page}` };
+}
+
+function menuKeyboard(page) {
+  if (page === "home") {
+    return [
+      [menuButton("AI Chat", "chat"), menuButton("Memory", "memory")],
+      [menuButton("Automations", "auto"), menuButton("Schedules", "sched")],
+      [menuButton("Jobs", "jobs"), menuButton("History", "history")],
+      [menuButton("Settings", "settings"), menuButton("Help", "help")]
+    ];
+  }
+  return [[menuButton("Home", "home")]];
+}
+
+/**
+ * Renders a dashboard page. All dynamic pages degrade gracefully: if
+ * the database is unavailable the page still renders with a clear note
+ * and the navigation keyboard.
+ */
+async function renderMenuPage(env, identity, chatKey, page) {
+  switch (page) {
+    case "home":
+      return {
+        text:
+          "PERSONAL AUTOMATION HUB\n\n" +
+          "Dashboard home. Use the buttons below to navigate.\n\n" +
+          "1. AI Chat: send any normal message and I will answer.\n" +
+          "2. Memory: view and manage what I remember.\n" +
+          "3. Automations, Schedules and Jobs: view your saved configuration.\n" +
+          "4. History: check your stored conversation history.\n" +
+          "5. Settings: safe runtime information.",
+        keyboard: menuKeyboard("home")
+      };
+    case "chat":
+      return {
+        text:
+          "AI CHAT\n\n" +
+          "No button needed: just send me a normal message in this chat.\n\n" +
+          "I remember our recent conversation, your saved memories and a rolling summary of longer chats.\n\n" +
+          "Examples:\n\n" +
+          "1. Suggest useful automations.\n" +
+          "2. Help me plan a daily briefing.",
+        keyboard: menuKeyboard("chat")
+      };
+    case "memory":
+      return renderMemoryPage(env, identity);
+    case "auto":
+      return renderAutomationsPage(env);
+    case "sched":
+      return renderSchedulesPage(env);
+    case "jobs":
+      return renderJobsPage(env);
+    case "history":
+      return renderHistoryPage(env, identity, chatKey);
+    case "settings":
+      return renderSettingsPage(env, identity);
+    case "help":
+    default:
+      return {
+        text: HELP_MESSAGE,
+        keyboard: menuKeyboard("help")
+      };
+  }
+}
+
+async function renderMemoryPage(env, identity) {
+  let count = null;
+  try {
+    count = await countActiveMemories(env, identity);
+  } catch (error) {
+    logError("dashboard.memory", error, { userId: identity.platformUserId });
+  }
+
+  const countLine = count === null
+    ? "Memory database is currently unavailable."
+    : `You have ${count} active memories.`;
+
+  return {
+    text:
+      "MEMORY\n\n" +
+      countLine + "\n\n" +
+      "Commands:\n\n" +
+      "1. /remember [information] saves a long-term memory.\n" +
+      "2. /memory lists your saved memories.\n" +
+      "3. /forget [keyword] deactivates matching memories.\n" +
+      "4. /clear_memory deactivates all your memories (confirmation required).\n\n" +
+      "Memories are private to your account and never shared with other users.",
+    keyboard: menuKeyboard("memory")
+  };
+}
+
+/**
+ * The production schemas of the automation tables are owned by the
+ * existing automation infrastructure, so dashboard listings read rows
+ * generically (SELECT * with a rowid cursor) and describe them by
+ * picking from well-known column names. No column is ever assumed to
+ * exist, and a query failure renders a clear "unavailable" page.
+ */
+async function listDynamicRows(env, table, limit) {
+  const rows = await env.DB.prepare(
+    `SELECT * FROM ${table} ORDER BY rowid DESC LIMIT ?`
+  ).bind(limit).all();
+  return rows.results || [];
+}
+
+function describeDynamicRow(row, index) {
+  const labelKey = ["name", "title", "label", "automation_name", "description",
+    "summary", "command", "payload", "prompt", "query"].find(
+      key => typeof row[key] === "string" && row[key].trim()
+    );
+  const statusKey = ["status", "state", "stage"].find(
+    key => typeof row[key] === "string" || typeof row[key] === "number" ||
+      typeof row[key] === "boolean"
+  );
+  const idKey = ["id", "job_id", "automation_id", "schedule_id"].find(
+    key => row[key] !== undefined && row[key] !== null
+  );
+
+  let line = String(row[labelKey] || `Entry ${index + 1}`).replace(/\s+/g, " ").trim();
+  if (line.length > LIMITS.DASHBOARD_ITEM_MAX_CHARS) {
+    line = line.slice(0, LIMITS.DASHBOARD_ITEM_MAX_CHARS - 3) + "...";
+  }
+
+  if (statusKey && row[statusKey] !== undefined) {
+    const status = String(row[statusKey]).slice(0, 30);
+    line += ` — ${status}`;
+  } else if (idKey && idKey !== "id") {
+    line += ` (${idKey} ${String(row[idKey]).slice(0, 40)})`;
+  }
+
+  return `${index + 1}. ${line}`;
+}
+
+function formatDynamicList(lines, emptyText, unavailableText, available) {
+  if (!available) return unavailableText;
+  if (!lines.length) return emptyText;
+  return lines.join("\n");
+}
+
+async function renderAutomationsPage(env) {
+  let lines = [];
+  let available = true;
+
+  try {
+    const rows = await listDynamicRows(env, "automations", LIMITS.DASHBOARD_LIST_LIMIT);
+    lines = rows.map((row, index) => describeDynamicRow(row, index));
+  } catch (error) {
+    logError("dashboard.automations", error);
+    available = false;
+  }
+
+  return {
+    text:
+      "AUTOMATIONS\n\n" +
+      formatDynamicList(
+        lines,
+        "No automations are configured yet.",
+        "Automation data is currently unavailable. Please try again later.",
+        available
+      ) + "\n\n" +
+      "This view is read-only. Automations run through your existing Apps Script flows; the in-chat execution engine is under development, so nothing is executed from this menu.",
+    keyboard: menuKeyboard("auto")
+  };
+}
+
+async function renderSchedulesPage(env) {
+  let lines = [];
+  let available = true;
+
+  try {
+    const rows = await listDynamicRows(env, "automation_schedules", LIMITS.DASHBOARD_LIST_LIMIT);
+    lines = rows.map((row, index) => describeDynamicRow(row, index));
+  } catch (error) {
+    logError("dashboard.schedules", error);
+    available = false;
+  }
+
+  return {
+    text:
+      "SCHEDULES\n\n" +
+      formatDynamicList(
+        lines,
+        "No schedules are configured yet.",
+        "Schedule data is currently unavailable. Please try again later.",
+        available
+      ) + "\n\n" +
+      "This view is read-only. Schedule execution continues through your existing automation infrastructure.",
+    keyboard: menuKeyboard("sched")
+  };
+}
+
+async function renderJobsPage(env) {
+  const sections = [];
+  let jobsAvailable = true;
+  let logsAvailable = true;
+
+  try {
+    const jobs = await listDynamicRows(env, "jobs", LIMITS.DASHBOARD_LIST_LIMIT);
+    sections.push(
+      "Recent jobs:\n\n" +
+      formatDynamicList(
+        jobs.map((row, index) => describeDynamicRow(row, index)),
+        "No jobs recorded yet.",
+        "",
+        true
+      )
+    );
+  } catch (error) {
+    logError("dashboard.jobs", error);
+    jobsAvailable = false;
+  }
+
+  try {
+    const logs = await listDynamicRows(env, "execution_logs", LIMITS.DASHBOARD_LIST_LIMIT);
+    sections.push(
+      "Recent execution logs:\n\n" +
+      formatDynamicList(
+        logs.map((row, index) => describeDynamicRow(row, index)),
+        "No execution logs recorded yet.",
+        "",
+        true
+      )
+    );
+  } catch (error) {
+    logError("dashboard.executionLogs", error);
+    logsAvailable = false;
+  }
+
+  return {
+    text:
+      "JOBS\n\n" +
+      (jobsAvailable || logsAvailable
+        ? sections.join("\n\n")
+        : "Job data is currently unavailable. Please try again later.") +
+      "\n\nThis view is read-only and shows recorded status only.",
+    keyboard: menuKeyboard("jobs")
+  };
+}
+
+async function renderHistoryPage(env, identity, chatKey) {
+  let recentLines = [];
+  let count = null;
+  let available = true;
+
+  try {
+    const [history, countRow] = await Promise.all([
+      getRecentConversationHistory(env, identity, chatKey, {
+        limit: LIMITS.DASHBOARD_HISTORY_MESSAGES
+      }),
+      env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM conversation_messages WHERE platform = ? AND platform_user_id = ? AND chat_id = ?"
+      ).bind(identity.platform, identity.platformUserId, chatKey).first()
+    ]);
+
+    count = countRow?.count ?? 0;
+    recentLines = history.map(entry => {
+      const who = entry.role === "assistant" ? "Assistant" : "You";
+      let content = entry.content.replace(/\s+/g, " ").trim();
+      if (content.length > 80) content = content.slice(0, 77) + "...";
+      return `${who}: ${content}`;
+    });
+  } catch (error) {
+    logError("dashboard.history", error, { chatId: chatKey });
+    available = false;
+  }
+
+  return {
+    text:
+      "HISTORY\n\n" +
+      (available
+        ? `Messages stored for this chat: ${count}\n\n` +
+          (recentLines.length
+            ? `Last ${recentLines.length} messages:\n\n${recentLines.join("\n")}`
+            : "No messages stored yet.")
+        : "History data is currently unavailable. Please try again later.") +
+      "\n\nUse /history for detailed statistics.",
+    keyboard: menuKeyboard("history")
+  };
+}
+
+async function renderSettingsPage(env, identity) {
+  let memoryCount = null;
+  try {
+    memoryCount = await countActiveMemories(env, identity);
+  } catch {
+    memoryCount = null;
+  }
+
+  const model = resolveGroqModel(env);
+
+  return {
+    text:
+      "SETTINGS\n\n" +
+      "Safe runtime settings (secrets are never shown):\n\n" +
+      `1. AI model: ${model}\n` +
+      `2. History window: ${LIMITS.RECENT_HISTORY_MESSAGES} recent messages\n` +
+      `3. Rate limit: ${LIMITS.RATE_LIMIT_MAX_MESSAGES} messages per ${LIMITS.RATE_LIMIT_WINDOW_MS / 1000}s\n` +
+      `4. Long-term memories: ${memoryCount === null ? "unavailable" : memoryCount} active\n` +
+      `5. Webhook retry lease: ${LIMITS.UPDATE_LEASE_MS / 1000}s\n\n` +
+      "Platform: Telegram (WhatsApp support is planned but not connected).\n\n" +
+      "Personal preferences can be saved with /remember, for example:\n\n" +
+      "/remember I prefer short, direct answers.",
+    keyboard: menuKeyboard("settings")
+  };
+}
+
+/** /menu command: sends the home page as a fresh message. */
+async function sendMenuCommand(env, chatId, identity, chatKey) {
+  const menu = await renderMenuPage(env, identity, chatKey, "home");
+  return sendTelegramWithKeyboard(env, chatId, menu.text, menu.keyboard);
+}
+
+/**
+ * Presents a menu page for a callback: edits the message the button was
+ * attached to (avoiding chat clutter), falling back to a fresh message
+ * when editing is impossible (for example on very old messages).
+ * Editing to identical content is treated as success.
+ */
+async function presentMenu(env, chatId, messageId, text, keyboard) {
+  const cleaned = cleanTelegramText(text).slice(0, 4000);
+
+  if (Number.isSafeInteger(messageId)) {
+    const edited = await telegramApi(env, "editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text: cleaned,
+      disable_web_page_preview: true,
+      reply_markup: { inline_keyboard: keyboard }
+    });
+
+    if (edited.ok) return Response.json({ ok: true });
+
+    if (String(edited.body || "").includes("message is not modified")) {
+      return Response.json({ ok: true });
+    }
+
+    logError("dashboard.edit", new Error("editMessageText failed"), {
+      status: edited.status,
+      body: String(edited.body || "").slice(0, 200)
+    });
+  }
+
+  return sendTelegramWithKeyboard(env, chatId, cleaned, keyboard);
+}
+
+/**
+ * Sends a text message with an inline keyboard attached. Uses the same
+ * delivery and error semantics as sendTelegram.
+ */
+async function sendTelegramWithKeyboard(env, chatId, text, keyboard) {
+  const cleaned = cleanTelegramText(text).slice(0, 4000);
+
+  try {
+    const result = await telegramApi(env, "sendMessage", {
+      chat_id: chatId,
+      text: cleaned,
+      disable_web_page_preview: true,
+      reply_markup: { inline_keyboard: keyboard }
+    });
+
+    if (!result.ok) {
+      logError("telegram.delivery", new Error("Telegram delivery failed"), {
+        status: result.status,
+        body: String(result.body || "").slice(0, 300)
+      });
+
+      return Response.json({
+        ok: false,
+        error: "Telegram delivery failed"
+      }, {
+        status: 502
+      });
+    }
+
+    return Response.json({ ok: true });
+  } catch (error) {
+    logError("telegram.network", error);
+
+    return Response.json({
+      ok: false,
+      error: "Telegram network failure"
+    }, {
+      status: 502
+    });
+  }
+}
+
+/**
+ * Answers a callback query. Must be called for every callback (even on
+ * errors) so Telegram's loading indicator on the button is cleared.
+ * Failures are logged and never propagate.
+ */
+async function answerCallbackQuerySafe(env, callbackQueryId, text) {
+  try {
+    await telegramApi(env, "answerCallbackQuery", {
+      callback_query_id: callbackQueryId,
+      ...(text ? { text: String(text).slice(0, 190) } : {})
+    });
+  } catch (error) {
+    logError("dashboard.answer", error);
+  }
 }
 
 // =====================================================================
@@ -1464,15 +2135,35 @@ async function askGroq(env, messages) {
 }
 
 /**
- * Low-level Groq chat completion with a timeout and retries for
- * transient failures (429, 5xx, timeouts). Permanent errors fail fast.
- * The model, endpoint and error semantics match the original
- * implementation.
+ * Resolves the model to use: the optional GROQ_MODEL variable when set
+ * and well-formed, otherwise the default openai/gpt-oss-120b. A malformed
+ * value never reaches the API request; it is logged once per call and
+ * the default is used instead.
+ */
+function resolveGroqModel(env) {
+  const configured = env.GROQ_MODEL;
+  if (!configured) return DEFAULT_GROQ_MODEL;
+  if (typeof configured === "string" && GROQ_MODEL_PATTERN.test(configured)) {
+    return configured;
+  }
+  logError("groq.model.invalid", new Error("GROQ_MODEL is malformed; using the default model"));
+  return DEFAULT_GROQ_MODEL;
+}
+
+/**
+ * Low-level Groq chat completion with a timeout and bounded retries for
+ * transient failures (429, 5xx, timeouts, invalid JSON bodies). Permanent
+ * errors fail fast, Retry-After is honored when it is short, and every
+ * retry uses exponential backoff with jitter.
  */
 async function groqChat(env, messages, { temperature, maxCompletionTokens }) {
+  if (!env.GROQ_API_KEY || typeof env.GROQ_API_KEY !== "string") {
+    throw new Error("GROQ_API_KEY is not configured");
+  }
+
   const url = "https://api.groq.com/openai/v1/chat/completions";
   const body = JSON.stringify({
-    model: GROQ_MODEL,
+    model: resolveGroqModel(env),
     messages,
     temperature,
     max_completion_tokens: maxCompletionTokens
@@ -1504,12 +2195,37 @@ async function groqChat(env, messages, { temperature, maxCompletionTokens }) {
         error.status = response.status;
 
         if (!isRetriableStatus(response.status)) throw error;
+
+        // Respect a short Retry-After on 429 responses; longer values
+        // cannot be slept on within a request, so the normal backoff
+        // applies instead of blocking the worker.
+        if (response.status === 429) {
+          const retryAfterSeconds = Number(response.headers.get("Retry-After"));
+          if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 && retryAfterSeconds <= 3) {
+            await sleep(retryAfterSeconds * 1000);
+          }
+        }
+
         lastError = error;
         continue;
       }
 
-      const data = await response.json();
-      return data.choices?.[0]?.message?.content?.trim() || "";
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        // Invalid JSON from the API (or a proxy): retriable, since it
+        // is usually a transient gateway problem.
+        const error = new Error("Invalid JSON response from Groq API");
+        if (attempt === LIMITS.GROQ_RETRY_ATTEMPTS) throw error;
+        lastError = error;
+        continue;
+      }
+
+      // Malformed or empty model output degrades to an empty answer,
+      // which the caller reports to the user as "no response".
+      const content = data?.choices?.[0]?.message?.content;
+      return typeof content === "string" ? content.trim() : "";
     } catch (error) {
       // Permanent HTTP errors carry a status and are rethrown.
       if (error.status !== undefined) throw error;
@@ -1648,9 +2364,90 @@ async function telegramApi(env, method, payload) {
 }
 
 // =====================================================================
-// RATE LIMITING (best effort, per isolate)
+// RATE LIMITING (D1-backed across isolates, in-memory fallback)
 // =====================================================================
 
+/**
+ * Persistent, isolate-independent rate limiting. Each check is a single
+ * atomic upsert on the rate_limit_counters table (created by
+ * schema-upgrades.sql): the counter is incremented within the current
+ * fixed window and reset when the window rolls over. The returned count
+ * decides whether the request is allowed.
+ *
+ * If the database is unavailable, the previous per-isolate in-memory
+ * limiter is used as a fallback so protection never disappears — it is
+ * just weaker (per isolate) until D1 recovers.
+ */
+async function checkRateLimit(env, key) {
+  const windowStart = new Date(
+    Math.floor(Date.now() / LIMITS.RATE_LIMIT_WINDOW_MS) * LIMITS.RATE_LIMIT_WINDOW_MS
+  ).toISOString();
+
+  try {
+    const row = await env.DB.prepare(
+      `INSERT INTO rate_limit_counters (key, window_start, count)
+       VALUES (?, ?, 1)
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE WHEN window_start = excluded.window_start THEN count + 1 ELSE 1 END,
+         window_start = excluded.window_start
+       RETURNING count`
+    ).bind(key, windowStart).first("count");
+
+    if (row === null || row === undefined) return true;
+    maybePruneRateLimit(env);
+    return row <= LIMITS.RATE_LIMIT_MAX_MESSAGES;
+  } catch (error) {
+    logError("ratelimit.db", error, { key });
+    return rateLimitAllow(key);
+  }
+}
+
+/** Checks the per-user limit, then the global limit (cost protection). */
+async function checkUserAndGlobalRateLimit(env, identity) {
+  const allowed = await checkRateLimit(env, `${identity.platform}:${identity.platformUserId}`);
+  if (!allowed) return false;
+  try {
+    return await checkGlobalRateLimit(env);
+  } catch (error) {
+    logError("ratelimit.global", error);
+    return true;
+  }
+}
+
+async function checkGlobalRateLimit(env) {
+  const windowStart = new Date(
+    Math.floor(Date.now() / LIMITS.RATE_LIMIT_WINDOW_MS) * LIMITS.RATE_LIMIT_WINDOW_MS
+  ).toISOString();
+
+  const row = await env.DB.prepare(
+    `INSERT INTO rate_limit_counters (key, window_start, count)
+     VALUES ('global', ?, 1)
+     ON CONFLICT(key) DO UPDATE SET
+       count = CASE WHEN window_start = excluded.window_start THEN count + 1 ELSE 1 END,
+       window_start = excluded.window_start
+     RETURNING count`
+  ).bind(windowStart).first("count");
+
+  if (row === null || row === undefined) return true;
+  return row <= LIMITS.RATE_LIMIT_GLOBAL_MAX;
+}
+
+// Opportunistic cleanup of expired windows (tiny table, PK scan).
+function maybePruneRateLimit(env) {
+  if (Math.random() > LIMITS.DEDUPE_PRUNE_PROBABILITY) return;
+
+  const cutoff = new Date(
+    Date.now() - LIMITS.RATE_LIMIT_WINDOW_MS * 2
+  ).toISOString();
+
+  env.DB.prepare("DELETE FROM rate_limit_counters WHERE window_start < ?")
+    .bind(cutoff)
+    .run()
+    .catch(error => logError("ratelimit.prune", error));
+}
+
+// In-memory fallback limiter (per isolate). Used only while D1 is
+// unavailable; kept identical to the original implementation.
 const rateLimitBuckets = new Map();
 
 function rateLimitAllow(key) {
@@ -1678,6 +2475,128 @@ function rateLimitAllow(key) {
   timestamps.push(now);
   rateLimitBuckets.set(key, timestamps);
   return true;
+}
+
+// =====================================================================
+// QUEUE CONSUMER (JOB_QUEUE)
+// =====================================================================
+
+/**
+ * Consumer for the JOB_QUEUE binding. It only runs once a consumer is
+ * configured for the queue in wrangler (see DEPLOYMENT.md); without
+ * that configuration Cloudflare never delivers messages here.
+ *
+ * Documented message schema (JSON objects):
+ *   { "type": "notify", "chatId": <number>, "text": "<plain text>" }
+ *     Sends a Telegram notification to chatId. Idempotent per queue
+ *     message id via queue_deduce.
+ *
+ * Any other type or a non-object body is acknowledged and logged — it
+ * never crashes the consumer and never causes a retry loop.
+ *
+ * Failure semantics: when processing throws, the message is retried
+ * with a bounded delay (message.retry). After the queue's configured
+ * max_retries, Cloudflare drops the message or routes it to a
+ * dead-letter queue when one is configured. Retrying is safe because
+ * the dedupe marker is only kept after successful processing.
+ */
+async function handleQueueBatch(batch, env, ctx) {
+  for (const message of batch.messages) {
+    try {
+      await processQueueMessage(env, message);
+      if (typeof message.ack === "function") message.ack();
+    } catch (error) {
+      logError("queue.message", error, { messageId: message.id });
+      if (typeof message.retry === "function") {
+        message.retry({ delaySeconds: LIMITS.QUEUE_RETRY_DELAY_SECONDS });
+      } else {
+        throw error;
+      }
+    }
+  }
+}
+
+/**
+ * Processes one queue message. Invalid bodies and unknown types are
+ * permanent no-ops (acknowledged, never retried). A "notify" message
+ * sends a Telegram message, deduplicated by queue message id. Throws on
+ * transient failures so handleQueueBatch retries the message.
+ */
+async function processQueueMessage(env, message) {
+  const body = message.body;
+
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    logInfo("queue.ignored", { messageId: message.id, reason: "invalid body" });
+    return true;
+  }
+
+  if (body.type !== "notify") {
+    logInfo("queue.ignored", { messageId: message.id, reason: `unknown type ${String(body.type).slice(0, 40)}` });
+    return true;
+  }
+
+  const chatId = Number(body.chatId);
+  const text = typeof body.text === "string" ? body.text.trim() : "";
+
+  if (!Number.isSafeInteger(chatId) || !text) {
+    logInfo("queue.ignored", { messageId: message.id, reason: "invalid notify payload" });
+    return true;
+  }
+
+  // Idempotency: claim the message id first; a redelivery of an already
+  // processed message is skipped. If the dedupe table is unavailable,
+  // the notification is still sent (at-least-once) instead of looping.
+  let claimSucceeded = true;
+  try {
+    const claim = await env.DB.prepare(
+      "INSERT OR IGNORE INTO queue_dedupe (message_id, processed_at) VALUES (?, ?)"
+    ).bind(String(message.id), nowIso()).run();
+
+    if (claim?.meta?.changes === 0) {
+      logInfo("queue.duplicate", { messageId: message.id });
+      return;
+    }
+  } catch (error) {
+    logError("queue.dedupe", error, { messageId: message.id });
+    claimSucceeded = false;
+  }
+
+  try {
+    const result = await telegramApi(env, "sendMessage", {
+      chat_id: chatId,
+      text: cleanTelegramText(text).slice(0, 4000),
+      disable_web_page_preview: true
+    });
+
+    if (!result.ok) {
+      throw new Error(`Telegram notification failed with status ${result.status}`);
+    }
+
+    if (claimSucceeded) maybePruneQueueDedupe(env);
+    logInfo("queue.notified", { messageId: message.id, chatId: String(chatId) });
+  } catch (error) {
+    // Release the dedupe marker so the retry can process the message.
+    if (claimSucceeded) {
+      await env.DB.prepare("DELETE FROM queue_dedupe WHERE message_id = ?")
+        .bind(String(message.id))
+        .run()
+        .catch(() => {});
+    }
+    throw error;
+  }
+}
+
+function maybePruneQueueDedupe(env) {
+  if (Math.random() > LIMITS.DEDUPE_PRUNE_PROBABILITY) return;
+
+  const cutoff = new Date(
+    Date.now() - LIMITS.QUEUE_DEDUCE_RETENTION_DAYS * 86400000
+  ).toISOString();
+
+  env.DB.prepare("DELETE FROM queue_dedupe WHERE processed_at < ?")
+    .bind(cutoff)
+    .run()
+    .catch(error => logError("queue.prune", error));
 }
 
 // =====================================================================

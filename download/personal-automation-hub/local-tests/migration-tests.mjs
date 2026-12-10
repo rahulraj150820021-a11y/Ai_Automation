@@ -238,6 +238,64 @@ check(
   JSON.stringify(insertWithLease)
 );
 
+console.log("\n=== Migration: v3 addon tables (rate limiting, queue dedupe) ===");
+
+for (const table of ["rate_limit_counters", "queue_dedupe"]) {
+  const found = await db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
+  ).bind(table).first();
+  check(`${table} created`, Boolean(found));
+}
+
+// The worker's rate-limit upsert must work exactly as written.
+const rateWindow = new Date(Math.floor(Date.now() / 60000) * 60000).toISOString();
+const first = await db.prepare(
+  `INSERT INTO rate_limit_counters (key, window_start, count)
+   VALUES ('telegram:9501', ?, 1)
+   ON CONFLICT(key) DO UPDATE SET
+     count = CASE WHEN window_start = excluded.window_start THEN count + 1 ELSE 1 END,
+     window_start = excluded.window_start
+   RETURNING count`
+).bind(rateWindow).first("count");
+const second = await db.prepare(
+  `INSERT INTO rate_limit_counters (key, window_start, count)
+   VALUES ('telegram:9501', ?, 1)
+   ON CONFLICT(key) DO UPDATE SET
+     count = CASE WHEN window_start = excluded.window_start THEN count + 1 ELSE 1 END,
+     window_start = excluded.window_start
+   RETURNING count`
+).bind(rateWindow).first("count");
+check(
+  "rate-limit counter increments within a window",
+  first === 1 && second === 2,
+  JSON.stringify({ first, second })
+);
+
+// A rolled-over window resets the counter instead of accumulating.
+const nextWindow = new Date(Date.parse(rateWindow) + 60000).toISOString();
+const rolled = await db.prepare(
+  `INSERT INTO rate_limit_counters (key, window_start, count)
+   VALUES ('telegram:9501', ?, 1)
+   ON CONFLICT(key) DO UPDATE SET
+     count = CASE WHEN window_start = excluded.window_start THEN count + 1 ELSE 1 END,
+     window_start = excluded.window_start
+   RETURNING count`
+).bind(nextWindow).first("count");
+check("rate-limit counter resets when the window rolls over", rolled === 1, String(rolled));
+
+// The queue dedupe claim used by the consumer.
+const queueClaim1 = await db.prepare(
+  "INSERT OR IGNORE INTO queue_dedupe (message_id, processed_at) VALUES (?, ?)"
+).bind("msg-1", new Date().toISOString()).run();
+const queueClaim2 = await db.prepare(
+  "INSERT OR IGNORE INTO queue_dedupe (message_id, processed_at) VALUES (?, ?)"
+).bind("msg-1", new Date().toISOString()).run();
+check(
+  "queue dedupe claims once and absorbs redeliveries",
+  queueClaim1.meta.changes === 1 && queueClaim2.meta.changes === 0,
+  JSON.stringify([queueClaim1.meta.changes, queueClaim2.meta.changes])
+);
+
 console.log("\n=== Migration: re-run behavior ===");
 
 let rerunError = null;

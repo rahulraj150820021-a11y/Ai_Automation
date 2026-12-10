@@ -1,5 +1,5 @@
 -- =====================================================================
--- Persistent AI Memory upgrade — ADDITIVE schema changes only (v2).
+-- Persistent AI Memory upgrade — ADDITIVE schema changes only (v3).
 --
 -- No existing table, trigger or view is dropped. The four memory tables
 -- (conversation_messages, user_memory, conversation_summaries,
@@ -37,6 +37,28 @@ CREATE TABLE IF NOT EXISTS processed_updates (
 -- default to 'done' — they were fully processed by the old logic.
 ALTER TABLE processed_updates ADD COLUMN state TEXT NOT NULL DEFAULT 'done';
 ALTER TABLE processed_updates ADD COLUMN lease_expires_at TEXT;
+
+-- ---------------------------------------------------------------------
+-- 1b. Persistent rate limiting and queue idempotency.
+--
+-- rate_limit_counters backs the per-user and global rate limits so
+-- they hold across every Worker isolate (the worker falls back to a
+-- weaker in-memory limiter while this table is unavailable). One row
+-- per key; the counter resets when the window rolls over.
+--
+-- queue_dedupe backs the JOB_QUEUE consumer's idempotency (one row
+-- per processed queue message id).
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS rate_limit_counters (
+  key TEXT PRIMARY KEY,
+  window_start TEXT NOT NULL,
+  count INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS queue_dedupe (
+  message_id TEXT PRIMARY KEY,
+  processed_at TEXT NOT NULL
+);
 
 -- ---------------------------------------------------------------------
 -- 2. Backfill explicit ids for legacy rows with NULL ids.

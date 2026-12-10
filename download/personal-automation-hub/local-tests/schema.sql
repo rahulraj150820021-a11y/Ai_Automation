@@ -9,9 +9,15 @@
 -- generate every id explicitly.
 -- =====================================================================
 
--- Existing automation tables (stubbed for /health verification).
+-- Existing automation tables (stubbed for /health verification; the
+-- dashboard reads them generically, so the stubs carry a few typical
+-- columns to exercise that path).
 CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT);
-CREATE TABLE IF NOT EXISTS automations (id INTEGER PRIMARY KEY AUTOINCREMENT);
+CREATE TABLE IF NOT EXISTS automations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT,
+  status TEXT
+);
 CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY AUTOINCREMENT);
 CREATE TABLE IF NOT EXISTS conversations (id INTEGER PRIMARY KEY AUTOINCREMENT);
 CREATE TABLE IF NOT EXISTS execution_logs (id INTEGER PRIMARY KEY AUTOINCREMENT);
@@ -70,6 +76,19 @@ CREATE TABLE IF NOT EXISTS processed_updates (
   chat_id INTEGER,
   state TEXT NOT NULL DEFAULT 'done',
   lease_expires_at TEXT,
+  processed_at TEXT NOT NULL
+);
+
+-- Additive production tables after the v3 migration: D1-backed rate
+-- limiting and queue-message dedupe.
+CREATE TABLE IF NOT EXISTS rate_limit_counters (
+  key TEXT PRIMARY KEY,
+  window_start TEXT NOT NULL,
+  count INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS queue_dedupe (
+  message_id TEXT PRIMARY KEY,
   processed_at TEXT NOT NULL
 );
 
