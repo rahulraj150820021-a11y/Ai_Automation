@@ -34,6 +34,9 @@ put NAME` (encrypted); "var" = wrangler.toml `[vars]` (plain, non-sensitive).
 | VOICE_TTS_BASE_URL / VOICE_TTS_SHARED_SECRET | var/secret | unset | Your self-hosted TTS (Kokoro/Indic-TTS) |
 | FREE_ONLY_STRICT | var | true | Exclude paid providers from routing (₹0 guarantee) |
 | PROVIDER_QUOTA_SAFETY_MARGIN | var | 0.9 | Stop at 90% of each configured provider daily limit |
+| SEARXNG_URL | var | unset | Self-hosted SearXNG search (no key; enables /search, research and router web-answers) |
+| SCREENSHOT_API_URL | var | unset | Self-hosted screenshot renderer (https) |
+| SCREENSHOT_SHARED_SECRET | secret | unset | Renderer auth (>= 16 chars; `wrangler secret put`) |
 | GOOGLE_OAUTH_CLIENT_ID | var | unset | Google OAuth client id (native Gmail/Drive/Sheets/Docs/Calendar) |
 | GOOGLE_OAUTH_CLIENT_SECRET | secret | unset | Google OAuth client secret (needed for the token exchange) |
 | GOOGLE_OAUTH_REDIRECT_URI | var | auto | Override when the callback lives on a custom domain |
@@ -53,3 +56,22 @@ pretending.
 GitHub / Notion / Todoist / Slack / Discord / webhook tokens are added
 in the dashboard Integrations section — never in wrangler or chat —
 and are stored AES-256-GCM encrypted. Weather needs nothing.
+
+## v9 context & memory policy (the explicit rules)
+
+1. **Chat windows**: a gap of more than 1 hour between messages closes
+   the window. Its 2-3 line summary is stored; the raw messages are
+   DELETED (audit row `window_summarized`). The cron sweep closes
+   orphaned windows too, so raw chats never persist longer than ~1 h.
+2. **Context need is decided per question**: the smart router marks a
+   question `needsContext=false` when it is standalone — history and
+   summaries are then not loaded at all (cheaper and often more
+   accurate). The system prompt and durable user memories are always
+   included.
+3. **Memory discipline**: stored memories are short (max 200 chars) and
+   important only — durable facts, preferences, decisions, dates.
+   `/remember` refuses longer text with guidance.
+4. **Router economics**: greetings and explicit phrases bypass the
+   model entirely; everything else pays one tiny router call
+   (temperature 0, 200 token cap). AI-level failures propagate once —
+   the answer call is never a second doomed retry round.

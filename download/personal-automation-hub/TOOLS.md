@@ -69,3 +69,20 @@ website change monitors (hash-based)
 Every tool above is backed by the tested code paths in the local test
 suites (v7 + v8) with mocked external APIs; live verification steps
 are in DEPLOYMENT.md §H.
+
+## v9 additions
+
+- **Smart router** (`src/router.js`): every plain message is routed to
+  chat / a registered tool / web search / research, and the router
+  decides whether previous context is needed. Fast paths (greetings,
+  explicit `research|search` phrasing) skip the model entirely. Tools
+  are limited to non-high-risk registry entries; invented names degrade
+  to a plain answer.
+- **Chat windows** (`src/context-window.js`): the 1-hour close rule,
+  2-3 line summaries, raw-message deletion, cron sweep, `/context`.
+- **SearXNG** (`SEARXNG_URL`): self-hosted meta-search, SSRF-guarded,
+  first-class research provider and the router's search backend.
+- **Screenshot service** (`SCREENSHOT_API_URL` +
+  `SCREENSHOT_SHARED_SECRET`): `/screenshot <url>` renders via your
+  self-hosted service and delivers the photo through Telegram (JPEG/
+  PNG/WebP magic-byte checked, 5 MB cap, 30 s budget).

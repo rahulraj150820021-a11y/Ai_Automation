@@ -1,5 +1,28 @@
 # Changelog
 
+## v9.0.0 — the smart router, chat windows and your self-hosted services (2026-12-11)
+
+**764 automated checks** across eight suites (all previous suites still
+green). Based on the user's fork: SearXNG search and the screenshot
+service are ported in (SSRF-hardened); the fork's KV-based OAuth attempt
+is superseded by v8's PKCE-tested native Google OAuth.
+
+- **Smart router**: the model decides — plain answer, registered tool,
+  web search or deep research — and whether the question needs previous
+  context. Deterministic fast paths cost nothing; AI-level failures
+  propagate honestly instead of double-retrying.
+- **Chat windows (the explicit rules)**: >1 h pause closes the window —
+  2-3 line summary stored, raw messages deleted, audited. Standalone
+  questions skip history entirely. The cron sweep closes orphaned
+  windows. `/context` shows the live window state.
+- **Memory discipline**: memories are short (≤200 chars) and important
+  only; longer input is refused with guidance.
+- **SearXNG** (`SEARXNG_URL`): self-hosted meta-search as first-class
+  provider for `/search`, research and router answers.
+- **Screenshot service**: `/screenshot <url>` via your self-hosted
+  renderer (secret-authenticated, magic-byte checked).
+- Chat pipeline 1.72 ms/op with the router active (free-tier safe).
+
 ## v8.0.0 — Google Workspace, integrations, modular architecture (2026-12-10)
 
 **733 automated checks** (141 + 150 + 130 + 82 + 69 + 74 + 87) across

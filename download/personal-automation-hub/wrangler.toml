@@ -101,6 +101,11 @@ dead_letter_queue = "personal-automation-hub-jobs-dlq"
 # Redirect URI to register: https://<your-worker>.workers.dev/dashboard/oauth/google/callback
 # (or override with the GOOGLE_OAUTH_REDIRECT_URI var)
 
+# --- v9 self-hosted web services (optional, free) ---
+# SEARXNG_URL = "https://your-searxng.example.com"   # meta-search, no key
+# SCREENSHOT_API_URL = "https://your-renderer.example.com/render"  # + secret:
+#   wrangler secret put SCREENSHOT_SHARED_SECRET   (>= 16 chars)
+
 # --- required for the dashboard API Key Manager (SECRET, not a var) ---
 #   wrangler secret put AI_CREDENTIAL_ENCRYPTION_KEY
 # (32+ random characters). API keys added in the dashboard are encrypted
