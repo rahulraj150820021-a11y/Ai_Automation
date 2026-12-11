@@ -4,11 +4,11 @@
 // Dashboard API: session-protected data endpoints.
 
 import { getVoiceSettings, isTtsConfigured, setVoiceSettings } from "./agent.js";
-import { ACTION_REGISTRY, AGENTS, TIME_PATTERN, approvePlanByOwner, backupRestorePreview, describeAction, describeSchedule, getToolCatalog, isAdapterEnabled, isValidTimezone, listSkills, loadOwnedPlan, normalizeScheduleFromTrigger, planEventStatement, planEventStatementSafe, recordPlanVersion, rejectPlanByOwner, restoreBackup, safeJsonParse, setScheduleStatusByPlan, setSkillEnabled, setToolEnabled, validatePlanDraft } from "./automation.js";
+import { ACTION_REGISTRY, AGENTS, TIME_PATTERN, approvePlanByOwner, backupRestorePreview, describeAction, describeSchedule, getToolCatalog, isAdapterEnabled, isValidTimezone, listSkills, loadOwnedPlan, normalizeEventTrigger, normalizeScheduleFromTrigger, planEventStatement, planEventStatementSafe, recordPlanVersion, rejectPlanByOwner, restoreBackup, safeJsonParse, setScheduleStatusByPlan, setSkillEnabled, setToolEnabled, validatePlanDraft } from "./automation.js";
 import { buildAgentActivity } from "./commands.js";
 import { LIMITS, checkRateLimit, generateId, logError, nowIso, randomHex } from "./core.js";
 import { dashboardHtml } from "./dashboard-html.js";
-import { ALERT_CATEGORIES, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listProviders, loadCredential, monitoringSummary, parseOperatorIds, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, renameCredential, resolveTranscriptionModel, resolveVisionModel, setCredentialStatus, setNotificationPref, testAllEnabledCredentials, testCredential, updateRoutingConfig } from "./gateway.js";
+import { ALERT_CATEGORIES, SELECTABLE_PROVIDER_KINDS, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listProviders, loadCredential, monitoringSummary, parseOperatorIds, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, renameCredential, resolveTranscriptionModel, resolveVisionModel, setCredentialStatus, setNotificationPref, testAllEnabledCredentials, testCredential, updateRoutingConfig } from "./gateway.js";
 import { GOOGLE_OAUTH_SCOPES, disconnectGoogleAccount, googleConnectionHealth, listGoogleAccounts, startGoogleOAuth } from "./google.js";
 import { PROVIDER_QUOTA, getEmergencyStop, setEmergencyStop } from "./hardening.js";
 import { INTEGRATION_KINDS, addIntegration, checkIntegrationHealth, deleteIntegration, listIntegrations } from "./integrations.js";
@@ -449,6 +449,7 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
           ? body.autoRotationEnabled
           : undefined,
         strategy: body.strategy,
+        preferFree: typeof body.preferFree === "boolean" ? body.preferFree : undefined,
         dailySoftTokenLimit: body.dailySoftTokenLimit,
         dailyHardTokenLimit: body.dailyHardTokenLimit
       });
@@ -461,8 +462,15 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
 
       const name = typeof body.name === "string" ? body.name.trim() : "";
       const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
+      const kind = typeof body.kind === "string" ? body.kind.trim() : "openai";
       if (!/^[\w -]{2,40}$/.test(name) || !/^https:\/\/[^\s]+$/i.test(baseUrl) || baseUrl.length > 300) {
         return { status: 400, body: { ok: false, error: "A name (2-40 chars) and an https base URL are required." } };
+      }
+      if (!SELECTABLE_PROVIDER_KINDS.includes(kind)) {
+        return { status: 400, body: { ok: false, error: `kind must be one of: ${SELECTABLE_PROVIDER_KINDS.join(", ")}.` } };
+      }
+      if (kind === "gemini_native" && !/^https:\/\/[^\s]+$/i.test(baseUrl)) {
+        return { status: 400, body: { ok: false, error: "Gemini-native providers need an https base URL (e.g. https://generativelanguage.googleapis.com/v1beta)." } };
       }
 
       const providerId = `custom-${slugify(name)}`;
@@ -471,13 +479,13 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
       }
 
       await env.DB.prepare(
-        `INSERT INTO ai_providers (id, display_name, base_url, status, created_at)
-         VALUES (?, ?, ?, 'unknown', ?)`
-      ).bind(providerId, name, baseUrl.replace(/\/$/, ""), nowIso()).run();
+        `INSERT INTO ai_providers (id, display_name, base_url, status, kind, created_at)
+         VALUES (?, ?, ?, 'unknown', ?, ?)`
+      ).bind(providerId, name, baseUrl.replace(/\/$/, ""), kind, nowIso()).run();
       envCacheDelete(env, "ai:providers");
-      await credentialAudit(env, "dashboard", "provider_added", null, providerId, { name });
+      await credentialAudit(env, "dashboard", "provider_added", null, providerId, { name, kind });
 
-      return { status: 200, body: { ok: true, providerId } };
+      return { status: 200, body: { ok: true, providerId, kind } };
     }
 
     // ---------------- Automation builder (Phase 21) ----------------
@@ -548,17 +556,26 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
           ...body.trigger,
           timezone: body.trigger.timezone || triggerConfig.timezone
         });
-        if (!schedule) {
+        const nextEventTrigger = normalizeEventTrigger({
+          ...triggerConfig,
+          ...body.trigger,
+          timezone: body.trigger.timezone || triggerConfig.timezone
+        });
+        if (nextEventTrigger) {
+          // v9.2: switching to an event trigger is valid too.
+          triggerConfig = { ...nextEventTrigger };
+        } else if (!schedule) {
           return { status: 400, body: { ok: false, error: "The new schedule is invalid (kind/time/timezone checked server-side)." } };
+        } else {
+          triggerConfig = {
+            kind: schedule.kind,
+            timezone: schedule.timezone,
+            time: schedule.config.time,
+            runAt: schedule.config.runAt,
+            days: schedule.config.days,
+            day: schedule.config.day
+          };
         }
-        triggerConfig = {
-          kind: schedule.kind,
-          timezone: schedule.timezone,
-          time: schedule.config.time,
-          runAt: schedule.config.runAt,
-          days: schedule.config.days,
-          day: schedule.config.day
-        };
       }
 
       const actions = Array.isArray(body.actions)

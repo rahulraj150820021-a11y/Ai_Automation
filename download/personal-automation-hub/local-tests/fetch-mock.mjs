@@ -34,7 +34,8 @@ export function installFetchMock() {
     integrationCalls: [],
     weatherCalls: [],
     searxngCalls: [],
-    rendererCalls: []
+    rendererCalls: [],
+    nativeProviderCalls: []
   };
 
   let groqHandler = null;
@@ -47,6 +48,7 @@ export function installFetchMock() {
   let integrationHandler = null;
   let searxngHandler = null;
   let rendererHandler = null;
+  let nativeProviderHandler = null;
   let adapterHandler = null;
   const realFetch = globalThis.fetch;
 
@@ -301,6 +303,27 @@ export function installFetchMock() {
           ));
         }
 
+        // v9.2 native provider protocols: Gemini generateContent and
+        // Cloudflare Workers AI run (default JSON reply shaped like Gemini).
+        if (href.startsWith("https://generativelanguage.googleapis.com/") ||
+            href.startsWith("https://api.cloudflare.com/")) {
+          const record = {
+            url: href,
+            method: options.method || "POST",
+            body: options.body ? JSON.parse(options.body) : null,
+            headers: options.headers || {}
+          };
+          state.nativeProviderCalls.push(record);
+          if (nativeProviderHandler) {
+            const handled = await nativeProviderHandler(record, options);
+            if (handled) return resolve(handled);
+          }
+          return resolve(jsonResponse({
+            candidates: [{ content: { parts: [{ text: "native provider reply" }] } }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 }
+          }));
+        }
+
         // Custom OpenAI-compatible providers used by the v5 tests.
         if (href.startsWith("https://api.openai.com/") ||
             href.startsWith("https://provider-x.example.com/")) {
@@ -379,6 +402,9 @@ export function installFetchMock() {
     },
     setRendererHandler(fn) {
       rendererHandler = fn;
+    },
+    setNativeProviderHandler(fn) {
+      nativeProviderHandler = fn;
     },
     restore() {
       globalThis.fetch = realFetch;

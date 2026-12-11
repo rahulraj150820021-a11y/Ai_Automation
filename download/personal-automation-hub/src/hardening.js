@@ -868,3 +868,177 @@ export async function fetchScreenshotFromService(env, targetUrl) {
 
   return { ok: true, imageBytes };
 }
+
+// ---------------------------------------------------------------------
+// Browser actions (v9.2): page interaction through the external renderer
+// ---------------------------------------------------------------------
+
+export const BROWSER_ACTION_LIMITS = {
+  MAX_STEPS: 12,
+  TIMEOUT_MS: 45000,
+  MAX_URL_LENGTH: 2000,
+  MAX_SELECTOR_LENGTH: 200,
+  MAX_VALUE_LENGTH: 500,
+  MAX_RESPONSE_TEXT_BYTES: 512 * 1024,
+  MAX_RESPONSE_TEXT_CHARS: 20000
+};
+
+const BROWSER_STEP_PATTERNS = [
+  /^goto\s+(\S{1,2000})$/i,
+  /^click\s+(\S{1,200})$/i,
+  /^type\s+(\S{1,200})\s+([\s\S]{1,500})$/i,
+  /^submit$/i,
+  /^extract$/i,
+  /^extract\s+(\S{1,200})$/i
+];
+
+/**
+ * Parses and validates a "goto <url> then click <sel> then type <sel> <value>
+ * then submit then extract [<sel>]" step string into a validated action list.
+ * The goto URL must pass the same SSRF guard as /screenshot and /extract
+ * (defense in depth: the renderer must block private IPs too).
+ * Returns { ok, steps, error? }.
+ */
+export function validateBrowserSteps(rawSteps) {
+  const steps = Array.isArray(rawSteps) ? rawSteps : [];
+  if (!steps.length) {
+    return { ok: false, error: "no steps given" };
+  }
+  if (steps.length > BROWSER_ACTION_LIMITS.MAX_STEPS) {
+    return { ok: false, error: `at most ${BROWSER_ACTION_LIMITS.MAX_STEPS} steps are allowed` };
+  }
+  const parsed = [];
+  for (const step of steps) {
+    const text = String(step || "").trim();
+    if (!text) continue;
+    let matched = null;
+    for (const pattern of BROWSER_STEP_PATTERNS) {
+      const match = text.match(pattern);
+      if (match) { matched = match; break; }
+    }
+    if (!matched) {
+      return { ok: false, error: `unrecognized step: "${text.slice(0, 80)}"` };
+    }
+    const keyword = matched[0].split(/\s+/)[0].toLowerCase();
+    if (keyword === "goto") {
+      let url;
+      try {
+        url = assertSafeExternalUrl(matched[1]);
+      } catch (error) {
+        return { ok: false, error: `blocked URL in step "${text.slice(0, 60)}": ${String(error.message || error).slice(0, 100)}` };
+      }
+      parsed.push({ type: "goto", url: url.toString() });
+    } else if (keyword === "click") {
+      parsed.push({ type: "click", selector: matched[1] });
+    } else if (keyword === "type") {
+      parsed.push({ type: "type", selector: matched[1], value: matched[2].trim() });
+    } else if (keyword === "submit") {
+      parsed.push({ type: "submit" });
+    } else if (keyword === "extract") {
+      // "extract" alone, or "extract <selector>".
+      parsed.push({ type: "extract", selector: matched[1] });
+    }
+  }
+  if (!parsed.length) return { ok: false, error: "no valid steps given" };
+  if (parsed[0].type !== "goto") {
+    return { ok: false, error: "the first step must be: goto <url>" };
+  }
+  return { ok: true, steps: parsed };
+}
+
+/**
+ * Runs a validated step list through the external renderer service:
+ * POST {actions} to <SCREENSHOT_API_URL>/browser → JSON
+ * { ok, finalUrl?, title?, text? }. The Worker never executes a browser
+ * itself; the self-hosted service is the trust boundary and must apply
+ * the same private-IP blocking. Returns { ok, ... } — never throws.
+ */
+export async function fetchBrowserActionFromService(env, validatedSteps) {
+  const serviceUrl = resolveScreenshotServiceUrl(env);
+  if (!serviceUrl) return { ok: false, error: "not-configured" };
+  if (typeof env.SCREENSHOT_SHARED_SECRET !== "string" || env.SCREENSHOT_SHARED_SECRET.length < 16) {
+    return { ok: false, error: "bad-secret" };
+  }
+  const validation = validateBrowserSteps(validatedSteps);
+  if (!validation.ok) return { ok: false, error: validation.error };
+
+  const safeService = assertSafeExternalUrl(serviceUrl.toString());
+  let response;
+  try {
+    response = await fetchWithTimeout(
+      `${safeService.toString().replace(/\/$/, "")}/browser`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${env.SCREENSHOT_SHARED_SECRET}`
+        },
+        body: JSON.stringify({ actions: validation.steps })
+      },
+      BROWSER_ACTION_LIMITS.TIMEOUT_MS
+    );
+  } catch (error) {
+    const timedOut = error?.name === "AbortError";
+    return { ok: false, error: timedOut ? "timeout" : "unreachable" };
+  }
+
+  if (!response.ok) {
+    return { ok: false, error: `renderer responded ${response.status}` };
+  }
+  const declaredLength = Number(response.headers.get("Content-Length"));
+  if (Number.isFinite(declaredLength) && declaredLength > BROWSER_ACTION_LIMITS.MAX_RESPONSE_TEXT_BYTES) {
+    return { ok: false, error: "response too large" };
+  }
+
+  let data;
+  try {
+    const bodyText = await response.text();
+    if (bodyText.length > BROWSER_ACTION_LIMITS.MAX_RESPONSE_TEXT_BYTES) {
+      return { ok: false, error: "response too large" };
+    }
+    data = JSON.parse(bodyText);
+  } catch {
+    return { ok: false, error: "invalid renderer response" };
+  }
+  if (!data || typeof data !== "object" || data.ok !== true) {
+    return { ok: false, error: `renderer reported: ${String(data?.error || "unknown failure").slice(0, 120)}` };
+  }
+  return {
+    ok: true,
+    finalUrl: typeof data.finalUrl === "string" ? data.finalUrl.slice(0, BROWSER_ACTION_LIMITS.MAX_URL_LENGTH) : "",
+    title: typeof data.title === "string" ? data.title.slice(0, 300) : "",
+    text: typeof data.text === "string" ? data.text.slice(0, BROWSER_ACTION_LIMITS.MAX_RESPONSE_TEXT_CHARS) : ""
+  };
+}
+
+/** /browser <url> then click #sel then type #sel value then submit then extract */
+export async function handleBrowserCommand(env, chatId, arg, identity) {
+  if (!resolveScreenshotServiceUrl(env)) {
+    return sendChannelMessage(env, identity, chatId,
+      "BROWSER\n\nNot configured — a self-hosted rendering service is needed first (SCREENSHOT_API_URL + SCREENSHOT_SHARED_SECRET; see TOOLS.md). Cloudflare Workers do not provide a persistent graphical browser, and I never pretend otherwise.\n\n/extract <url> reads page content today.");
+  }
+
+  const raw = String(arg || "").trim();
+  if (!raw) {
+    return sendChannelMessage(env, identity, chatId,
+      "BROWSER\n\nUsage: /browser <https url> then click <selector> then type <selector> <value> then submit then extract\n\nExample: /browser https://example.com/login then type #user me@example.com then type #pass hunter2 then submit then extract\n\nSteps run on your self-hosted renderer, in order, capped at 12. Private/internal addresses are blocked here AND must be blocked by the renderer.");
+  }
+
+  const steps = raw.split(/\s+then\s+/i).map(part => part.trim()).filter(Boolean);
+  const result = await fetchBrowserActionFromService(env, steps);
+  if (!result.ok) {
+    const messages = {
+      "not-configured": "The renderer is no longer configured (SCREENSHOT_API_URL).",
+      "bad-secret": "SCREENSHOT_SHARED_SECRET is missing or too short (≥ 16 chars).",
+      timeout: "The renderer timed out (45 s budget).",
+      unreachable: "The renderer is unreachable right now."
+    };
+    logError("browser.service", null, { error: result.error });
+    return sendChannelMessage(env, identity, chatId,
+      `BROWSER\n\nThe steps could not run: ${messages[result.error] || result.error}`);
+  }
+
+  const text = result.text.slice(0, 3500);
+  return sendChannelMessage(env, identity, chatId,
+    `BROWSER — done\n\nFinal page: ${result.finalUrl}\n${result.title ? `Title: ${result.title}\n` : ""}\n${text}${result.text.length > 3500 ? "\n\n(extracted text truncated)" : ""}`);
+}

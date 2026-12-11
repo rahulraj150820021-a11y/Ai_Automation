@@ -1,11 +1,11 @@
 # Master Project Audit — Personal Automation Hub
 
-**Date:** 2026-12-11 · **Commit:** `0844ae5` (v9.1) · **Auditor:** principal-architect session
-**Codebase:** `worker.js` + 16 modules in `src/` (~18,700 lines) · **Tests:** 8 suites, 768/768 green
+**Date:** 2026-12-11 · **Commit:** v9.2 (feature branch, based on `3563cec`) · **Auditor:** principal-architect session
+**Codebase:** `worker.js` + 16 modules in `src/` (~19,600 lines) · **Tests:** 9 suites, 858/858 green
 
 **Method.** Every checklist item below was traced to its implementation location, its backend
-and frontend status, and its test evidence by direct inspection of the code in this commit and
-by the battery run in this session:
+and frontend status, and its test evidence by direct inspection of the code and by the battery
+run in this session:
 
 | Suite | Checks |
 |---|---|
@@ -16,8 +16,9 @@ by the battery run in this session:
 | `local-tests/v7-tests.mjs` | 69 |
 | `local-tests/v8-tests.mjs` | 74 |
 | `local-tests/v9-tests.mjs` | 35 |
-| `local-tests/migration-tests.mjs` | 87 |
-| **Total** | **768 passed, 0 failed** |
+| `local-tests/v9.2-tests.mjs` | 84 |
+| `local-tests/migration-tests.mjs` | 93 |
+| **Total** | **858 passed, 0 failed** |
 
 **Verdicts.** `COMPLETE` — implemented with local test evidence. `PARTIAL` — implemented, a
 named sub-aspect missing. `BLOCKED` — implemented and locally tested, live verification
@@ -25,11 +26,13 @@ requires production credentials that this environment does not hold. `NOT IMPLEM
 `FAILED` — as labelled. No feature is marked COMPLETE on source-code presence alone; every
 row cites a suite that exercises it.
 
-**Headline numbers.** 146 checklist items: **133 COMPLETE (91.1%)**, **8 PARTIAL (5.5%)**,
+**Headline numbers.** 146 checklist items: **138 COMPLETE (94.5%)**, **3 PARTIAL (2.1%)**,
 **5 BLOCKED on live deployment verification only (3.4%)**, 0 NOT IMPLEMENTED, 0 FAILED.
-Weighted completion (PARTIAL = 0.5): **93.8%**. The 5 BLOCKED items are the deployment/ops
-category's live verifications; they are blocked by the missing Cloudflare credentials
-documented in `docs/IMPLEMENTATION_STATUS.md`, not by code.
+Weighted completion (PARTIAL = 0.5): **95.5%**. The 5 BLOCKED items and 3 PARTIAL items are
+live deployment exercises blocked on the missing Cloudflare credentials documented in
+`docs/IMPLEMENTATION_STATUS.md` — v9.2 closed the six formerly-PARTIAL implementation gaps
+(provider-native adapters, cost-aware routing, fact-checking, event triggers, browser form
+filling were each implemented with dedicated tests in this session).
 
 ---
 
@@ -44,19 +47,19 @@ documented in `docs/IMPLEMENTATION_STATUS.md`, not by code.
 | Environment configuration and secret management | `REQUIRED_SECRETS` startup validation (`worker.js`), no hardcoded secrets, `wrangler secret put` workflow (`DEPLOYMENT.md`) | Settings section | worker-tests (141) | local | COMPLETE |
 | Reliable deployment, rollback and recovery | `DEPLOYMENT.md` rollback procedure, `BACKUP-RESTORE.md`, restart-safe queue (lease + `available_at`, restart-test artifact) | Backup section | v8-tests (74) restart/backup scenarios | live deploy not exercised | PARTIAL |
 
-## 2. AI provider system — 8 COMPLETE, 2 PARTIAL
+## 2. AI provider system — 10 COMPLETE
 
 | Item | Implementation | Frontend | Test evidence | Live | Verdict |
 |---|---|---|---|---|---|
 | Multiple AI providers and model support | `ai_providers` registry + credential router (`src/gateway.js`); `ai_model_catalog` | AI Control Center, Model Manager | v5-tests (130) | local | COMPLETE |
-| Groq, Gemini, OpenRouter, Cloudflare AI adapters | Groq native (`api.groq.com`); all others via the OpenAI-compatible registry (provider row with `base_url` — OpenRouter, Gemini OpenAI-compat, Cloudflare AI gateway endpoints all fit); no vendor-specific SDK quirks handled | Provider Health, Keys | v5-tests (130) | local | PARTIAL (compat-path, not per-vendor native adapters) |
+| Groq, Gemini, OpenRouter, Cloudflare AI adapters | Groq native; v9.2 adds per-protocol request builders — `gemini_native` (generateContent, systemInstruction, usageMetadata mapping) and `cloudflare_native` (Workers AI /run/<model>) in `src/gateway.js` `buildChatRequest`/`normalizeChatResponse`; OpenAI-compatible registry remains the default for OpenRouter and custom endpoints | Provider Health, Keys | v9.2-tests (native adapter section, 22 checks incl. mocked end-to-end `callProviderChat`) | local | COMPLETE |
 | Custom OpenAI-compatible provider support | provider add with `base_url`, `/models` discovery, key CRUD | Keys section | v5-tests (130) | local | COMPLETE |
 | Add, edit, delete, test API keys in dashboard | `/ai_keys` command family + dashboard Keys API | Keys section | v5-tests (130) | local | COMPLETE |
 | Encrypted credentials and key rotation | AES-256-GCM (`src/gateway.js` `encryptSecret`/`decryptSecret`), masked hints, priority-based rotation | Keys (masked values only) | v5-tests "Fail closed" + masking checks | local | COMPLETE |
 | Provider/model selection by task | purpose-based routing (`selectCredential`, `ai_route` per-purpose model config) | AI Routing section | v5-tests (130), v9-tests router (35) | local | COMPLETE |
 | Automatic fallback and retry | priority-ordered failover, per-credential disable on failure | Provider Health | v5-tests failover checks | local | COMPLETE |
 | Free quota tracking and usage limits | `free_tier` flags, `ai_usage_events`, daily/monthly budgets (`FREE_TIER_LIMITS.md`) | Usage section | v5/v8-tests | local | COMPLETE |
-| Cost-aware model routing | routing is priority/quota/health-aware; no per-token price table | AI Routing | v5-tests | local | PARTIAL (no pricing data) |
+| Cost-aware model routing | v9.2: `preferFree` routing toggle (default ON, dashboard AI Routing section) — same-priority keys with KNOWN-free models (operator-flagged `free_tier` or OpenRouter `:free` ids) are tried before cost-unknown ones; `modelPriceClass` never guesses a price (unknown stays unknown) | AI Routing | v9.2-tests (price classes + tiebreak + config toggle, 10 checks) | local | COMPLETE |
 | Provider health monitoring | health checks, `/ai_health`, Provider Health section | Provider Health | v5-tests (130) | local | COMPLETE |
 
 ## 3. AI agent and intelligence — 10 COMPLETE
@@ -87,7 +90,7 @@ documented in `docs/IMPLEMENTATION_STATUS.md`, not by code.
 | Memory audit trail and privacy controls | `memory_audit` table + `containsSensitiveData` refusal | Security section | v8-tests (74) | COMPLETE |
 | Context limits and memory cleanup | window lifecycle, raw-message deletion, retention pruning | Memory section | v9-tests (35) | COMPLETE |
 
-## 5. Research and web intelligence — 9 COMPLETE, 1 PARTIAL
+## 5. Research and web intelligence — 10 COMPLETE
 
 | Item | Implementation | Frontend | Test evidence | Verdict |
 |---|---|---|---|---|
@@ -95,20 +98,20 @@ documented in `docs/IMPLEMENTATION_STATUS.md`, not by code.
 | RSS feed monitoring | RSS ingestion in monitors (`src/research.js`, 16 feed references) | Page Monitors section | v8-tests (74) | COMPLETE |
 | Multi-source research | multi-query source gathering + numbered source block | Research section | platform-tests (150) | COMPLETE |
 | Multiple-model research comparison | `/compare` + `/consensus` | Research section | platform-tests (150) | COMPLETE |
-| Fact checking and source citations | inline `[n]` citations enforced by synthesis prompt; sources persisted | Research section | platform-tests (150) | PARTIAL (citation format enforced; no independent fact-check pipeline) |
+| Fact checking and source citations | inline `[n]` citations enforced by synthesis prompt; v9.2 adds the mechanical fact-check pipeline — `verifyReportClaims`/`withFactCheck` (`src/research.js`) extracts every cited claim, matches its distinctive terms against the cited source's stored text, appends a SUPPORTED/PARTIAL/UNSUPPORTED/UNVERIFIABLE verdict block to every report (no extra model calls, no quota use) | Research section | v9.2-tests (fact-check section, 10 checks) | COMPLETE |
 | Page extraction and summarization | URL extraction + summarization (SSRF-guarded fetch) | Research section | v9-tests (35) | COMPLETE |
 | Research reports and exports | `research_reports` + knowledge-base save | Research section | platform-tests (150) | COMPLETE |
 | Scheduled research jobs | plans with research actions on schedules | Plans/Schedules | v7-tests (69) | COMPLETE |
 | Website change monitoring | `/monitor`, page monitors, change detection + alerts | Page Monitors section | v8-tests (74) | COMPLETE |
 | Research history and saved knowledge | research history + KB integration | Research section | platform-tests (150) | COMPLETE |
 
-## 6. Automation engine — 9 COMPLETE, 1 PARTIAL
+## 6. Automation engine — 10 COMPLETE
 
 | Item | Implementation | Frontend | Test evidence | Verdict |
 |---|---|---|---|---|
 | Create automation from natural language | `handleAutomationRequest` → plan draft | Automations section | platform-tests (150) | COMPLETE |
 | One-time and recurring schedules | `once`/`daily`/weekly triggers, `nextScheduleOccurrence`, DST-safe | Schedules section | v7-tests (69) | COMPLETE |
-| Conditional triggers | condition steps with branch expansion | Plans section | v7-tests (69) | PARTIAL (condition steps in flows; no event/webhook-triggered automation) |
+| Conditional triggers | condition steps with branch expansion; v9.2 adds event triggers — `trigger_type='event'` plans with a name + optional `payloadEquals` filter, dispatched by the `POST /events/<token>` webhook (constant-time token check, fail-closed, idempotent per client event id, `inbound_events` audit table) | Plans section, `/events` command | v9.2-tests (events section, 21 checks incl. endpoint security, dispatch, idempotency, audit) | COMPLETE |
 | Multi-step workflow execution | step loop, `previousSteps` resume | Runs section | v7-tests (69) | COMPLETE |
 | Retry and failure recovery | exponential backoff + jitter, max attempts, preserved steps | Runs section | v7-tests (69) | COMPLETE |
 | Approval-based actions | `approval_token` inline keyboard, `approvePlanByOwner` | Plans section (Approve/Reject) | platform-tests (150) | COMPLETE |
@@ -217,7 +220,7 @@ documented in `docs/IMPLEMENTATION_STATUS.md`, not by code.
 | Provider failure isolation | per-credential failure disable, failover order | v5-tests (130) | COMPLETE |
 | Monitoring of latency and errors | benchmark suite + system events + Provider Health | v5/v8-tests | COMPLETE |
 
-## 13. Advanced capabilities — 9 COMPLETE, 1 PARTIAL
+## 13. Advanced capabilities — 10 COMPLETE
 
 | Item | Implementation | Test evidence | Verdict |
 |---|---|---|---|
@@ -228,7 +231,7 @@ documented in `docs/IMPLEMENTATION_STATUS.md`, not by code.
 | Email and calendar assistance | Gmail/Calendar tools via agent + plans | v8-tests (74) | COMPLETE |
 | Goal and habit tracking | Goals + `/goals`, habits | platform-tests (150) | COMPLETE |
 | Smart reminders | reminder plans, `/reminders` | platform-tests (150) | COMPLETE |
-| Browser automation through a secure external service | `/browse` + `/screenshot` via configured external service (SSRF-guarded) | v9-tests (35) | PARTIAL (extraction + screenshots; no form-filling/JS interaction) |
+| Browser automation through a secure external service | `/screenshot` + v9.2 `/browser` — scripted page interaction (goto/click/type/submit/extract, max 12 steps) through the external renderer service (`fetchBrowserActionFromService`, `src/hardening.js`): SSRF-guarded targets, size-capped responses, honest-off without a renderer, plus the `browser_action` registry tool (HIGH risk → approval-gated in plans, router-excluded). The Worker never runs a browser itself | `/browser` command, Tools section | v9.2-tests (browser section, 19 checks) | COMPLETE |
 | Agent-generated workflows + permission-controlled proactive assistance | planner generates plans (approval-gated); daily proactive scan suggests only | v7-tests (69), platform-tests (150) | COMPLETE |
 
 ## 14. Deployment and operations — 5 COMPLETE, 2 PARTIAL, 5 BLOCKED
@@ -254,20 +257,25 @@ documented in `docs/IMPLEMENTATION_STATUS.md`, not by code.
 
 ## Key findings
 
-1. **No critical or high-severity defects.** The battery is 768/768 green on commit `0844ae5`.
-2. **The single blocker to 100% is deployment credentials.** All 5 BLOCKED items and both
-   PARTIAL deployment items resolve by deploying v9.1 and running the live checks in
-   `docs/OPERATIONS_RUNBOOK.md` — no code changes required.
-3. **Honest PARTIALs (8):** per-vendor native adapters (compat-path works), cost-aware routing
-   without a pricing table, fact-check pipeline (citations enforced, no independent verifier),
-   event-triggered automations (conditions exist, no event triggers), browser form-filling
-   (extraction + screenshots only), live deployment exercises (2). Each is a scoped extension,
-   not a defect, and is listed in `docs/KNOWN_LIMITATIONS.md`.
-4. **No fake UI.** Every dashboard section maps to a live backend API; no placeholder buttons
-   were found during the sweep (30 sections verified against backend handlers).
-5. **No credentials in code or history.** Repo-wide and full-history scans (this session and
-   the v9.1 session) found only obvious test placeholders; secret management is via
-   `wrangler secret` + AES-256-GCM encrypted D1 storage.
+1. **No critical or high-severity defects.** The battery is 858/858 green on the v9.2 branch
+   (9 suites, up from 768 across 8).
+2. **The single blocker to 100% is deployment credentials.** All 5 BLOCKED items and the 3
+   remaining PARTIAL items (deployment/rollback live exercises, remote migration apply)
+   resolve by deploying v9.2 and running `scripts/live-verify.mjs` — no further code changes
+   required. The script covers all 11 verification areas with pass/fail/skip exit codes.
+3. **The six former implementation PARTIALs are closed (v9.2).** Provider-native adapters
+   (gemini_native + cloudflare_native), cost-aware routing (prefer-free tiebreak with
+   no-guess price classes), the mechanical fact-check pipeline, event-triggered automations
+   (token-authenticated webhook + idempotent dispatch), and browser form filling (validated
+   step lists through the external renderer) are each implemented with dedicated tests.
+   Remaining PARTIALs are live exercises only, plus the phase-17 design limitation below.
+4. **Design limitation (documented, not a defect):** plan execution stays sequential with
+   condition expansion — no parallel workflow branches (see `docs/KNOWN_LIMITATIONS.md`).
+5. **No fake UI.** Every dashboard section maps to a live backend API; no placeholder buttons
+   were found (30 sections verified against backend handlers).
+6. **No credentials in code or history.** Secret management is `wrangler secret` +
+   AES-256-GCM encrypted D1 storage; the events webhook token is a Worker secret compared
+   in constant time and never echoed.
 
 ## Requirement-to-code traceability
 

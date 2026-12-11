@@ -22,6 +22,8 @@ const MIGRATION_V5 = readFileSync(join(HERE, "..", "schema-upgrades-v5.sql"), "u
 const MIGRATION_V6 = readFileSync(join(HERE, "..", "schema-upgrades-v6.sql"), "utf8");
 const MIGRATION_V7 = readFileSync(join(HERE, "..", "schema-upgrades-v7.sql"), "utf8");
 const MIGRATION_V8 = readFileSync(join(HERE, "..", "schema-upgrades-v8.sql"), "utf8");
+const MIGRATION_V9 = readFileSync(join(HERE, "..", "schema-upgrades-v9.sql"), "utf8");
+const MIGRATION_V9_2 = readFileSync(join(HERE, "..", "schema-upgrades-v9.2.sql"), "utf8");
 
 let passed = 0;
 let failed = 0;
@@ -723,6 +725,64 @@ check("duplicate integration name per kind rejected", dupIntegrationRejected);
 // v8 is pure CREATE IF NOT EXISTS — re-run must be safe.
 db.exec(MIGRATION_V8);
 check("v8 re-run safe (idempotent)", true);
+
+// ---------------------------------------------------------------------
+console.log("\n=== Migration: v9.1 action audit log ===");
+
+db.exec(MIGRATION_V9);
+
+const v9Tables = ["action_log"];
+for (const table of v9Tables) {
+  const found = await db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
+  ).bind(table).first();
+  check(`${table} created`, Boolean(found));
+}
+db.exec(MIGRATION_V9);
+check("v9 re-run safe (idempotent)", true);
+
+// ---------------------------------------------------------------------
+console.log("\n=== Migration: v9.2 cost routing + event triggers ===");
+
+let v92Error = null;
+try {
+  db.exec(MIGRATION_V9_2);
+} catch (error) {
+  v92Error = error;
+}
+check(
+  "v9.2 applies (or already applied — one ALTER, documented)",
+  v92Error === null,
+  String(v92Error?.message)
+);
+if (v92Error) throw v92Error;
+
+const v92Table = await db.prepare(
+  "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'inbound_events'"
+).first();
+check("inbound_events created", Boolean(v92Table));
+
+const preferFree = await db.prepare(
+  "SELECT prefer_free_models FROM ai_routing_config WHERE id = 'global'"
+).first();
+check("prefer_free_models defaults to 1 (on)", preferFree?.prefer_free_models === 1);
+
+// Re-run: the CREATE/INDEX statements are idempotent; the single ALTER
+// is documented as one-time (same contract as v6/v7).
+let v92RerunError = null;
+try {
+  db.exec(MIGRATION_V9_2);
+} catch (error) {
+  v92RerunError = error;
+}
+check(
+  "v9.2 re-run fails only on the documented ALTER statement",
+  v92RerunError === null || /duplicate column/i.test(String(v92RerunError?.message)),
+  String(v92RerunError?.message)
+);
+if (v92RerunError && !/duplicate column/i.test(String(v92RerunError?.message))) {
+  throw v92RerunError;
+}
 
 console.log("\n=== Migration: re-run behavior ===");
 

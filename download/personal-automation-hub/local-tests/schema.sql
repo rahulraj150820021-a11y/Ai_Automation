@@ -365,6 +365,7 @@ CREATE TABLE IF NOT EXISTS ai_routing_config (
   id TEXT PRIMARY KEY,
   auto_rotation_enabled INTEGER NOT NULL DEFAULT 1,
   strategy TEXT NOT NULL DEFAULT 'priority-rr',
+  prefer_free_models INTEGER NOT NULL DEFAULT 1,
   daily_soft_token_limit INTEGER,
   daily_hard_token_limit INTEGER,
   updated_at TEXT NOT NULL
@@ -703,3 +704,13 @@ CREATE TABLE IF NOT EXISTS integrations (
 );
 CREATE INDEX IF NOT EXISTS idx_integrations_user
   ON integrations (platform, platform_user_id, kind, status);
+
+-- v9.2 — external event webhook audit trail (POST /events/<token>).
+CREATE TABLE IF NOT EXISTS inbound_events (
+  id TEXT PRIMARY KEY,
+  event_name TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  matched_plans INTEGER NOT NULL DEFAULT 0,
+  received_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_inbound_events_name ON inbound_events(event_name, received_at);

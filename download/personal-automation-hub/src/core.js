@@ -151,6 +151,12 @@ export const LIMITS = {
   EXECUTION_LEASE_MS: 600000,
   EXECUTION_MAX_ATTEMPTS: 4,
   EXECUTION_BACKOFF_BASE_MS: 60000,
+  // v9.2 event webhook: inbound JSON payload bodies are capped at 16 KB
+  // and stored truncated (5 keys, 200-char strings) in inbound_events.
+  EVENT_PAYLOAD_MAX_BYTES: 16384,
+  // v9.2 browser actions: scripted page interaction through the external
+  // renderer (goto/click/type/submit/extract), 45 s per run.
+  BROWSER_ACTION_TIMEOUT_MS: 45000,
   // A missed recurring occurrence older than this grace is skipped (no
   // catch-up storm after downtime); one-time reminders older than a day
   // are expired instead of fired very late.

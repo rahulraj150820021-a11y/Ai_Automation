@@ -604,6 +604,7 @@ export async function listProviders(env) {
 export const DEFAULT_ROUTING_CONFIG = Object.freeze({
   autoRotationEnabled: true,
   strategy: "priority-rr",
+  preferFree: true,
   dailySoftTokenLimit: null,
   dailyHardTokenLimit: null
 });
@@ -621,6 +622,9 @@ export async function getRoutingConfig(env) {
       ? {
           autoRotationEnabled: row.auto_rotation_enabled === 1,
           strategy: row.strategy === "strict-priority" ? "strict-priority" : "priority-rr",
+          // Cost-aware routing (v9.2): free-model preference is ON unless
+          // the operator explicitly turned it off (0). Absent/null → ON.
+          preferFree: row.prefer_free_models === 0 ? false : true,
           dailySoftTokenLimit: row.daily_soft_token_limit ?? null,
           dailyHardTokenLimit: row.daily_hard_token_limit ?? null
         }
@@ -642,6 +646,9 @@ export async function updateRoutingConfig(env, updates) {
     strategy: ["priority-rr", "strict-priority"].includes(updates.strategy)
       ? updates.strategy
       : current.strategy,
+    preferFree: typeof updates.preferFree === "boolean"
+      ? updates.preferFree
+      : current.preferFree,
     dailySoftTokenLimit: Number.isInteger(updates.dailySoftTokenLimit) && updates.dailySoftTokenLimit > 0
       ? updates.dailySoftTokenLimit
       : (updates.dailySoftTokenLimit === null ? null : current.dailySoftTokenLimit),
@@ -652,12 +659,13 @@ export async function updateRoutingConfig(env, updates) {
 
   await env.DB.prepare(
     `UPDATE ai_routing_config
-     SET auto_rotation_enabled = ?, strategy = ?,
+     SET auto_rotation_enabled = ?, strategy = ?, prefer_free_models = ?,
          daily_soft_token_limit = ?, daily_hard_token_limit = ?, updated_at = ?
      WHERE id = 'global'`
   ).bind(
     next.autoRotationEnabled ? 1 : 0,
     next.strategy,
+    next.preferFree ? 1 : 0,
     next.dailySoftTokenLimit,
     next.dailyHardTokenLimit,
     nowIso()
@@ -667,6 +675,7 @@ export async function updateRoutingConfig(env, updates) {
   await credentialAudit(env, "dashboard", "routing_config_changed", null, null, {
     autoRotationEnabled: next.autoRotationEnabled,
     strategy: next.strategy,
+    preferFree: next.preferFree,
     dailySoftTokenLimit: next.dailySoftTokenLimit,
     dailyHardTokenLimit: next.dailyHardTokenLimit
   });
@@ -1188,9 +1197,11 @@ export async function selectCredential(env, { excludeIds = [], excludeProviders 
   // rotation OFF or strict-priority, the best key is reused until it
   // becomes ineligible — never rotated blindly.
   let roundRobin = true;
+  let preferFree = true;
   try {
     const config = await getRoutingConfig(env);
     roundRobin = config.autoRotationEnabled && config.strategy === "priority-rr";
+    preferFree = config.preferFree !== false;
   } catch {
     roundRobin = true;
   }
@@ -1198,6 +1209,17 @@ export async function selectCredential(env, { excludeIds = [], excludeProviders 
   const tiebreak = roundRobin
     ? "COALESCE(c.last_used_at, c.created_at) ASC, c.request_count ASC, c.id ASC"
     : "c.id ASC";
+
+  // Cost-aware routing (v9.2): when free-model preference is ON, keys
+  // whose model is KNOWN free are tried before cost-unknown keys of the
+  // same priority. A model is known-free only by an explicit signal —
+  // the operator-flagged provider (free_tier = 'free') or OpenRouter's
+  // "<model>:free" naming convention. Everything else is honestly
+  // "unknown cost" and never guessed as free.
+  const costClause = preferFree
+    ? `CASE WHEN p.free_tier = 'free' OR c.default_model LIKE '%:free'
+              THEN 0 ELSE 1 END ASC, `
+    : "";
 
   // Free-only policy: in strict mode, paid providers never serve a
   // request. Circuit breakers: a provider that failed repeatedly is
@@ -1224,7 +1246,7 @@ export async function selectCredential(env, { excludeIds = [], excludeProviders 
            ${excludeIdList.length ? `AND c.id NOT IN (${excludeIdList.map(() => "?").join(",")})` : ""}
            ${providerId ? "AND c.provider_id = ?" : ""}
          ORDER BY c.priority ASC,
-                  ${tiebreak}
+                  ${costClause}${tiebreak}
          LIMIT 1
        )
        RETURNING *`
@@ -1303,6 +1325,140 @@ export async function recordCredentialResult(env, credential, { ok, result, late
   }
 }
 
+// ---------------------------------------------------------------------
+// Provider-native adapters (v9.2)
+// ---------------------------------------------------------------------
+
+const PROVIDER_KINDS = new Set(["remote", "openai", "gemini_native", "cloudflare_native"]);
+
+/** Kinds a user may pick when registering a provider (remote = legacy default). */
+export const SELECTABLE_PROVIDER_KINDS = ["openai", "gemini_native", "cloudflare_native"];
+
+/** Validated provider kind; anything unexpected falls back to the
+ *  OpenAI-compatible default (the pre-v9.2 behaviour for every row). */
+export function providerKind(provider) {
+  const kind = provider?.kind;
+  return PROVIDER_KINDS.has(kind) ? kind : "remote";
+}
+
+/**
+ * Builds the HTTP request for one chat completion for the provider's
+ * native protocol:
+ *  - remote / openai       — OpenAI-compatible /chat/completions (default)
+ *  - gemini_native          — Google generateContent REST format
+ *  - cloudflare_native      — Workers AI REST /accounts/<id>/ai/run/<model>
+ *    (base_url ends with .../ai, e.g.
+ *     https://api.cloudflare.com/client/v4/accounts/<account_id>/ai)
+ */
+export function buildChatRequest(provider, apiKey, model, messages, options) {
+  const kind = providerKind(provider);
+  const base = String(provider.base_url || "").replace(/\/$/, "");
+
+  if (kind === "gemini_native") {
+    const systemTexts = [];
+    const contents = [];
+    for (const message of messages) {
+      const text = typeof message?.content === "string" ? message.content : "";
+      if (message.role === "system") {
+        if (text) systemTexts.push(text);
+      } else {
+        contents.push({
+          role: message.role === "assistant" ? "model" : "user",
+          parts: [{ text }]
+        });
+      }
+    }
+    const body = {
+      contents,
+      generationConfig: {
+        temperature: options.temperature,
+        maxOutputTokens: options.maxCompletionTokens
+      }
+    };
+    if (systemTexts.length) body.systemInstruction = { parts: [{ text: systemTexts.join("\n\n") }] };
+    return {
+      url: `${base}/models/${encodeURIComponent(model)}:generateContent`,
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body
+    };
+  }
+
+  if (kind === "cloudflare_native") {
+    return {
+      url: `${base}/run/${encodeURIComponent(model)}`,
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
+      body: {
+        messages,
+        temperature: options.temperature,
+        max_tokens: options.maxCompletionTokens
+      }
+    };
+  }
+
+  return {
+    url: `${base}/chat/completions`,
+    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
+    body: {
+      model,
+      messages,
+      temperature: options.temperature,
+      max_completion_tokens: options.maxCompletionTokens
+    }
+  };
+}
+
+/** Normalizes a native response body to { content, usage }. */
+export function normalizeChatResponse(provider, data) {
+  const kind = providerKind(provider);
+
+  if (kind === "gemini_native") {
+    const parts = Array.isArray(data?.candidates?.[0]?.content?.parts)
+      ? data.candidates[0].content.parts
+      : [];
+    const content = parts
+      .map(part => (typeof part?.text === "string" ? part.text : ""))
+      .join("")
+      .trim();
+    const meta = data?.usageMetadata;
+    const usage = meta && Number.isFinite(meta.promptTokenCount)
+      ? {
+          prompt_tokens: meta.promptTokenCount,
+          completion_tokens: Number.isFinite(meta.candidatesTokenCount) ? meta.candidatesTokenCount : 0,
+          total_tokens: Number.isFinite(meta.totalTokenCount)
+            ? meta.totalTokenCount
+            : meta.promptTokenCount + (Number.isFinite(meta.candidatesTokenCount) ? meta.candidatesTokenCount : 0)
+        }
+      : null;
+    return { content, usage };
+  }
+
+  if (kind === "cloudflare_native") {
+    const result = data?.result;
+    const raw = typeof result?.response === "string"
+      ? result.response
+      : result?.choices?.[0]?.message?.content;
+    return {
+      content: typeof raw === "string" ? raw.trim() : "",
+      usage: data?.usage || result?.usage || null
+    };
+  }
+
+  const content = data?.choices?.[0]?.message?.content;
+  return { content: typeof content === "string" ? content.trim() : "", usage: data?.usage || null };
+}
+
+/**
+ * Cost class of one model — honest by construction: "free" requires an
+ * explicit signal (operator-flagged free_tier provider or OpenRouter's
+ * "<model>:free" convention); everything else is "unknown" (never a
+ * guessed price, and never silently treated as free).
+ */
+export function modelPriceClass(provider, model) {
+  if (provider?.free_tier === "free") return "free";
+  if (typeof model === "string" && /:free$/i.test(model)) return "free";
+  return "unknown";
+}
+
 /** One chat-completions call through a claimed credential. */
 export async function callProviderChat(env, credential, apiKey, messages, options) {
   const provider = await getProviderById(env, credential.provider_id);
@@ -1316,20 +1472,13 @@ export async function callProviderChat(env, credential, apiKey, messages, option
   }
 
   const startedAt = Date.now();
+  const request = buildChatRequest(provider, apiKey, model, messages, options);
   let response;
   try {
-    response = await fetchWithTimeout(`${provider.base_url.replace(/\/$/, "")}/chat/completions`, {
+    response = await fetchWithTimeout(request.url, {
       method: "POST",
-      headers: {
-        "Authorization": `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model,
-        messages,
-        temperature: options.temperature,
-        max_completion_tokens: options.maxCompletionTokens
-      })
+      headers: request.headers,
+      body: JSON.stringify(request.body)
     }, LIMITS.GROQ_TIMEOUT_MS);
   } catch (error) {
     throw Object.assign(
@@ -1364,10 +1513,10 @@ export async function callProviderChat(env, credential, apiKey, messages, option
     throw Object.assign(new Error("Invalid JSON response"), { kind: "provider_error" });
   }
 
-  const content = data?.choices?.[0]?.message?.content;
+  const { content, usage } = normalizeChatResponse(provider, data);
   return {
-    content: typeof content === "string" ? content.trim() : "",
-    usage: data?.usage || null,
+    content,
+    usage,
     latencyMs: Date.now() - startedAt,
     model
   };

@@ -1,5 +1,44 @@
 # Changelog
 
+## v9.2 — the six PARTIAL requirements, closed (2026-12-11)
+
+**858 automated checks** across nine suites (new: v9.2-tests, 84 checks;
+migration-tests 87 → 93). Every formerly-PARTIAL implementation item from
+the master audit is now implemented with dedicated tests:
+
+- **Provider-native adapters** (`src/gateway.js`): per-protocol request
+  builders and response normalizers — `gemini_native` (generateContent,
+  systemInstruction, usageMetadata mapping) and `cloudflare_native`
+  (Workers AI `/run/<model>`) beside the OpenAI-compatible default.
+  Provider `kind` is chosen at registration (dashboard).
+- **Cost-aware routing**: `preferFree` toggle (default ON, AI Routing
+  section) — same-priority keys with KNOWN-free models (operator-flagged
+  free_tier or OpenRouter `:free` ids) are preferred over cost-unknown
+  ones. `modelPriceClass` never guesses a price.
+- **Fact-checking pipeline** (`src/research.js`): every research report
+  (all modes) now gets a mechanical FACT CHECK block — each cited claim
+  is matched against its cited source's stored text and marked
+  SUPPORTED / PARTIAL / UNSUPPORTED / UNVERIFIABLE. No extra model
+  calls.
+- **Event-triggered automations**: `POST /events/<token>` webhook
+  (constant-time token check, fail-closed, 16 KB payload cap, never
+  echoes the token); `trigger_type='event'` plans with optional
+  `payloadEquals` filters; `inbound_events` audit table; idempotent
+  dispatch (client `eventId` retries never duplicate a run); `/events`
+  command. New `EVENTS_WEBHOOK_TOKEN` secret (optional).
+- **Browser form filling** (`src/hardening.js`): `/browser <url> then
+  type #sel <value> then click #sel then submit then extract` — validated
+  step lists (≤ 12) through the self-hosted renderer, SSRF-guarded, plus
+  the HIGH-risk approval-gated `browser_action` automation tool.
+- **Live verification**: `scripts/live-verify.mjs` — 11 post-deploy
+  checks (auth, health, D1, queue/DLQ, cron, Telegram, provider, OAuth,
+  integrations, dashboard auth, events) with exit 0/1/2 and no secrets
+  printed.
+- **Config**: `wrangler.toml` now carries the real D1 binding
+  (`personal-automation-db` / `814428cd-…`) instead of placeholders.
+- **Schema**: `schema-upgrades-v9.2.sql` (one-time `prefer_free_models`
+  column + `inbound_events` table); migration-tests cover v1→v9.2.
+
 ## v9.1 — unified action audit log (2026-12-11)
 
 **768 automated checks** across eight suites. Closes the audit gap

@@ -56,8 +56,27 @@ All checks below are enforced in code and covered by named test suites (768/768 
 | Severity | Finding | Disposition |
 |---|---|---|
 | Low | Groq key in `GROQ_API_KEY` env var bypasses D1 rotation (legacy path, still quota-tracked) | documented; dashboard-managed keys are the recommended path |
-| Low | Browser automation external service trust: SSRF guard applies, but the service itself must be trusted | documented in `docs/KNOWN_LIMITATIONS.md` |
+| Low | Browser automation external service trust: SSRF guard applies to every goto/extract target and the service URL itself, but the service must be trusted to block private IPs too (defense in depth, documented) | documented in `docs/KNOWN_LIMITATIONS.md` |
 | Info | Same-owner single-user design: no per-user data isolation needed (operator allowlist is the boundary) | by design |
 
-**Live checks still to run after deployment** (see `docs/OPERATIONS_RUNBOOK.md` §7): real
-webhook secret enforcement over the internet, Google consent screen, live key tests.
+## v9.2 additions (audited with the same rigour)
+
+- **Events webhook** (`POST /events/<token>`): token is a Worker secret (≥ 32 chars)
+  compared in constant time; the endpoint answers 401 when unconfigured (fail-closed),
+  405 on non-POST, 413 over 16 KB, 400 on bad JSON/missing event names; the token is
+  never echoed; payloads are stored truncated (≤ 5 keys, 200-char strings); dispatch is
+  idempotent per client `eventId`; every receipt is audited in `action_log` (ids and
+  counts only). 21 checks in `v9.2-tests.mjs`.
+- **Browser actions**: step grammar is a closed allowlist (goto/click/type/submit/
+  extract, ≤ 12 steps, selector ≤ 200 chars, value ≤ 500 chars); every goto URL passes
+  `assertSafeExternalUrl` (private/reserved IP blocking); the registry tool is HIGH
+  risk → router-excluded and approval-gated like `gmail_send`; the Worker never executes
+  a browser itself. 19 checks in `v9.2-tests.mjs`.
+- **Cost-aware routing** is operator-scoped (dashboard-only, audit-logged via
+  `credentialAudit`); price classes never guess — "unknown" stays unknown.
+- **Fact-check pipeline** is pure text processing over already-fetched, already
+  SSRF-guarded source data — no new network surface.
+
+**Live checks still to run after deployment** (see `docs/OPERATIONS_RUNBOOK.md` §7b):
+run `node scripts/live-verify.mjs` — 11 areas including the events endpoint's
+fail-closed behaviour and dashboard API auth enforcement over the real internet.

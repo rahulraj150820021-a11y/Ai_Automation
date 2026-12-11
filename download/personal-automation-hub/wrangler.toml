@@ -28,8 +28,8 @@ crons = ["*/5 * * * *"]
 
 [[d1_databases]]
 binding = "DB"
-database_name = "your-d1-database-name"
-database_id = "your-d1-database-id"
+database_name = "personal-automation-db"
+database_id = "814428cd-28e5-47e4-9b99-e1b351fa2d71"
 
 # Queue producer: the cron dispatcher enqueues execution messages.
 [[queues.producers]]
@@ -105,6 +105,12 @@ dead_letter_queue = "personal-automation-hub-jobs-dlq"
 # SEARXNG_URL = "https://your-searxng.example.com"   # meta-search, no key
 # SCREENSHOT_API_URL = "https://your-renderer.example.com/render"  # + secret:
 #   wrangler secret put SCREENSHOT_SHARED_SECRET   (>= 16 chars)
+
+# --- v9.2 event-triggered automations (optional) ---
+# Inbound event webhook: POST /events/<token>?event=<name> dispatches
+# approved plans with a matching event trigger. The token is a SECRET:
+#   wrangler secret put EVENTS_WEBHOOK_TOKEN   (>= 32 chars)
+# While unset, the endpoint answers 401 for every request (fail closed).
 
 # --- required for the dashboard API Key Manager (SECRET, not a var) ---
 #   wrangler secret put AI_CREDENTIAL_ENCRYPTION_KEY

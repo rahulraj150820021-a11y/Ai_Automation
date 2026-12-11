@@ -652,6 +652,7 @@ function routingForm(d){
     '<div class="row">' +
     '<div><label for="rotSwitch">Automatic rotation</label><select id="rotSwitch"><option value="on"' + (d.autoRotationEnabled ? " selected" : "") + '>ON</option><option value="off"' + (!d.autoRotationEnabled ? " selected" : "") + '>OFF</option></select></div>' +
     '<div><label for="rotStrategy">Strategy</label><select id="rotStrategy"><option value="priority-rr"' + (d.strategy === "priority-rr" ? " selected" : "") + '>Priority + round-robin</option><option value="strict-priority"' + (d.strategy === "strict-priority" ? " selected" : "") + '>Strict priority</option></select></div>' +
+    '<div><label for="rotCost">Prefer free models</label><select id="rotCost"><option value="on"' + (d.preferFree !== false ? " selected" : "") + '>ON</option><option value="off"' + (d.preferFree === false ? " selected" : "") + '>OFF</option></select></div>' +
     '<div><label for="softLimit">Daily soft token limit</label><input id="softLimit" type="number" min="1" placeholder="unlimited" value="' + esc(d.dailySoftTokenLimit || "") + '"></div>' +
     '<div><label for="hardLimit">Daily hard token limit</label><input id="hardLimit" type="number" min="1" placeholder="unlimited" value="' + esc(d.dailyHardTokenLimit || "") + '"></div>' +
     "</div>" +
@@ -892,6 +893,7 @@ function bindSection(){
     const result = await post("ai/routing", {
       autoRotationEnabled: document.getElementById("rotSwitch").value === "on",
       strategy: document.getElementById("rotStrategy").value,
+      preferFree: document.getElementById("rotCost").value === "on",
       dailySoftTokenLimit: soft ? Number(soft) : null,
       dailyHardTokenLimit: hard ? Number(hard) : null
     });

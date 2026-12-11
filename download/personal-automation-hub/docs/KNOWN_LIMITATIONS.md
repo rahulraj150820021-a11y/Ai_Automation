@@ -1,31 +1,37 @@
-# Known Limitations — v9.1
+# Known Limitations — v9.2
 
 Honest boundaries of the current implementation. None are defects; each is a scoped
 extension point. Statuses reference `docs/MASTER_PROJECT_AUDIT.md`.
 
-1. **Per-vendor AI adapters (PARTIAL).** Groq is native; Gemini / OpenRouter / Cloudflare
-   AI / HuggingFace connect through the OpenAI-compatible provider registry (`base_url`
-   + key). Vendor-specific quirks (non-standard error shapes, bespoke auth) are not
-   specially handled; standard OpenAI-compat behaviour is assumed.
-2. **Cost-aware routing (PARTIAL).** Routing is priority/quota/health-aware; there is no
-   per-token pricing table, so "cost" is expressed as key priority + free-tier flags.
-3. **Fact-checking (PARTIAL).** Research enforces inline `[n]` citations and persists
-   sources, but there is no independent claim-verification pipeline; the model's citation
-   discipline is prompt-enforced, not mechanically checked.
-4. **Event-triggered automations (PARTIAL).** Triggers are `once`/`schedule`; condition
-   steps run inside flows. There are no inbound-webhook or external-event triggers.
-5. **Parallel workflow branches (NOT IMPLEMENTED).** Plan execution is sequential with
+1. **Parallel workflow branches (NOT IMPLEMENTED).** Plan execution is sequential with
    condition expansion (`EXPANDED_STEP_LIMIT`); branches cannot run concurrently.
    Parallelism exists at the model level (`/compare`) and in monitoring fan-out.
-6. **Browser automation (PARTIAL).** `/browse` and `/screenshot` use a configured external
-   service: page extraction and screenshots, SSRF-guarded. No form filling or scripted
-   JS interaction. The external service itself is a trust boundary.
+2. **Event automation payload conditions are exact-match only.** `payloadEquals` compares
+   values for equality (≤ 5 keys); there are no comparison operators or JSONPath filters.
+3. **Fact-check is a consistency check, not a truth oracle.** The v9.2 pipeline mechanically
+   verifies that each cited claim's distinctive terms appear in the cited source's stored
+   text (title + excerpt). It cannot detect a claim that a source's *full* page supports
+   but its snippet does not, nor fabricated-but-plausible citations to real sources — the
+   report says exactly this.
+4. **Cost-aware routing knows free vs unknown, not prices.** A model is "free" only via an
+   explicit signal (operator-flagged provider or OpenRouter's `:free` id convention); every
+   other model is honestly "unknown cost" and never guessed. There is no per-token price
+   table or spend reporting in currency.
+5. **Native adapters cover two protocols.** `gemini_native` and `cloudflare_native` are
+   implemented beside the OpenAI-compatible default; other vendors' bespoke protocols
+   (Anthropic messages API, Cohere, etc.) still go through their OpenAI-compatible
+   endpoints where offered.
+6. **Browser automation needs the self-hosted renderer.** `/browser` runs validated step
+   lists (goto/click/type/submit/extract, ≤ 12 steps, SSRF-guarded) through the external
+   service; there is no scripted arbitrary JS execution by design, and the renderer itself
+   is a trust boundary that must block private IPs too. Cloudflare Workers provide no
+   persistent graphical browser, and the hub never pretends otherwise.
 7. **TTS (OPTIONAL).** Voice replies require a self-hosted TTS endpoint; transcription
    works without it (`VOICE.md`).
-8. **Single-operator design.** The hub is personal: one operator allowlist gates Telegram
-   and the dashboard. There is no multi-tenant data isolation (by design).
-9. **Legacy GROQ_API_KEY.** A Worker-secret Groq key works alongside dashboard-managed
-   keys but does not participate in D1 key rotation; dashboard-managed keys are the
-   recommended path.
-10. **Live verification pending.** All external integrations are mock-tested; the live
-    checks in `docs/OPERATIONS_RUNBOOK.md` §4–§7 are pending deployment credentials.
+8. **Single-operator design.** One operator allowlist gates Telegram and the dashboard;
+   no multi-tenant data isolation (by design).
+9. **Legacy GROQ_API_KEY.** A Worker-secret Groq key works alongside dashboard-managed keys
+   but does not participate in D1 key rotation; dashboard-managed keys are recommended.
+10. **Live verification pending.** All external integrations are mock-tested (858 checks);
+    the live checks (`scripts/live-verify.mjs`, 11 areas) are pending deployment
+    credentials.

@@ -11,7 +11,7 @@ import { LIMITS, cleanTelegramText, fetchWithTimeout, generateId, logError, logI
 } from "./core.js";
 import { createBackup, getNotificationPref, groqChat, raiseAlert, recordSecurityEvent, recordSystemEvent } from "./gateway.js";
 import { googleNativeFirst } from "./google.js";
-import { checkWebsiteMonitors, getEmergencyStop, refreshProviderQuotas } from "./hardening.js";
+import { checkWebsiteMonitors, fetchBrowserActionFromService, getEmergencyStop, refreshProviderQuotas, validateBrowserSteps } from "./hardening.js";
 import { adapterFunctionsConfigured, escapeLikePattern, getUserTimezone, saveKnowledgeDocument } from "./memory.js";
 import { processResearchMessage, runResearchPipeline } from "./research.js";
 import { sendChannelMessage, sendChannelMessageWithKeyboard, sendChannelRaw, telegramApi } from "./telegram.js";
@@ -340,6 +340,11 @@ export function describeSchedule(schedule) {
   const { kind, config, timezone } = schedule;
   const time = config.time || "";
   switch (kind) {
+    case "event":
+      return `when event "${config.event}" is received` +
+        (config.payloadEquals && Object.keys(config.payloadEquals).length
+          ? ` with ${Object.keys(config.payloadEquals).join(", ")} matching`
+          : "");
     case "once":
       return `once at ${config.runAt} (${timezone})`;
     case "daily":
@@ -388,6 +393,33 @@ export async function approvePlanByOwner(env, identity, planId) {
   }
 
   const trigger = JSON.parse(plan.trigger_config_json);
+  const eventTrigger = normalizeEventTrigger(trigger);
+
+  if (eventTrigger) {
+    // v9.2 event-triggered plan: no schedule row — it dispatches when
+    // the matching webhook event arrives (POST /events/<token>).
+    const now = nowIso();
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE automation_plans
+         SET status = 'approved', approval_token = NULL, updated_at = ?
+         WHERE id = ? AND status = 'awaiting_approval'`
+      ).bind(now, plan.id),
+      planEventStatement(env, plan.id, "approved", {}),
+      planEventStatement(env, plan.id, "event_trigger_activated", {
+        event: eventTrigger.event,
+        payloadEquals: eventTrigger.payloadEquals
+      })
+    ]);
+    return {
+      ok: true,
+      message:
+        `PLAN APPROVED\n\n` +
+        `"${plan.title}" is active.\n\n` +
+        `It runs when the event "${eventTrigger.event}" is received at /events/<token>.`
+    };
+  }
+
   const schedule = normalizeScheduleFromTrigger(trigger);
 
   if (!schedule || !isValidTimezone(schedule.timezone)) {
@@ -520,6 +552,257 @@ export function normalizeScheduleFromTrigger(trigger) {
     return { kind, timezone, config: { time: trigger.time, day: trigger.day } };
   }
   return null;
+}
+
+// ---------------------------------------------------------------------
+// Event-triggered automations (v9.2)
+// ---------------------------------------------------------------------
+
+const EVENT_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const EVENT_PAYLOAD_MAX_KEYS = 5;
+
+/**
+ * Normalizes an event trigger: { kind: "event", event, payloadEquals }.
+ * The event name is a short slug the operator chooses; payloadEquals is
+ * an optional exact-match filter on the inbound payload (max 5 keys,
+ * string values capped at 200 chars). Returns null for anything invalid.
+ */
+export function normalizeEventTrigger(trigger) {
+  if (!trigger || typeof trigger !== "object" || trigger.kind !== "event") return null;
+  const eventName = typeof trigger.event === "string" ? trigger.event.trim().toLowerCase() : "";
+  if (!EVENT_NAME_PATTERN.test(eventName)) return null;
+  let payloadEquals = {};
+  if (trigger.payloadEquals && typeof trigger.payloadEquals === "object" &&
+      !Array.isArray(trigger.payloadEquals)) {
+    payloadEquals = {};
+    for (const [key, value] of Object.entries(trigger.payloadEquals).slice(0, EVENT_PAYLOAD_MAX_KEYS)) {
+      if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") return null;
+      payloadEquals[String(key).slice(0, 40)] =
+        typeof value === "string" ? value.slice(0, 200) : value;
+    }
+  }
+  return { kind: "event", event: eventName, payloadEquals };
+}
+
+/** True when a payload satisfies an event trigger's payloadEquals filter. */
+export function payloadMatchesTrigger(payloadEquals, payload) {
+  const filter = payloadEquals && typeof payloadEquals === "object" ? payloadEquals : {};
+  if (!Object.keys(filter).length) return true;
+  if (!payload || typeof payload !== "object") return false;
+  return Object.entries(filter).every(
+    ([key, value]) => payload[key] === value
+  );
+}
+
+/** Constant-time string compare (webhook token check). */
+function constantTimeEqual(a, b) {
+  const left = typeof a === "string" ? a : "";
+  const right = typeof b === "string" ? b : "";
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let index = 0; index < left.length; index++) {
+    diff |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  }
+  return diff === 0;
+}
+
+/** Lists approved event-triggered plans for the /events command. */
+export async function listEventPlans(env) {
+  const rows = await env.DB.prepare(
+    `SELECT id, title, trigger_config_json FROM automation_plans
+     WHERE trigger_type = 'event' AND status IN ('awaiting_approval', 'approved')
+     ORDER BY updated_at DESC`
+  ).all();
+  return (rows.results || []).map(row => {
+    const trigger = safeJsonParse(row.trigger_config_json, {});
+    return { id: row.id, title: row.title, event: trigger.event, status: "active" };
+  });
+}
+
+/** /events — event-triggered plans, recent inbound events, and how to send one. */
+export async function handleEventsListCommand(env, chatId, identity) {
+  const plans = await listEventPlans(env).catch(() => []);
+  let recent = [];
+  try {
+    const rows = await env.DB.prepare(
+      `SELECT event_name, matched_plans, received_at FROM inbound_events
+       ORDER BY received_at DESC LIMIT 5`
+    ).all();
+    recent = rows.results || [];
+  } catch {
+    recent = [];
+  }
+
+  const planLines = plans.length
+    ? plans.map(plan => `• "${plan.title}" — event "${plan.event}"`).join("\n")
+    : "None yet. Ask for one in natural language (\"when the deploy-finished event arrives, notify me\") and approve it.";
+
+  const recentLines = recent.length
+    ? recent.map(event =>
+        `• ${event.event_name} — ${event.matched_plans} plan(s) dispatched at ${String(event.received_at).slice(0, 19)}Z`
+      ).join("\n")
+    : "No events received yet.";
+
+  return sendChannelMessage(env, identity, chatId,
+    "EVENT-TRIGGERED AUTOMATIONS\n\n" +
+    `Plans:\n${planLines}\n\n` +
+    `Recent events:\n${recentLines}\n\n` +
+    "Send events with: POST /events/<EVENTS_WEBHOOK_TOKEN>?event=<name>\n" +
+    "(the token is set with: wrangler secret put EVENTS_WEBHOOK_TOKEN)");
+}
+
+/**
+ * Inbound event webhook: POST /events/<token>?event=<name> with an
+ * optional JSON payload body. Records the event, dispatches every
+ * approved event-triggered plan whose name and payloadEquals filter
+ * match (idempotently — one run per event per plan), and returns a
+ * JSON response. Never echoes the token.
+ */
+export async function handleInboundEventRequest(request, env) {
+  if (request.method !== "POST") {
+    return new Response(JSON.stringify({ ok: false, error: "method_not_allowed" }), {
+      status: 405, headers: { "Content-Type": "application/json", Allow: "POST" }
+    });
+  }
+
+  const expected = typeof env.EVENTS_WEBHOOK_TOKEN === "string" ? env.EVENTS_WEBHOOK_TOKEN : "";
+  const token = decodeURIComponent(new URL(request.url).pathname.split("/").pop() || "");
+  if (expected.length < 32 || !constantTimeEqual(token, expected)) {
+    return new Response(JSON.stringify({ ok: false, error: "unauthorized" }), {
+      status: 401, headers: { "Content-Type": "application/json" }
+    });
+  }
+
+  let eventName = "";
+  const url = new URL(request.url);
+  eventName = String(url.searchParams.get("event") || "").trim().toLowerCase();
+  let payload = {};
+  let clientEventId = null;
+  const rawBody = await request.text().catch(() => "");
+  if (rawBody.length > LIMITS.EVENT_PAYLOAD_MAX_BYTES) {
+    return new Response(JSON.stringify({ ok: false, error: "payload_too_large" }), {
+      status: 413, headers: { "Content-Type": "application/json" }
+    });
+  }
+  if (rawBody) {
+    try {
+      const parsed = JSON.parse(rawBody);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        payload = parsed;
+        if (!eventName && typeof parsed.event === "string") {
+          eventName = parsed.event.trim().toLowerCase();
+        }
+        // Optional client event id: retried deliveries of the same event
+        // never duplicate a run (idempotency key event:<id>:<planId>).
+        if (typeof parsed.eventId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(parsed.eventId)) {
+          clientEventId = parsed.eventId;
+        }
+      }
+    } catch {
+      return new Response(JSON.stringify({ ok: false, error: "invalid_json" }), {
+        status: 400, headers: { "Content-Type": "application/json" }
+      });
+    }
+  }
+
+  if (!EVENT_NAME_PATTERN.test(eventName)) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        error: "missing_event_name",
+        hint: "POST /events/<token>?event=<name> or a JSON body with an \"event\" field"
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+
+  const dispatched = await dispatchInboundEvent(env, eventName, payload, clientEventId);
+  return new Response(JSON.stringify({ ok: true, event: eventName, dispatched }), {
+    status: 200, headers: { "Content-Type": "application/json" }
+  });
+}
+
+/**
+ * Records one inbound event and dispatches matching approved plans.
+ * Returns the number of plans dispatched. Each run uses the idempotency
+ * key event:<clientEventId|eventId>:<planId> — a retried webhook delivery
+ * that re-sends the same client event id never duplicates a run.
+ */
+export async function dispatchInboundEvent(env, eventName, payload, clientEventId) {
+  const eventId = generateId("evt");
+  const dedupeBase = typeof clientEventId === "string" && clientEventId.trim()
+    ? clientEventId.trim().slice(0, 64)
+    : eventId;
+  const receivedAt = nowIso();
+  const cappedPayload = {};
+  for (const [key, value] of Object.entries(payload || {}).slice(0, EVENT_PAYLOAD_MAX_KEYS)) {
+    cappedPayload[String(key).slice(0, 40)] =
+      typeof value === "string" ? value.slice(0, 200) : value;
+  }
+
+  let candidates = [];
+  try {
+    const rows = await env.DB.prepare(
+      `SELECT id, trigger_config_json FROM automation_plans
+       WHERE trigger_type = 'event' AND status = 'approved'`
+    ).all();
+    candidates = (rows.results || []).filter(row => {
+      const trigger = safeJsonParse(row.trigger_config_json, {});
+      return trigger.event === eventName &&
+        payloadMatchesTrigger(trigger.payloadEquals, cappedPayload);
+    });
+  } catch (error) {
+    logError("events.match", error, { eventName });
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO inbound_events (id, event_name, payload_json, matched_plans, received_at)
+     VALUES (?, ?, ?, ?, ?)`
+  ).bind(
+    eventId, eventName, JSON.stringify(cappedPayload), candidates.length, receivedAt
+  ).run().catch(error => logError("events.record", error, { eventName }));
+
+  for (const candidate of candidates) {
+    const executionId = generateId("run");
+    try {
+      const claim = await env.DB.prepare(
+        `INSERT INTO automation_execution_runs
+           (id, plan_id, platform, platform_user_id, chat_id,
+            idempotency_key, action_type, action_payload_json, status,
+            attempt_count, max_attempts, available_at, created_at, updated_at)
+         SELECT ?, p.id, p.platform, p.platform_user_id, p.chat_id, ?, 'chain',
+                p.actions_json, 'queued', 0, ?, ?, ?, ?
+         FROM automation_plans p
+         WHERE p.id = ? AND p.status = 'approved'
+           AND NOT EXISTS (
+             SELECT 1 FROM automation_execution_runs r
+             WHERE r.idempotency_key = ?
+           )`
+      ).bind(
+        executionId,
+        `event:${dedupeBase}:${candidate.id}`,
+        LIMITS.EXECUTION_MAX_ATTEMPTS,
+        receivedAt, receivedAt, receivedAt,
+        candidate.id,
+        `event:${dedupeBase}:${candidate.id}`
+      ).run();
+      if (claim?.meta?.changes !== 1) continue;
+
+      await recordExecutionEvent(env, executionId, "created", { eventId, eventName });
+      await recordExecutionEvent(env, executionId, "queued", {});
+      await planEventStatementSafe(env, candidate.id, "event_dispatched", { eventId, eventName });
+      await enqueueExecution(env, executionId);
+    } catch (error) {
+      if (/UNIQUE|constraint/i.test(String(error?.message))) continue;
+      logError("events.dispatch", error, { planId: candidate.id, eventName });
+    }
+  }
+
+  await recordActionLog(env, { platform: "webhook", platformUserId: "events" }, "event_received", eventName, true, {
+    eventId, dispatched: candidates.length
+  }).catch(() => {});
+
+  return candidates.length;
 }
 
 /**
@@ -703,7 +986,7 @@ export async function handleAutomationRequest(env, ctx, chatId, chatKey, userTex
           required_integrations_json, missing_info_json, risk_level,
           status, approval_token, approval_expires_at, notify_on_success,
           created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'schedule', ?, ?, '[]', '[]', ?, 'awaiting_approval', ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, 'awaiting_approval', ?, ?, ?, ?, ?)`
     ).bind(
       planId,
       identity.platform,
@@ -711,6 +994,7 @@ export async function handleAutomationRequest(env, ctx, chatId, chatKey, userTex
       String(chatId),
       plan.title,
       plan.description,
+      plan.trigger.kind === "event" ? "event" : "schedule",
       JSON.stringify(plan.trigger),
       JSON.stringify(plan.actions),
       plan.riskLevel,
@@ -727,7 +1011,7 @@ export async function handleAutomationRequest(env, ctx, chatId, chatKey, userTex
     "AUTOMATION PLAN\n\n" +
     `Title: ${plan.title}\n\n` +
     (plan.description ? `What it does: ${plan.description}\n\n` : "") +
-    `Schedule: ${describeSchedule({ kind: plan.trigger.kind, config: plan.trigger, timezone: plan.trigger.timezone })}\n\n` +
+    `${plan.trigger.kind === "event" ? "Trigger" : "Schedule"}: ${describeSchedule({ kind: plan.trigger.kind, config: plan.trigger, timezone: plan.trigger.timezone })}\n\n` +
     "Actions:\n" +
     plan.actions.map((action, index) => `${index + 1}. ${describeAction(action)}`).join("\n") +
     "\n\n" +
@@ -778,12 +1062,21 @@ export async function validatePlanDraft(draft, env, userTimezone) {
   const timezone = isValidTimezone(rawTimezone)
     ? rawTimezone
     : (isValidTimezone(userTimezone) ? userTimezone : null);
-  if (!timezone) errors.push("The timezone is missing or invalid (IANA names like Asia/Kolkata are required).");
 
   const trigger = { ...draft.trigger, timezone: rawTimezone || timezone };
-  const schedule = normalizeScheduleFromTrigger(trigger);
-  if (!schedule) {
-    errors.push("The schedule is invalid (unsupported kind, malformed time, or impossible date).");
+  // v9.2: an event trigger ({ kind:'event', event, payloadEquals }) needs
+  // no time or timezone — it fires when the matching webhook event arrives.
+  // Everything else is a time-based schedule.
+  const eventTrigger = normalizeEventTrigger(trigger);
+  let schedule = null;
+  if (!eventTrigger && !timezone) {
+    errors.push("The timezone is missing or invalid (IANA names like Asia/Kolkata are required).");
+  }
+  if (!eventTrigger) {
+    schedule = normalizeScheduleFromTrigger(trigger);
+    if (!schedule) {
+      errors.push("The schedule is invalid (unsupported kind, malformed time, or impossible date).");
+    }
   }
 
   const rawActions = Array.isArray(draft.actions) ? draft.actions : [];
@@ -835,14 +1128,16 @@ export async function validatePlanDraft(draft, env, userTimezone) {
     plan: {
       title,
       description,
-      trigger: {
-        kind: schedule.kind,
-        timezone: schedule.timezone,
-        time: schedule.config.time,
-        runAt: schedule.config.runAt,
-        days: schedule.config.days,
-        day: schedule.config.day
-      },
+      trigger: eventTrigger
+        ? { ...eventTrigger }
+        : {
+            kind: schedule.kind,
+            timezone: schedule.timezone,
+            time: schedule.config.time,
+            runAt: schedule.config.runAt,
+            days: schedule.config.days,
+            day: schedule.config.day
+          },
       actions,
       riskLevel,
       notifyOnSuccess: draft.notifyOnSuccess === true
@@ -865,6 +1160,8 @@ export function describeAction(action) {
       return `Search Google Drive for "${action.query}"`;
     case "google_apps_script_run":
       return `Run the registered Apps Script function "${action.function}"`;
+    case "browser_action":
+      return `Run ${action.steps?.length || 0} browser step(s) starting at ${action.steps?.[0]?.url || "(no url)"}`;
     default:
       return action.type;
   }
@@ -974,6 +1271,40 @@ export const ACTION_REGISTRY = {
         );
       }
       return { delivered: true };
+    }
+  },
+
+  // v9.2: scripted page interaction through the external renderer service.
+  // HIGH RISK — form submission is an external side effect, so this tool is
+  // excluded from the router's low/medium-risk tool list and, like
+  // gmail_send, only runs inside a plan whose exact steps were fixed at
+  // approval time. The Worker never runs a browser itself; the self-hosted
+  // renderer is the trust boundary (same contract as /screenshot).
+  browser_action: {
+    risk: "high",
+    timeoutMs: LIMITS.BROWSER_ACTION_TIMEOUT_MS || 45000,
+    validate(action) {
+      if (!Array.isArray(action.steps) || !action.steps.length) {
+        return { ok: false, error: "steps[] is required (e.g. [\"goto https://…\", \"type #user me@example.com\", \"submit\"])" };
+      }
+      const validation = validateBrowserSteps(action.steps);
+      if (!validation.ok) return { ok: false, error: validation.error };
+      return { ok: true, action: { type: "browser_action", steps: validation.steps } };
+    },
+    async run(env, ctx, action, execution) {
+      const result = await fetchBrowserActionFromService(env, action.steps);
+      if (!result.ok) {
+        const transient = result.error === "timeout" || result.error === "unreachable";
+        throw executionError(
+          `Browser action failed: ${result.error}`,
+          transient ? "transient" : "permanent"
+        );
+      }
+      return {
+        text: result.text,
+        finalUrl: result.finalUrl,
+        title: result.title
+      };
     }
   },
 
@@ -1402,7 +1733,8 @@ export const TOOL_CATALOG_META = {
   calendar_create: { name: "Create calendar event", category: "calendar" },
   sheets_append: { name: "Append row to Google Sheets", category: "spreadsheets" },
   docs_create: { name: "Create Google Doc", category: "documents" },
-  email_send: { name: "Send email (approval required)", category: "email" }
+  email_send: { name: "Send email (approval required)", category: "email" },
+  browser_action: { name: "Run browser steps on the renderer (approval required)", category: "browser" }
 };
 
 /** Tool catalog with live enablement state for /tools and the dashboard. */
@@ -2178,7 +2510,7 @@ export async function showPlanDetails(env, chatId, planId, identity) {
     `PLAN DETAILS\n\n` +
     `Title: ${plan.title}\n\n` +
     (plan.description ? `What it does: ${plan.description}\n\n` : "") +
-    `Schedule: ${describeSchedule({
+    `${trigger.kind === "event" ? "Trigger" : "Schedule"}: ${describeSchedule({
       kind: trigger.kind,
       config: trigger,
       timezone: trigger.timezone || schedule?.timezone || "?"

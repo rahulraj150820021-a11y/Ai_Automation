@@ -137,6 +137,144 @@ export function dedupeSources(sources) {
   return unique;
 }
 
+// ---------------------------------------------------------------------
+// Fact-checking pipeline (v9.2)
+// ---------------------------------------------------------------------
+
+const FACT_CHECK = Object.freeze({
+  MAX_CLAIMS: 20,          // bounded work per report
+  MIN_CLAIM_CHARS: 25,      // shorter sentences are not claims
+  TERM_MIN_LENGTH: 4,       // distinctive term = 4+ chars, not a stopword
+  SUPPORTED_RATIO: 0.6,      // >= 60% term overlap → SUPPORTED
+  PARTIAL_RATIO: 0.25       // >= 25% term overlap → PARTIAL
+});
+
+const FACT_CHECK_STOPWORDS = new Set([
+  "about", "above", "after", "again", "against", "along", "also", "among",
+  "because", "been", "before", "being", "below", "between", "both", "cannot",
+  "could", "does", "down", "during", "could", "either", "every",
+  "first", "found", "from", "further", "gives", "have", "here", "into",
+  "just", "know", "least", "like", "made", "many", "more", "more", "most",
+  "much", "must", "near", "next", "only", "over", "same",
+  "should", "since", "some", "such", "than", "that", "their", "there",
+  "these", "they", "this", "through", "under", "until", "very",
+  "when", "where", "which", "while", "will", "will", "with", "would",
+  "your", "them", "then", "were", "what", "when", "whose", "does",
+  "have", "having", "also", "however", "there", "these"
+]);
+
+/** Sentences that cite at least one source, in report order. */
+export function extractReportClaims(report) {
+  const sentences = String(report || "")
+    .replace(/\s+/g, " ")
+    .split(/(?<=[.!?])\s+/)
+    .map(sentence => sentence.trim())
+    .filter(Boolean);
+  const claims = [];
+  for (const sentence of sentences) {
+    const citations = [...sentence.matchAll(/\[(\d{1,2})\]/g)]
+      .map(match => Number(match[1]))
+      .filter(number => Number.isInteger(number) && number >= 1);
+    if (!citations.length || sentence.length < FACT_CHECK.MIN_CLAIM_CHARS) continue;
+    claims.push({
+      text: sentence.slice(0, 500),
+      citations: [...new Set(citations)].slice(0, 5)
+    });
+    if (claims.length >= FACT_CHECK.MAX_CLAIMS) break;
+  }
+  return claims;
+}
+
+/** Distinctive terms: 4+ char non-stopword tokens, deduplicated. */
+export function distinctiveTerms(text) {
+  const words = String(text || "").toLowerCase().split(/[^a-z0-9]+/);
+  return [...new Set(
+    words.filter(word =>
+      word.length >= FACT_CHECK.TERM_MIN_LENGTH && !FACT_CHECK_STOPWORDS.has(word))
+  )];
+}
+
+/**
+ * Mechanical claim verification: every cited claim is compared against the
+ * stored text (title + snippet) of exactly the sources it cites. No model
+ * calls, no quota — pure text matching. A claim is SUPPORTED when >= 60%
+ * of its distinctive terms appear in the cited sources' text, PARTIAL at
+ * >= 25%, otherwise UNSUPPORTED. Claims citing no stored source are
+ * UNVERIFIABLE. This is a consistency check against the cited material — not
+ * a truth oracle; and it report says exactly that.
+ */
+export function verifyReportClaims(report, sources) {
+  const sourceList = Array.isArray(sources) ? sources : [];
+  const results = extractReportClaims(report).map(claim => {
+    const citedTexts = claim.citations
+      .map(number => sourceList[number - 1])
+      .filter(Boolean)
+      .map(source => `${source.title || ""} ${source.snippet || ""}`)
+      .join(" ");
+    if (!citedTexts.length) {
+      return {
+        claim: claim.text,
+        verdict: "UNVERIFIABLE",
+        reason: "cites no stored source"
+      };
+    }
+    const claimTerms = distinctiveTerms(claim.text);
+    if (!claimTerms.length) {
+      return { claim: claim.text, verdict: "UNVERIFIABLE", reason: "no distinctive terms" };
+    }
+    const sourceTerms = new Set(distinctiveTerms(citedTexts));
+    const matched = claimTerms.filter(term => sourceTerms.has(term));
+    const ratio = claimTerms.length ? matched.length / claimTerms.length : 0;
+    return {
+      claim: claim.text,
+      verdict:
+        ratio >= FACT_CHECK.SUPPORTED_RATIO ? "SUPPORTED"
+          : ratio >= FACT_CHECK.PARTIAL_RATIO ? "PARTIAL"
+        : "UNSUPPORTED",
+      matchedTerms: matched.length,
+      totalTerms: claimTerms.length
+    };
+  });
+  return {
+    results,
+    summary: {
+      total: results.length,
+      supported: results.filter(r => r.verdict === "SUPPORTED").length,
+      partial: results.filter(r => r.verdict === "PARTIAL").length,
+      unsupported: results.filter(r => r.verdict === "UNSUPPORTED").length,
+      unverifiable: results.filter(r => r.verdict === "UNVERIFIABLE").length
+    }
+  };
+}
+
+/** The FACT CHECK block appended to a audited report. */
+export function factCheckBlock(verification) {
+  if (!verification || !verification.summary.total) return "";
+  const { summary, results } = verification;
+  return (
+    "\n\nFACT CHECK — mechanical, source-text match\n" +
+    `${summary.supported} supported / ${summary.partial} partial / ` +
+    `${summary.unsupported} unsupported / ${summary.unverifiable} unverifiable of ${summary.total} cited claims.\n` +
+    "Each claim was compared with the stored text (title + excerpt) of exactly the sources it cites. " +
+    "Unsupported means the cited source's stored text does not contain the claim's terms — read the source before relying on that claim.\n\n" +
+    results
+      .slice(0, FACT_CHECK.MAX_CLAIMS)
+      .map((result, index) =>
+        `${index + 1}. ${result.verdict}` +
+        (result.matchedTerms !== undefined ? ` (${result.matchedTerms}/${result.totalTerms} terms)` : "") +
+        ` — ${result.claim.slice(0, 160)}`
+      )
+      .join("\n")
+  );
+}
+
+/** Appends the fact-check block to a report (used by every research mode). */
+export function withFactCheck(report, sources) {
+  const verification = verifyReportClaims(report, sources);
+  if (!verification.summary.total) return report;
+  return report + factCheckBlock(verification);
+}
+
 /**
  * Phase 14 multi-agent research pipeline, bounded to
  * LIMITS.AGENT_MAX_MODEL_CALLS model calls:
@@ -209,6 +347,8 @@ export async function runResearchPipeline(env, identity, topic, mode = "fast") {
     const multi = await multiModelResearch(env, identity, trimmedTopic, researchMode, sources, providerUsage);
     if (!multi.ok) return multi;
 
+    // v9.2 fact-check applies to every mode's report.
+    const multiReport = withFactCheck(String(multi.report || ""), sources);
     const multiReportId = generateId("res");
     await env.DB.prepare(
       `INSERT INTO research_reports
@@ -221,7 +361,7 @@ export async function runResearchPipeline(env, identity, topic, mode = "fast") {
       JSON.stringify(sources.map(source => ({
         title: source.title, url: source.url, published: source.published
       }))),
-      multi.report, nowIso(), researchMode,
+      multiReport, nowIso(), researchMode,
       JSON.stringify((multi.modelsOutput || []).map(output => ({
         model: output.model, providerId: output.providerId
       })))
@@ -235,7 +375,7 @@ export async function runResearchPipeline(env, identity, topic, mode = "fast") {
     });
     return {
       ok: true,
-      report: multi.report,
+      report: multiReport,
       reportId: multiReportId,
       sourceCount: sources.length,
       providersUsed: [...new Set([...providersUsed, ...providerUsage.map(entry => entry.providerId)])],
@@ -276,7 +416,10 @@ export async function runResearchPipeline(env, identity, topic, mode = "fast") {
     }
   ], { temperature: 0.2, maxCompletionTokens: 1200, purpose: "agent_synthesis" });
 
-  const trimmedReport = String(report || "").trim().slice(0, LIMITS.RESEARCH_REPORT_MAX_CHARS);
+  const baseReport = String(report || "").trim().slice(0, LIMITS.RESEARCH_REPORT_MAX_CHARS);
+  // v9.2 fact-check: mechanically verify cited claims against the
+  // cited sources' stored text and append the verdict block.
+  const trimmedReport = withFactCheck(baseReport, sources);
 
   // Persist the report + sources (traceability), and index it in the
   // personal knowledge base.

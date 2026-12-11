@@ -37,18 +37,18 @@ import {
   MEMORY_DISCIPLINE, validateMemoryValue
 } from "./src/context-window.js";
 import { detectIntent, generateDataReport, isTtsConfigured } from "./src/agent.js";
-import { ACTION_REGISTRY, TOOL_CATALOG_META, describeSchedule, executionError, extractJsonObject, handleQueueBatch, isAdapterEnabled, isValidTimezone, localFields, localToUtcMs, nextScheduleOccurrence, normalizeScheduleFromTrigger, plannerSystemPrompt, processQueueMessage, scheduledHandler, validatePlanDraft } from "./src/automation.js";
+import { ACTION_REGISTRY, TOOL_CATALOG_META, describeSchedule, executionError, extractJsonObject, handleEventsListCommand, handleInboundEventRequest, handleQueueBatch, isAdapterEnabled, isValidTimezone, localFields, localToUtcMs, nextScheduleOccurrence, normalizeEventTrigger, normalizeScheduleFromTrigger, payloadMatchesTrigger, plannerSystemPrompt, processQueueMessage, scheduledHandler, validatePlanDraft, listEventPlans, dispatchInboundEvent } from "./src/automation.js";
 import { buildAgentActivity } from "./src/commands.js";
 import { GROQ_MODEL_PATTERN, LIMITS, REQUIRED_IDEMPOTENCY_TABLES, REQUIRED_INDEXES, REQUIRED_MEMORY_TABLES, REQUIRED_SECRETS, REQUIRED_TABLES, REQUIRED_V4_TABLES, logError, nowIso, recordActionLog, pruneActionLog } from "./src/core.js";
 import { handleDashboardRequest } from "./src/dashboard.js";
 import { chunkDocumentText, extractFileText, extractPdfText, inflateRaw, parseZip } from "./src/files-engine.js";
-import { addCredential, decryptSecret, deleteCredential, encryptSecret, getRoutingConfig, isEncryptionConfigured, isFreeOnlyStrict, isOperator, keyTestResultLabel, maskApiKey, parseOperatorIds, previewNextCredential, raiseAlert, resolveGroqModel, resolveVisionModel, selectCredential, setCredentialStatus, testCredential } from "./src/gateway.js";
+import { addCredential, buildChatRequest, callProviderChat, decryptSecret, deleteCredential, encryptSecret, getRoutingConfig, isEncryptionConfigured, isFreeOnlyStrict, isOperator, keyTestResultLabel, maskApiKey, modelPriceClass, normalizeChatResponse, parseOperatorIds, previewNextCredential, providerKind, raiseAlert, resolveGroqModel, resolveVisionModel, SELECTABLE_PROVIDER_KINDS, selectCredential, setCredentialStatus, testCredential, updateRoutingConfig } from "./src/gateway.js";
 import { GOOGLE_TOOL_ACTIONS, GOOGLE_TOOL_DEFS, GOOGLE_TOOL_SETUP_HINT, disconnectGoogleAccount, googleApiCall, googleConnectionHealth, handleGoogleOAuthCallback, listGoogleAccounts, resolveGoogleAccount, startGoogleOAuth, tryGoogleNative } from "./src/google.js";
-import { PROVIDER_QUOTA, assertSafeExternalUrl, getEmergencyStop, refreshProviderQuotas, searxngSearch, fetchScreenshotFromService
+import { PROVIDER_QUOTA, assertSafeExternalUrl, getEmergencyStop, refreshProviderQuotas, searxngSearch, fetchScreenshotFromService, BROWSER_ACTION_LIMITS, fetchBrowserActionFromService, handleBrowserCommand, validateBrowserSteps
 } from "./src/hardening.js";
 import { INTEGRATION_TOOL_DEFS, addIntegration, checkIntegrationHealth, deleteIntegration, fetchWeather, integrationCredentials, listIntegrations } from "./src/integrations.js";
 import { extractKnowledgeGraph } from "./src/memory.js";
-import { researchProviders, runResearchPipeline } from "./src/research.js";
+import { extractReportClaims, distinctiveTerms, factCheckBlock, researchProviders, runResearchPipeline, verifyReportClaims, withFactCheck } from "./src/research.js";
 import { handleTelegram, handleWhatsAppWebhook, isWhatsAppEnabled } from "./src/telegram.js";
 
 // =====================================================================
@@ -84,6 +84,13 @@ export default {
     // WhatsApp Business Cloud API webhook (404 until configured).
     if (url.pathname === "/whatsapp") {
       return handleWhatsAppWebhook(request, env, ctx);
+    }
+
+    // External event webhook (v9.2): POST /events/<token>?event=<name>
+    // dispatches approved event-triggered plans. Token-authenticated,
+    // constant-time compared, payload-capped; never echoes the token.
+    if (url.pathname.startsWith("/events/")) {
+      return handleInboundEventRequest(request, env);
     }
 
     // Google OAuth callback (single-use state is the proof; no session).
@@ -545,5 +552,31 @@ export const TEST_EXPORTS = {
   chunkDocumentText,
   parseZip,
   inflateRaw,
-  extractPdfText
+  extractPdfText,
+  // V9.2 — provider-native adapters + cost routing
+  providerKind,
+  buildChatRequest,
+  normalizeChatResponse,
+  modelPriceClass,
+  SELECTABLE_PROVIDER_KINDS,
+  callProviderChat,
+  updateRoutingConfig,
+  // V9.2 — fact-checking pipeline
+  extractReportClaims,
+  distinctiveTerms,
+  verifyReportClaims,
+  factCheckBlock,
+  withFactCheck,
+  // V9.2 — event-triggered automations
+  normalizeEventTrigger,
+  payloadMatchesTrigger,
+  listEventPlans,
+  handleInboundEventRequest,
+  dispatchInboundEvent,
+  handleEventsListCommand,
+  // V9.2 — browser actions
+  validateBrowserSteps,
+  fetchBrowserActionFromService,
+  handleBrowserCommand,
+  BROWSER_ACTION_LIMITS
 };

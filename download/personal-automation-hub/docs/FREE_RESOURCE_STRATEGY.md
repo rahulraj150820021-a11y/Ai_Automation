@@ -22,13 +22,20 @@ platform is in `FREE_TIER_LIMITS.md`; this document is the strategy.
    run inside the Worker; no external parsing service.
 2. **Rotate before you pay** — multiple dashboard-managed keys per provider; the router
    rotates on quota signals and prefers lower-priority keys for cheap purposes.
-3. **Cap every model call** — purpose-specific `maxCompletionTokens`; router decisions
+3. **Cost-aware key preference (v9.2)** — with `preferFree` ON (default, dashboard AI
+   Routing), same-priority keys whose model is KNOWN free (operator-flagged provider or
+   OpenRouter `:free` id) are tried before cost-unknown ones. `modelPriceClass` never
+   guesses: an unpriced model stays "unknown" and is simply not preferred.
+4. **Cap every model call** — purpose-specific `maxCompletionTokens`; router decisions
    are tiny; research synthesis is capped; conversation context is windowed (16 recent
    messages, max 8 memories) so prompt size stays flat.
-4. **Never pay for silence** — honest "no sources found" / "not configured" replies
+5. **Never pay for silence** — honest "no sources found" / "not configured" replies
    instead of retry loops; zero-result searches do not trigger retries.
-5. **Bounded storage** — every append-only table has a pruner (chat windows, audit log,
-   events/metrics/backups via probabilistic cleanup).
+6. **Verification without model spend (v9.2)** — the fact-check pipeline is mechanical
+   text matching (no extra model calls), so trust improves at ₹0.
+7. **Bounded storage** — every append-only table has a pruner (chat windows, audit log,
+   events/metrics/backups via probabilistic cleanup; inbound_events is capped by the
+   same routine care — query it with the event_name index when reviewing).
 
 ## Low-cost fallback (optional, config-only)
 
@@ -40,5 +47,5 @@ platform is in `FREE_TIER_LIMITS.md`; this document is the strategy.
 ## What is deliberately NOT done
 
 - No scraping around provider limits, no assumption that free services are unlimited.
-- No per-token price table in routing (priority/quota-aware only) — see
-  `docs/KNOWN_LIMITATIONS.md`.
+- No per-token price table in a currency — "cost" is expressed as free (explicit
+  signals only) vs unknown, never a guessed number — see `docs/KNOWN_LIMITATIONS.md`.
