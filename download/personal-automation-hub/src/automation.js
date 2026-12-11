@@ -7,7 +7,8 @@
 import { sweepStaleChatWindows } from "./context-window.js";
 import { MANAGEMENT_SHOW_PATTERN, generateDataReport, handleAiMessage, runProactiveScan } from "./agent.js";
 import { ensureBotCommands } from "./commands.js";
-import { LIMITS, cleanTelegramText, fetchWithTimeout, generateId, logError, logInfo, nowIso, randomHex, sleep } from "./core.js";
+import { LIMITS, cleanTelegramText, fetchWithTimeout, generateId, logError, logInfo, nowIso, randomHex, sleep, recordActionLog, pruneActionLog
+} from "./core.js";
 import { createBackup, getNotificationPref, groqChat, raiseAlert, recordSecurityEvent, recordSystemEvent } from "./gateway.js";
 import { googleNativeFirst } from "./google.js";
 import { checkWebsiteMonitors, getEmergencyStop, refreshProviderQuotas } from "./hardening.js";
@@ -1372,6 +1373,9 @@ export const ACTION_REGISTRY = {
         subject: action.subject,
         body: action.body
       });
+      // v9.1 audit: recipient + message id only — never the body.
+      await recordActionLog(env, execution?.identity, "email_send", action.to, true,
+        { messageId: result.messageId || null, via: "adapter" });
       return { sent: true, messageId: result.messageId || null };
     }
   }
@@ -1601,6 +1605,11 @@ export async function processExecuteMessage(env, message) {
       stepResults.push({ index, type: action.type, ok: true, data: stepResult });
       execution.previousSteps.push({ data: stepResult });
 
+      // v9.1 unified audit: the action type and its target (an email
+      // recipient, a topic) — never the payload.
+      await recordActionLog(env, execution?.identity, `plan:${action.type}`,
+        action.to || action.topic || action.query || action.location || null,
+        true, { planId: plan.id, executionId });
       await recordExecutionEvent(env, executionId, "step_succeeded", {
         index,
         type: action.type
@@ -1608,6 +1617,8 @@ export async function processExecuteMessage(env, message) {
     }
 
     await finishRun(env, run, "succeeded", { steps: stepResults }, null);
+    await recordActionLog(env, execution?.identity, "plan_run", plan.id, true,
+      { executionId, steps: stepResults.length });
     await recordExecutionEvent(env, executionId, "succeeded", {
       steps: stepResults.length,
       attempts: run.attempt_count + 1
@@ -1621,6 +1632,11 @@ export async function processExecuteMessage(env, message) {
     const permanent = error.kind === "permanent";
     const attempts = run.attempt_count + 1;
     const exhausted = attempts >= run.max_attempts;
+
+    // v9.1 audit: the failure is recorded (with the error class only,
+    // never the payload); retries are visible as later rows.
+    await recordActionLog(env, execution?.identity, "plan_run", plan.id, false,
+      { executionId, error: String(error.message || error).slice(0, 160), retriable: !permanent });
 
     if (!permanent && !exhausted) {
       // Transient failure: retry with exponential backoff + jitter. The
@@ -1761,6 +1777,13 @@ export async function scheduledHandler(event, env) {
     }
   } catch (error) {
     logError("window.sweep.scheduler", error);
+  }
+
+  // v9.1: bounded audit trail — actions older than 90 days are pruned.
+  try {
+    await pruneActionLog(env);
+  } catch (error) {
+    logError("action_log.prune", error);
   }
   // Bot command menu registration (idempotent, at most daily).
   await ensureBotCommands(env);

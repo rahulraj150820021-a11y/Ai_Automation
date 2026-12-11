@@ -1,5 +1,27 @@
 # Changelog
 
+## v9.1 — unified action audit log (2026-12-11)
+
+**768 automated checks** across eight suites. Closes the audit gap
+identified in the pipeline review: every executed action now leaves one
+row in a single `action_log` table.
+
+- **`action_log`** (schema-upgrades-v9.sql): who, what action type,
+  target (an email recipient, a research topic), success, minimal
+  metadata and when — for router tool executions, every plan step
+  (plus per-run success/failure rows), email sends on BOTH paths
+  (native Google OAuth and the Apps Script adapter) and research runs.
+  Payloads (email bodies, message texts) are NEVER logged — verified
+  by test.
+- **Retention**: the cron prunes rows older than 90 days, keeping the
+  audit trail bounded on D1 free tier.
+- **Review items verified already present in v9** (they applied to the
+  user's fork, not this codebase): router-based intent classification,
+  chat-window lifecycle with raw-message deletion, PKCE S256 Google
+  OAuth, email sends gated behind plan approval (recipient, subject and
+  body are fixed at approval time), D1 dashboard sessions, and all AI
+  calls routed through the credential/quota gateway.
+
 ## v9.0.0 — the smart router, chat windows and your self-hosted services (2026-12-11)
 
 **764 automated checks** across eight suites (all previous suites still

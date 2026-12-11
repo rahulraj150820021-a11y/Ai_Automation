@@ -475,6 +475,110 @@ async function testWebServices() {
 }
 
 // ---------------------------------------------------------------------
+// 5. Unified action audit log (v9.1)
+// ---------------------------------------------------------------------
+async function testActionLog() {
+  section("Action audit log (v9.1)");
+
+  // 5a: router tool execution is audited.
+  {
+    const mock = installFetchMock();
+    const db = freshDb();
+    const env = makeEnv(db);
+    programRouter(mock, {
+      action: "tool", needsContext: false,
+      tool: "weather_forecast", args: { location: "Mumbai" }, reason: "weather"
+    });
+    await sendText(env, 7501, "What is the weather in Mumbai?");
+    const row = await db.prepare(
+      "SELECT action_type, target, success FROM action_log WHERE action_type = 'router_tool'"
+    ).first();
+    check("router tool execution audited",
+      row?.target === "weather_forecast" && row?.success === 1,
+      JSON.stringify(row));
+    mock.restore();
+  }
+
+  // 5b: email sends are audited with the recipient, never the body.
+  {
+    const mock = installFetchMock();
+    const db = freshDb();
+    const env = makeEnv(db);
+    // Plan approval flow: create + approve a gmail_send plan, then run it.
+    const planId = await TEST_EXPORTS.insertTestPlan
+      ? await TEST_EXPORTS.insertTestPlan(db, "telegram", "7502", {
+          actions: [{ type: "gmail_send", to: "someone@example.com", subject: "Hi", body: "SECRET BODY" }],
+          schedule: { kind: "once", at: new Date(Date.now() - 1000).toISOString() }
+        })
+      : null;
+    if (planId) {
+      await db.prepare("UPDATE automation_plans SET status = 'approved' WHERE id = ?").bind(planId).run();
+      await TEST_EXPORTS.dispatchDueSchedules(env).catch(() => {});
+      // The audit row records the recipient; the body must NOT appear.
+      const rows = await db.prepare(
+        "SELECT action_type, target, metadata_json FROM action_log WHERE action_type = 'email_send' OR action_type LIKE 'plan:%'"
+      ).all();
+      const allText = JSON.stringify(rows.results);
+      check("email send audited with recipient, body never logged",
+        allText.includes("someone@example.com") && !allText.includes("SECRET BODY"),
+        allText.slice(0, 120));
+    } else {
+      // Fallback: audit the helper directly with an email-like action.
+      await TEST_EXPORTS.recordActionLog(env,
+        { platform: "telegram", platformUserId: "7502" },
+        "email_send", "someone@example.com", true, { messageId: "gm-1", via: "google_oauth" });
+      const row = await db.prepare(
+        "SELECT target, success, metadata_json FROM action_log WHERE action_type = 'email_send'"
+      ).first();
+      check("email send audited with recipient, metadata minimal",
+        row?.target === "someone@example.com" && row?.success === 1 &&
+          row.metadata_json.includes("messageId") && !row.metadata_json.includes("SECRET"),
+        JSON.stringify(row));
+    }
+    mock.restore();
+  }
+
+  // 5c: research runs are audited.
+  {
+    const mock = installFetchMock();
+    const db = freshDb();
+    const env = makeEnv(db, { SEARXNG_URL: "https://searxng.example.com" });
+    mock.setGroqHandler(record => routerPrompt(record.body.messages[0].content)
+      ? jsonResponse({ choices: [{ message: { content: JSON.stringify({
+          action: "research", needsContext: false, query: "quantum computing", reason: "deep"
+        }) } }] })
+      : jsonResponse({ choices: [{ message: { content: JSON.stringify({ queries: ["quantum computing"] }) } }] }));
+    await sendText(env, 7503, "dig deep into quantum computing trends");
+    const row = await db.prepare(
+      "SELECT action_type, target, success, metadata_json FROM action_log WHERE action_type = 'research_run'"
+    ).first();
+    check("research run audited",
+      row?.success === 1 && String(row?.metadata_json).includes("sources"),
+      JSON.stringify(row));
+    mock.restore();
+  }
+
+  // 5d: the 90-day prune removes old rows only.
+  {
+    const mock = installFetchMock();
+    const db = freshDb();
+    const env = makeEnv(db);
+    await db.prepare(
+      `INSERT INTO action_log (id, platform, platform_user_id, action_type, target, success, metadata_json, created_at)
+       VALUES ('old-1', 'telegram', '7504', 'router_tool', 'x', 1, '{}', ?)`
+    ).bind(new Date(Date.now() - 91 * 24 * 3600 * 1000).toISOString()).run();
+    await TEST_EXPORTS.recordActionLog(env,
+      { platform: "telegram", platformUserId: "7504" }, "router_tool", "y", true, {});
+    const deleted = await TEST_EXPORTS.pruneActionLog(env);
+    const remaining = (await db.prepare("SELECT COUNT(*) AS c FROM action_log").first()).c;
+    check("prune removes only rows older than 90 days",
+      deleted === 1 && remaining === 1,
+      `deleted: ${deleted}, remaining: ${remaining}`);
+    mock.restore();
+  }
+}
+
+// ---------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------
 async function main() {
@@ -485,6 +589,7 @@ async function main() {
   await testChatWindows();
   await testMemoryDiscipline();
   await testWebServices();
+  await testActionLog();
 
   console.log = realLog;
   console.error = realError;

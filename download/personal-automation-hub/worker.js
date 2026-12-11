@@ -39,7 +39,7 @@ import {
 import { detectIntent, generateDataReport, isTtsConfigured } from "./src/agent.js";
 import { ACTION_REGISTRY, TOOL_CATALOG_META, describeSchedule, executionError, extractJsonObject, handleQueueBatch, isAdapterEnabled, isValidTimezone, localFields, localToUtcMs, nextScheduleOccurrence, normalizeScheduleFromTrigger, plannerSystemPrompt, processQueueMessage, scheduledHandler, validatePlanDraft } from "./src/automation.js";
 import { buildAgentActivity } from "./src/commands.js";
-import { GROQ_MODEL_PATTERN, LIMITS, REQUIRED_IDEMPOTENCY_TABLES, REQUIRED_INDEXES, REQUIRED_MEMORY_TABLES, REQUIRED_SECRETS, REQUIRED_TABLES, REQUIRED_V4_TABLES, logError, nowIso } from "./src/core.js";
+import { GROQ_MODEL_PATTERN, LIMITS, REQUIRED_IDEMPOTENCY_TABLES, REQUIRED_INDEXES, REQUIRED_MEMORY_TABLES, REQUIRED_SECRETS, REQUIRED_TABLES, REQUIRED_V4_TABLES, logError, nowIso, recordActionLog, pruneActionLog } from "./src/core.js";
 import { handleDashboardRequest } from "./src/dashboard.js";
 import { chunkDocumentText, extractFileText, extractPdfText, inflateRaw, parseZip } from "./src/files-engine.js";
 import { addCredential, decryptSecret, deleteCredential, encryptSecret, getRoutingConfig, isEncryptionConfigured, isFreeOnlyStrict, isOperator, keyTestResultLabel, maskApiKey, parseOperatorIds, previewNextCredential, raiseAlert, resolveGroqModel, resolveVisionModel, selectCredential, setCredentialStatus, testCredential } from "./src/gateway.js";
@@ -530,6 +530,8 @@ export const TEST_EXPORTS = {
   sweepStaleChatWindows,
   MEMORY_DISCIPLINE,
   validateMemoryValue,
+  recordActionLog,
+  pruneActionLog,
   searxngSearch,
   fetchScreenshotFromService,
   // V7 — production hardening

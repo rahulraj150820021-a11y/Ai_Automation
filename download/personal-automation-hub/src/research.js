@@ -6,7 +6,8 @@
 
 import { searxngSearch } from "./hardening.js";
 import { executionError, extractJsonObject, safeJsonParse } from "./automation.js";
-import { AI_UNAVAILABLE_MESSAGE, LIMITS, fetchWithTimeout, generateId, logError, logInfo, nowIso } from "./core.js";
+import { AI_UNAVAILABLE_MESSAGE, LIMITS, fetchWithTimeout, generateId, logError, logInfo, nowIso, recordActionLog
+} from "./core.js";
 import { groqChat } from "./gateway.js";
 import { RESEARCH_MODES, multiModelResearch } from "./hardening.js";
 import { extractKnowledgeGraph, saveKnowledgeDocument, scoreResearchSource, tokenizeQuery } from "./memory.js";
@@ -226,6 +227,12 @@ export async function runResearchPipeline(env, identity, topic, mode = "fast") {
       })))
     ).run().catch(() => {});
 
+    // v9.1 unified audit for multi-model research runs.
+    await recordActionLog(env, identity, "research_run", trimmedTopic, true, {
+      reportId: multiReportId,
+      providers: [...new Set([...providersUsed, ...providerUsage.map(entry => entry.providerId)])].join(","),
+      sources: sources.length, mode: researchMode
+    });
     return {
       ok: true,
       report: multi.report,
@@ -289,6 +296,10 @@ export async function runResearchPipeline(env, identity, topic, mode = "fast") {
     trimmedReport, nowIso()
   ).run();
 
+  // v9.1 unified audit: topic, provider count and source count only.
+  await recordActionLog(env, identity, "research_run", trimmedTopic, true, {
+    reportId, providers: providersUsed.join(","), sources: sources.length, mode: "fast"
+  });
   await saveKnowledgeDocument(
     env, identity, `Research: ${trimmedTopic}`, trimmedReport, "research", reportId
   );

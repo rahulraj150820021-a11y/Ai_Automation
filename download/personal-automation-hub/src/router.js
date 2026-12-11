@@ -10,7 +10,7 @@
 
 import { ACTION_REGISTRY, TOOL_CATALOG_META } from "./automation.js";
 import { groqChat } from "./gateway.js";
-import { LIMITS, logError, nowIso } from "./core.js";
+import { LIMITS, logError, recordActionLog } from "./core.js";
 import { extractJsonObject } from "./automation.js";
 
 /** Zero-cost deterministic fast paths. Return a route or null. */
@@ -151,15 +151,9 @@ export async function executeRoutedTool(env, identity, chatId, route) {
     return { ok: false, message: `Tool input problem: ${validation.error}` };
   }
   const result = await registry.run(env, null, validation.action, { identity, previousSteps: [] });
-  await recordRoutedToolEvent(env, identity, route.tool);
+  // Audit trail (best effort): WHO ran WHICH tool, never the payload.
+  await recordActionLog(env, identity, "router_tool", route.tool, true, {
+    action: validation.action.type
+  });
   return { ok: true, result, action: validation.action };
-}
-
-function recordRoutedToolEvent(env, identity, toolName) {
-  // Best-effort telemetry; a failure here never breaks the reply.
-  return env.DB.prepare(
-    `INSERT INTO ai_usage_events (id, created_at, purpose, model, prompt_tokens, completion_tokens, total_tokens)
-     VALUES (?, ?, 'router.tool', ?, 0, 0, 0)`
-  ).bind(`use-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`, nowIso(), toolName)
-    .run().catch(() => {});
 }

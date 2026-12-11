@@ -75,3 +75,13 @@ and are stored AES-256-GCM encrypted. Weather needs nothing.
    model entirely; everything else pays one tiny router call
    (temperature 0, 200 token cap). AI-level failures propagate once —
    the answer call is never a second doomed retry round.
+
+## v9.1 action audit log
+
+`action_log` records every executed action (router tools, plan steps
+and runs, email sends, research runs) with `platform_user_id`,
+`action_type`, `target` (recipient / topic), `success`, minimal
+`metadata_json` and `created_at`. Email bodies and message texts are
+never written to it. Rows older than 90 days are pruned automatically by
+the cron trigger. Apply `schema-upgrades-v9.sql` to an existing D1
+database before deploying v9.1.

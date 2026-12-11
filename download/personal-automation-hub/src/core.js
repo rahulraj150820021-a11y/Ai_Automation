@@ -729,3 +729,38 @@ export function splitMessage(text, limit) {
   return chunks;
 }
 
+/**
+ * Unified action audit (v9.1): one best-effort row per executed action
+ * — router tools, plan actions, email sends, research runs. Never
+ * throws; never logs payloads (email bodies, message content) — only
+ * identifiers, the target (e.g. an email recipient) and metadata.
+ */
+export async function recordActionLog(env, identity, actionType, target, success, metadata = {}) {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO action_log (id, platform, platform_user_id, action_type, target, success, metadata_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      generateId("act"),
+      identity?.platform || "unknown",
+      String(identity?.platformUserId || "unknown").slice(0, 100),
+      String(actionType).slice(0, 80),
+      target === null || target === undefined ? null : String(target).slice(0, 200),
+      success ? 1 : 0,
+      JSON.stringify(metadata).slice(0, 800),
+      nowIso()
+    ).run();
+  } catch {
+    // Audit is best effort by contract — an audit failure must never
+    // fail the action it records.
+  }
+}
+
+/** Cron-side retention: keep the audit trail bounded (90 days). */
+export async function pruneActionLog(env, days = 90) {
+  const cutoff = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+  const result = await env.DB.prepare(
+    "DELETE FROM action_log WHERE created_at < ?"
+  ).bind(cutoff).run().catch(() => null);
+  return result?.meta?.changes || 0;
+}

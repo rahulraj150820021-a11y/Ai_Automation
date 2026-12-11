@@ -59,6 +59,19 @@ CREATE TABLE IF NOT EXISTS conversation_summaries (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS action_log (
+  id TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  action_type TEXT NOT NULL,
+  target TEXT,
+  success INTEGER NOT NULL,
+  metadata_json TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_action_log_user ON action_log(platform, platform_user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_action_log_type ON action_log(action_type, created_at);
+
 CREATE TABLE IF NOT EXISTS memory_audit (
   id TEXT PRIMARY KEY,
   platform TEXT NOT NULL,

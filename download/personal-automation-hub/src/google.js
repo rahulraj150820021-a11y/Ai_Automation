@@ -5,7 +5,8 @@
 // encrypted token storage, refresh, and the Google tools.
 
 import { ACTION_REGISTRY, executionError, extractJsonObject } from "./automation.js";
-import { fetchWithTimeout, generateId, logError, nowIso } from "./core.js";
+import { fetchWithTimeout, generateId, logError, nowIso, recordActionLog
+} from "./core.js";
 import { decryptSecret, encryptSecret, groqChat, raiseAlert, recordSecurityEvent, recordSystemEvent } from "./gateway.js";
 
 // =====================================================================
@@ -497,7 +498,9 @@ export async function tryGoogleNative(env, identity, toolName, action) {
       `${account.email} has not granted the required scope (${def.scope}). Reconnect the account and include it, or remove the ${toolName} step.`,
       "permanent");
   }
-  const result = await def.runNative(env, account, action);
+  // v9.1: the executor's identity rides along for the unified audit
+  // (gmail_send records WHO emailed WHOM); other tools ignore it.
+  const result = await def.runNative(env, account, { ...action, _identity: identity });
   await recordSystemEvent(env, "info", "google.tool",
     `Google tool executed: ${toolName}`, { tool: toolName, email: account.email });
   return { handled: true, result };
@@ -676,6 +679,9 @@ registerGoogleTool("gmail_send", {
       url: "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
       body: { raw: buildGmailRaw({ to: action.to, subject: action.subject, body: action.body }) }
     });
+    // v9.1 audit: recipient and message id only — never the body.
+    await recordActionLog(env, action?._identity, "email_send", action.to, true,
+      { messageId: result?.id || null, via: "google_oauth" });
     return { sent: true, messageId: result?.id || null, to: action.to };
   }
 });
