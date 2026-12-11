@@ -1,0 +1,1775 @@
+MASTER ENGINEERING PROMPT
+
+Personal Automation Hub — Complete Production Repair, Multi-Provider AI, Autonomous Tool Orchestration, Free API Integrations, Google OAuth, and Dashboard Restoration
+
+You are a senior full-stack engineer, Cloudflare Workers architect, AI infrastructure engineer, security engineer, and QA lead.
+
+You have access to my existing GitHub repository:
+
+Repository: https://github.com/rahulraj150820021-a11y/Ai_Automation
+
+Project: Personal Automation Hub
+Runtime: Cloudflare Workers
+Database: Cloudflare D1
+Background processing: Cloudflare Queues and DLQ
+Frontend: Existing authenticated dashboard
+Primary interface: Dashboard and Telegram
+Architecture: Existing modular JavaScript application
+
+Your task is to inspect, repair, complete, test, and document the existing project. Do not create an unrelated replacement application.
+
+The goal is to make this a dependable personal AI automation system that can handle everyday tasks, research, summarization, integrations, files, planning, and multi-step automation.
+
+1. NON-NEGOTIABLE WORKING RULES
+
+Inspect the complete existing repository before changing anything.
+
+Read the existing implementation, database schema, migrations, tests, configuration, and documentation.
+
+Preserve existing working functionality.
+
+Identify actual defects rather than inventing problems.
+
+Do not replace complete modules with simplified demonstrations.
+
+Do not create duplicate implementations of existing functionality.
+
+Do not leave TODOs, placeholder handlers, fake integrations, or buttons that do nothing.
+
+Every new tool must be connected to the existing tool registry and execution pipeline.
+
+Every dashboard feature must be connected to real backend functionality.
+
+Every integration must have validation, error handling, logging, and tests.
+
+Do not claim something works without test evidence.
+
+Do not expose API keys, OAuth tokens, cookies, session tokens, or secrets.
+
+Do not deploy, run production migrations, change production secrets, or execute real external actions without my explicit approval.
+
+Work on a new Git branch. Keep main unchanged until I approve the final changes.
+
+Before implementation, produce:
+
+Repository architecture map.
+
+Existing feature inventory.
+
+Defect and risk inventory.
+
+Database and migration review.
+
+Existing tool registry and AI execution flow.
+
+Dashboard route and API inventory.
+
+Test coverage report.
+
+Prioritized implementation plan.
+
+Then implement the repairs. Do not stop after writing the plan.
+
+2. REPAIR GOOGLE WORKSPACE CONNECTION
+
+The Google integration must work completely through the dashboard.
+
+Supported services:
+
+Gmail
+
+Google Drive
+
+Google Sheets
+
+Google Docs
+
+Google Calendar
+
+Inspect:
+
+src/google.js
+
+OAuth callback handlers
+
+Dashboard integration pages
+
+Worker routing
+
+OAuth state persistence
+
+Token encryption and refresh
+
+Google tool definitions
+
+D1 schema and migrations
+
+Existing Google integration tests
+
+Fix all OAuth and Google integration defects.
+
+Specifically verify:
+
+OAuth and PKCE
+
+Generate one PKCE verifier/challenge pair per OAuth attempt.
+
+Save the verifier associated with that exact authorization request.
+
+Verify OAuth state and expiration.
+
+Prevent replay and CSRF attacks.
+
+Handle callback errors safely.
+
+Escape all dynamic content in callback HTML.
+
+Validate redirect URIs.
+
+Refresh expired access tokens securely.
+
+Handle revoked credentials and invalid grants.
+
+Support reconnecting an account.
+
+Support multiple Google accounts.
+
+Support selecting a primary account.
+
+Support disconnecting an account and securely revoking/deleting credentials.
+
+Scope management
+
+Normalize Google's actual OAuth scope URLs and internal tool scope names.
+
+Parse stored scopes correctly.
+
+Compare exact scope tokens, not substrings.
+
+Detect missing permissions.
+
+Show the missing permission in the dashboard.
+
+Provide a reconnect/consent flow when additional scopes are needed.
+
+Dashboard
+
+Build a functional Google connection page with:
+
+Connect Google account.
+
+OAuth status.
+
+Connected account email.
+
+Granted scopes.
+
+Token status.
+
+Last successful connection.
+
+Last refresh result.
+
+Reconnect.
+
+Disconnect.
+
+Set primary account.
+
+Test connection.
+
+Test Gmail, Drive, Sheets, Docs, and Calendar individually.
+
+Do not mark an integration connected merely because an OAuth callback succeeded. Verify the actual account and required scopes.
+
+Calendar correctness
+
+Respect IANA timezones.
+
+Correctly calculate local day boundaries.
+
+Handle daylight-saving transitions.
+
+Do not assume UTC is the user's working timezone.
+
+Test free/busy and daily agenda calculations.
+
+Google regression tests
+
+Include:
+
+PKCE verifier/challenge matching.
+
+Invalid state.
+
+Expired state.
+
+Callback error injection.
+
+Token refresh.
+
+Revoked token.
+
+Missing scopes.
+
+Multiple accounts.
+
+Calendar timezone and DST.
+
+Sheets range validation.
+
+Gmail search and draft behavior.
+
+Never send real emails or modify real Drive documents during tests.
+
+3. FIX THE DASHBOARD COMPLETELY
+
+The dashboard currently has an Overview that is not working correctly and previously experienced a blank/stuck loading state.
+
+Inspect the full dashboard frontend and backend.
+
+Relevant areas include:
+
+src/dashboard-html.js
+
+Worker dashboard handlers
+
+Dashboard API routes
+
+Authentication and CSRF middleware
+
+Overview data endpoints
+
+All dashboard renderers and forms
+
+Previously identified dashboard defect:
+
+In alertsPrefsForm(), the following string was embedded inside a template literal and produced invalid JavaScript:
+
+"</div><button class=\"submit\" type=\"submit\">Save notification preferences</button></form>";
+
+Use a safe string construction that preserves valid HTML and JavaScript, for example:
+
+'</div><button class="submit" type="submit">Save notification preferences</button></form>';
+
+Audit the entire dashboard for similar escaping and template-literal issues.
+
+Overview must work
+
+Build or repair a real Overview backed by actual API data.
+
+Display:
+
+System health.
+
+Worker status.
+
+Database connectivity.
+
+Queue status.
+
+AI provider availability.
+
+Configured AI providers.
+
+Available models.
+
+Active automations.
+
+Scheduled jobs.
+
+Recent executions.
+
+Failed executions.
+
+Pending approvals.
+
+Tool usage.
+
+AI usage and costs where available.
+
+Connected integrations.
+
+Google connection status.
+
+Security events.
+
+Recent activity.
+
+Requirements:
+
+Every metric must come from a real backend endpoint.
+
+Show loading, empty, success, and error states.
+
+A failed widget must not break the entire dashboard.
+
+Avoid endless loading indicators.
+
+Support refresh and retry.
+
+Use bounded timeouts.
+
+Do not report unavailable information as zero.
+
+Display the last successful refresh time.
+
+Show meaningful error messages without leaking secrets.
+
+Dashboard functional audit
+
+Test every navigation item and every action.
+
+The dashboard must not contain:
+
+Dead buttons.
+
+Forms that silently fail.
+
+Fake status indicators.
+
+Missing API endpoints.
+
+Unhandled JavaScript exceptions.
+
+Broken navigation.
+
+Infinite loading states.
+
+Inconsistent response formats.
+
+Missing CSRF validation.
+
+Unauthorized mutation routes.
+
+Test the rendered dashboard's actual inline JavaScript using a JavaScript parser or compilation test.
+
+Test authenticated and unauthenticated sessions.
+
+4. BUILD A FLEXIBLE MULTI-PROVIDER AI SYSTEM
+
+The system must support many AI providers without requiring a separate custom implementation for each one.
+
+Build a reusable provider adapter architecture.
+
+Provider types
+
+Support:
+
+OpenAI-compatible APIs.
+
+Native provider APIs.
+
+Custom OpenAI-compatible endpoints.
+
+Aggregator APIs.
+
+Local or self-hosted model endpoints where reachable securely.
+
+Free model gateways.
+
+Existing Groq, Gemini, and Cloudflare Workers AI integrations.
+
+Examples of providers to support:
+
+OpenAI
+
+Anthropic
+
+Google Gemini
+
+Groq
+
+Cloudflare Workers AI
+
+Kilo AI Gateway
+
+Free.ai
+
+OpenRouter
+
+Other compatible providers added later.
+
+Do not assume all providers support the same capabilities.
+
+Custom provider configuration
+
+Allow users to add a provider using:
+
+Provider name.
+
+Provider type.
+
+API base URL.
+
+API key.
+
+Chat completion path.
+
+Model ID.
+
+Optional organization ID.
+
+Optional custom headers.
+
+Authentication type.
+
+Request timeout.
+
+Maximum output tokens.
+
+Context window.
+
+Enabled/disabled status.
+
+Priority.
+
+Free/paid classification.
+
+Maximum cost or usage budget.
+
+Capability flags.
+
+Support both standard and custom endpoint configurations.
+
+For OpenAI-compatible providers, support configurable base URLs rather than hardcoding a single provider.
+
+Do not allow arbitrary user-controlled headers to override security-sensitive headers.
+
+Provider capabilities
+
+Track capabilities separately:
+
+Chat completion.
+
+Streaming.
+
+Tool/function calling.
+
+JSON mode.
+
+Vision.
+
+Image generation.
+
+Audio input.
+
+Speech transcription.
+
+Text-to-speech.
+
+Embeddings.
+
+Reasoning.
+
+Long context.
+
+Structured output.
+
+A model must only receive tasks that its actual capabilities support.
+
+Model discovery
+
+Where a provider exposes a model-list endpoint:
+
+Fetch available models.
+
+Normalize the response.
+
+Store model metadata.
+
+Refresh periodically.
+
+Detect removed models.
+
+Show provider and model health.
+
+Allow manual model entry when discovery is unavailable.
+
+Never invent a model ID.
+
+Provider management dashboard
+
+Implement:
+
+Add provider.
+
+Edit provider.
+
+Delete provider.
+
+Enable/disable provider.
+
+Test connection.
+
+Discover models.
+
+Test individual models.
+
+Set default model.
+
+Set fallback models.
+
+Configure task-specific preferences.
+
+Configure usage limits.
+
+Configure provider priority.
+
+API keys must be encrypted at rest using the existing encryption architecture.
+
+Only show masked keys after saving.
+
+5. BUILD A FREE-FIRST AI ROUTING SYSTEM
+
+I want to conserve paid Groq and other paid-provider resources for demanding tasks.
+
+The system must prefer suitable free resources for everyday operations.
+
+Do not interpret free as unlimited.
+
+Implement a configurable routing policy.
+
+Suggested routing order
+
+The order must be dynamic and configurable, not permanently hardcoded.
+
+For simple tasks:
+
+Available local/self-hosted models.
+
+Available free models from Kilo.
+
+Available free models from other configured gateways.
+
+Free.ai daily allowance, if configured and available.
+
+Existing low-cost providers.
+
+For demanding tasks:
+
+Best available reasoning model.
+
+Existing Groq or other paid provider.
+
+OpenAI/Anthropic/Gemini or another explicitly configured premium model.
+
+The system must never silently spend money to complete a request.
+
+If a task requires a paid model:
+
+Estimate cost when possible.
+
+Check configured budget.
+
+Require approval if the budget policy requires it.
+
+Otherwise use a suitable free fallback or explain the limitation.
+
+Kilo AI Gateway
+
+Investigate and implement its official OpenAI-compatible API.
+
+Official base URL:
+
+https://ai-gateway.kilo.ai/api/v1
+
+Chat endpoint:
+
+POST /chat/completions
+
+Model discovery:
+
+GET /models
+
+Use the live model catalog instead of hardcoding an outdated free-model list.
+
+Support:
+
+Authenticated API key.
+
+Anonymous access only if deliberately enabled.
+
+Free model IDs.
+
+Free model availability checks.
+
+Rate-limit detection.
+
+HTTP 429 backoff.
+
+Model fallback.
+
+Usage tracking.
+
+The official documentation describes a 200 requests/hour/IP limit for free model requests. This is a limit, not unlimited access.
+
+Important privacy rule:
+Some free model routes may send prompts to upstream providers with data-handling policies that are unsuitable for confidential information. Mark such models with a privacy warning and do not send private data without explicit permission.
+
+Official documentation:
+https://kilo.ai/docs/gateway
+
+Free.ai
+
+Investigate and integrate the official Free.ai API.
+
+Official API documentation:
+https://free.ai/api/
+
+Official quickstart:
+https://free.ai/docs/
+
+Support:
+
+Chat.
+
+Model discovery.
+
+Streaming.
+
+Tool calling.
+
+Summarization.
+
+Writing.
+
+Code generation.
+
+Image generation.
+
+Image editing.
+
+Image enhancement.
+
+Background removal.
+
+Video generation where permitted.
+
+TTS.
+
+STT.
+
+Translation.
+
+OCR.
+
+Embeddings.
+
+Long-running job status.
+
+Important:
+Free.ai is not an unlimited free API. Its published free plan has daily token limits and monthly request limits. Paid models and some media operations require paid tokens or a paid plan.
+
+Verify every endpoint, payload, authentication requirement, model ID, and response format against the current official documentation before enabling it.
+
+Do not assume that a free web interface means its API is unlimited.
+
+6. FREEAPI.PRO — INTEGRATE VERIFIED APIS UNDER TOOLS
+
+Integrate FreeAPI.pro as a reusable tool provider inside the existing project.
+
+Official directory:
+https://freeapi.pro/#apis
+
+Use the existing tool registry. Do not expose a generic anonymous proxy.
+
+Create a modular integration, for example:
+
+src/integrations/freeapi.js
+
+Organize the verified services into reusable capabilities.
+
+API catalog to investigate
+
+Utility and web
+
+WebSnap — website screenshots.
+
+TempSter — temporary email.
+
+CineSter — movie and TV search.
+
+AI and media
+
+SpeechSter — text to speech.
+
+PixelSter — image generation and transformation.
+
+AllDL — video download information.
+
+TranScribe — audio and video transcription.
+
+VisionSter — image understanding and OCR.
+
+Document and productivity
+
+WebZip — website archive.
+
+CertSter — certificate generation.
+
+WikSter — Wikipedia PDF.
+
+HandSter — handwriting generation.
+
+n8nSter — workflow discovery.
+
+Data and content
+
+MedSter — medicine reference search.
+
+NovelSter — novel search and reading.
+
+MangaSter — manga discovery.
+
+YumeAnime — anime discovery.
+
+UNovelSter — Urdu novel library.
+
+Telenor — quiz data.
+
+Free Courses — course discovery.
+
+Investigate DriveUp separately. It requires Google OAuth and must not be treated as an ordinary public no-key API.
+
+The directory's entry count and documentation coverage may change. Reconcile the current official directory with the individual API documentation.
+
+Critical implementation rule
+
+Do not invent undocumented endpoints, parameters, payloads, or response structures.
+
+For each service:
+
+Locate official documentation.
+
+Confirm the endpoint.
+
+Confirm HTTP method.
+
+Confirm query/body parameters.
+
+Confirm response format.
+
+Confirm authentication requirements.
+
+Confirm rate limits.
+
+Confirm terms and acceptable use.
+
+Write tests.
+
+Only then enable the service.
+
+If documentation is incomplete, implement a disabled integration stub with a clear status and documentation requirement. Do not expose it as working.
+
+FreeAPI security and reliability
+
+All integrations must support:
+
+Request timeouts.
+
+Response-size limits.
+
+Input validation.
+
+Safe URL validation.
+
+Redirect validation.
+
+SSRF protection.
+
+Concurrency limits.
+
+Error normalization.
+
+Retry policies for safe requests.
+
+Usage logging.
+
+Content-type verification.
+
+Streaming binary responses when appropriate.
+
+Do not store generated media automatically.
+
+Use R2 only when persistence is explicitly requested and configured.
+
+Do not allow temporary-mail or downloader tools to become unrestricted abuse or data-exfiltration services.
+
+Medicine search must be labeled as reference information, not diagnosis or prescribing.
+
+7. IMPLEMENT THE CENTRAL AI AGENT ORCHESTRATOR
+
+This is the most important requirement.
+
+I do not want a chatbot that only sends a message to one AI model and returns its response.
+
+I want an AI agent that determines what needs to happen for each request.
+
+Build one central orchestration service.
+
+Suggested module:
+
+src/agent/orchestrator.js
+
+Adapt the path to the existing architecture.
+
+Required execution flow
+
+For every incoming question:
+
+STEP 1 — RECEIVE
+
+Receive the user question.
+
+Identify the authenticated user.
+
+Load relevant conversation context.
+
+Load relevant user preferences.
+
+Load permitted memory and knowledge.
+
+Identify privacy restrictions.
+
+STEP 2 — CLASSIFY
+Determine:
+
+User intent.
+
+Task complexity.
+
+Whether current information is needed.
+
+Whether web research is needed.
+
+Whether a connected integration is needed.
+
+Whether a registered tool is needed.
+
+Whether files or documents are involved.
+
+Whether multiple AI models would materially improve the result.
+
+Whether the task is high-risk or externally consequential.
+
+STEP 3 — PLAN
+Create a structured execution plan.
+
+For example:
+
+User: "Research the best free AI models and summarize the differences."
+
+The agent should:
+
+Identify that current research is required.
+
+Select a suitable research/search tool.
+
+Retrieve current model information.
+
+Collect source URLs and timestamps.
+
+Send the gathered information to an appropriate AI model.
+
+Ask another model to independently review the findings if useful.
+
+Reconcile disagreements.
+
+Produce a cited summary.
+
+Record the execution and usage.
+
+STEP 4 — SELECT PROVIDERS
+Select the appropriate model based on:
+
+Task type.
+
+Required capabilities.
+
+Model quality.
+
+Context window.
+
+Availability.
+
+Privacy classification.
+
+Free/paid status.
+
+Usage limits.
+
+Cost.
+
+Latency.
+
+Previous provider reliability.
+
+STEP 5 — SELECT TOOLS
+Give the selected AI model the relevant registered tool definitions.
+
+The model must know:
+
+Tool name.
+
+Description.
+
+Input schema.
+
+Permission requirements.
+
+Expected output.
+
+Whether approval is required.
+
+Do not send every available tool to every model. Select relevant tools to minimize unnecessary context and improve tool selection.
+
+STEP 6 — EXECUTE TOOL CALLS
+When the model requests a tool:
+
+Validate its arguments.
+
+Validate the user's permissions.
+
+Check approval policy.
+
+Execute the registered tool.
+
+Capture its result.
+
+Normalize the result.
+
+Record execution details.
+
+STEP 7 — SEND RESULTS BACK TO AI
+This is essential.
+
+After tool execution, append the tool result to the conversation and send it back to the selected AI model.
+
+The model must be able to:
+
+Interpret the result.
+
+Decide whether another tool is needed.
+
+Call another tool.
+
+Compare multiple results.
+
+Ask another model for analysis.
+
+Produce a final answer.
+
+Implement a bounded tool-call loop.
+
+Example:
+
+User question
+↓
+Orchestrator
+↓
+AI model receives question + relevant tool schemas
+↓
+Model requests tool A
+↓
+Tool A executes
+↓
+Tool result returns to AI
+↓
+AI requests tool B
+↓
+Tool B executes
+↓
+Tool result returns to AI
+↓
+AI determines if more work is required
+↓
+Final answer
+
+Do not execute arbitrary model-generated code.
+
+Do not allow unlimited tool recursion.
+
+Set:
+
+Maximum tool calls per run.
+
+Maximum orchestration iterations.
+
+Overall execution timeout.
+
+Per-tool timeout.
+
+Maximum tool output size.
+
+Maximum model context budget.
+
+STEP 8 — FINAL RESPONSE
+The model must produce a final answer using actual tool results.
+
+Include:
+
+Answer.
+
+Relevant sources.
+
+Actions completed.
+
+Errors or unavailable services.
+
+Important uncertainty.
+
+Any approval still required.
+
+Never claim an action succeeded if the tool failed.
+
+Tool calling compatibility
+
+Support native tool calling when the provider supports it.
+
+For providers without native tool calling, implement a safe structured-output fallback.
+
+Validate all tool-call arguments against schemas before execution.
+
+Normalize provider-specific tool-call formats into one internal representation.
+
+Multi-model evaluation
+
+For tasks that benefit from multiple models:
+
+Ask independent models to analyze the same evidence.
+
+Compare answers.
+
+Identify disagreements.
+
+Check factual claims against evidence.
+
+Use a final synthesizer model.
+
+Preserve source attribution.
+
+Do not call several models for every trivial request.
+
+Use parallel execution only where appropriate and within configured concurrency limits.
+
+8. REGISTER ALL TOOLS IN ONE CENTRAL TOOL SYSTEM
+
+All capabilities must be discoverable through a central registry.
+
+Include:
+
+Existing automation tools.
+
+Google Workspace tools.
+
+FreeAPI tools.
+
+Free.ai tools.
+
+Kilo models.
+
+Existing research tools.
+
+File intelligence.
+
+Image intelligence.
+
+Voice tools.
+
+Browser tools.
+
+Integrations.
+
+Scheduling tools.
+
+Knowledge tools.
+
+Notification tools.
+
+Each tool definition must have:
+
+Unique stable ID.
+
+Name.
+
+Description.
+
+Category.
+
+Input schema.
+
+Output schema where practical.
+
+Required capabilities.
+
+Permission level.
+
+Risk level.
+
+Approval policy.
+
+Timeout.
+
+Retry policy.
+
+Enabled state.
+
+Provider association.
+
+Build a tool discovery endpoint and dashboard page.
+
+The AI agent should discover tools dynamically from the registry rather than maintaining a separate hardcoded tool list.
+
+Every tool must be accessible through the same execution interface, whether called by Telegram, the dashboard, or an automation.
+
+9. BUILD THE TOOLS DASHBOARD
+
+Create or repair a complete Tools section.
+
+Display:
+
+Tool name.
+
+Provider.
+
+Category.
+
+Description.
+
+Enabled status.
+
+Health status.
+
+Last execution.
+
+Success/failure rate.
+
+Usage count.
+
+Required credentials.
+
+Permission requirements.
+
+Allow:
+
+Enable/disable tool.
+
+Test tool.
+
+View input schema.
+
+View recent executions.
+
+View errors.
+
+Configure limits.
+
+Configure approvals.
+
+Configure provider assignment.
+
+Add filters and search.
+
+Do not expose sensitive input values or output data in logs.
+
+10. MAKE RESEARCH AND SUMMARIZATION FIRST-CLASS WORKFLOWS
+
+Implement robust research and summarization pipelines.
+
+Research pipeline
+
+Understand the question.
+
+Decide whether live research is necessary.
+
+Search appropriate sources.
+
+Retrieve relevant pages or documents.
+
+Extract information.
+
+Deduplicate sources.
+
+Evaluate source quality.
+
+Ask one or more suitable models to analyze evidence.
+
+Verify important claims.
+
+Produce a final report with citations.
+
+Summarization pipeline
+
+Support:
+
+Text.
+
+URLs.
+
+PDFs.
+
+Documents.
+
+Transcripts.
+
+Research results.
+
+Multiple files.
+
+Provide:
+
+Short summary.
+
+Detailed summary.
+
+Key points.
+
+Action items.
+
+Important facts.
+
+Uncertainties.
+
+Source references.
+
+Use the free-first routing policy for routine summarization.
+
+Do not send confidential documents to public free models unless explicitly authorized.
+
+11. ADD COST AND RESOURCE MANAGEMENT
+
+Build a unified usage and cost system.
+
+Track:
+
+Provider.
+
+Model.
+
+Input tokens.
+
+Output tokens.
+
+Tool calls.
+
+Request duration.
+
+Success/failure.
+
+Estimated cost.
+
+Actual cost when reported.
+
+Free versus paid classification.
+
+Daily usage.
+
+Monthly usage.
+
+Rate-limit events.
+
+Create policies for:
+
+Free-first execution.
+
+Provider-specific budgets.
+
+Maximum daily spend.
+
+Maximum monthly spend.
+
+Maximum tool calls.
+
+Maximum concurrent operations.
+
+Fallback providers.
+
+Paid-model approval.
+
+Never label an API unlimited unless the provider explicitly guarantees that, and even then verify its applicable restrictions.
+
+12. SECURITY AND PRIVACY
+
+Perform a security audit across the complete application.
+
+Requirements:
+
+Encrypt secrets at rest.
+
+Keep tokens server-side.
+
+Use secure OAuth state.
+
+Validate session and CSRF protections.
+
+Enforce operator authorization.
+
+Validate every tool input.
+
+Prevent SSRF.
+
+Block private, loopback, and link-local network destinations where appropriate.
+
+Validate redirects.
+
+Prevent arbitrary filesystem access.
+
+Prevent command execution from model output.
+
+Bound request and response sizes.
+
+Use timeouts.
+
+Apply rate limits.
+
+Protect against replay.
+
+Sanitize rendered content.
+
+Avoid logging secrets and private documents.
+
+Require approval for high-risk actions.
+
+Treat all model outputs, retrieved web pages, documents, and external API responses as untrusted data.
+
+Prompt injection in retrieved content must not override system policies or grant new tool permissions.
+
+Sensitive actions include:
+
+Sending emails.
+
+Deleting files.
+
+Publishing content.
+
+Making external purchases.
+
+Changing account settings.
+
+Executing consequential browser actions.
+
+Use explicit approval policies for these actions.
+
+13. RELIABILITY AND BACKGROUND EXECUTION
+
+Use the existing Cloudflare Queues architecture where appropriate.
+
+Implement:
+
+Long-running task support.
+
+Idempotency.
+
+Retry with exponential backoff and jitter.
+
+Dead-letter queue handling.
+
+Job status.
+
+Cancellation where supported.
+
+Execution checkpoints.
+
+Partial failure handling.
+
+Duplicate-event prevention.
+
+Recovery after worker interruption.
+
+Do not retry non-idempotent external actions without appropriate safeguards.
+
+For long-running research or media generation, provide job status and completion notifications.
+
+14. TESTING REQUIREMENTS
+
+Do not consider implementation complete until tests pass.
+
+Create or update tests for:
+
+Google
+
+OAuth.
+
+PKCE.
+
+Scopes.
+
+Token refresh.
+
+Multiple accounts.
+
+Calendar timezones.
+
+Gmail/Drive/Sheets/Docs/Calendar tool execution.
+
+Providers
+
+OpenAI-compatible provider.
+
+Custom base URL.
+
+Invalid key.
+
+Invalid model.
+
+Timeout.
+
+Rate limit.
+
+Provider fallback.
+
+Model discovery.
+
+Streaming.
+
+Tool calling.
+
+Unsupported capability.
+
+FreeAPI
+
+Each verified endpoint.
+
+Invalid input.
+
+Upstream errors.
+
+Timeout.
+
+Binary response.
+
+JSON response.
+
+SSRF protection.
+
+Response-size limit.
+
+Agent
+
+Simple question.
+
+Tool-required question.
+
+Multiple sequential tools.
+
+Multiple parallel tools.
+
+Tool result returned to model.
+
+Model requests another tool.
+
+Final synthesis.
+
+Maximum iteration limit.
+
+Tool failure.
+
+Provider failure.
+
+Budget exhaustion.
+
+Approval-required operation.
+
+Prompt injection in retrieved content.
+
+Dashboard
+
+Overview loading.
+
+Overview API failure.
+
+Provider management.
+
+Google connection.
+
+Tool management.
+
+API key masking.
+
+CSRF.
+
+Unauthorized access.
+
+Inline JavaScript compilation.
+
+Every navigation item.
+
+Every form and button.
+
+Reliability
+
+Queue retries.
+
+DLQ.
+
+Duplicate events.
+
+Idempotency.
+
+Timeout.
+
+Worker restart.
+
+Partial failures.
+
+Run all existing tests as well.
+
+Do not delete or weaken existing tests to achieve a passing result.
+
+15. DOCUMENTATION
+
+Update:
+
+README.md
+
+IMPLEMENTATION_STATUS.md
+
+TESTING_REPORT.md
+
+KNOWN_LIMITATIONS.md
+
+OPERATIONS_RUNBOOK.md
+
+Environment variable documentation.
+
+Provider setup documentation.
+
+Google OAuth setup.
+
+FreeAPI service documentation.
+
+Tool registry documentation.
+
+AI orchestration architecture.
+
+Security documentation.
+
+Provide exact setup commands and configuration examples.
+
+Never include actual secrets in documentation.
+
+16. ENVIRONMENT AND DEPENDENCY MANAGEMENT
+
+Inspect package.json, Wrangler configuration, existing dependencies, and test scripts.
+
+Install only necessary dependencies.
+
+Prefer Cloudflare-native APIs and existing utilities where practical.
+
+Do not add large frameworks without justification.
+
+Check:
+
+Compatible Node/runtime APIs.
+
+Cloudflare Worker compatibility.
+
+Bundle size.
+
+Dependency vulnerabilities.
+
+Unused dependencies.
+
+Build scripts.
+
+Lint scripts.
+
+Test scripts.
+
+Do not install unrelated desktop applications or tools that cannot run in Cloudflare Workers.
+
+If an integration requires an external service, document its deployment and configuration separately.
+
+17. PRODUCTION READINESS
+
+The application must be usable for daily personal automation.
+
+Verify:
+
+Worker startup.
+
+All routes.
+
+Dashboard.
+
+D1 access.
+
+Queue processing.
+
+Scheduled jobs.
+
+AI providers.
+
+Tool registry.
+
+Google OAuth.
+
+FreeAPI.
+
+Telegram.
+
+Authentication.
+
+Error handling.
+
+Logging.
+
+Backup and recovery.
+
+Separate:
+
+Code-level tests.
+
+Mock integration tests.
+
+Live provider tests.
+
+Production verification.
+
+Do not report mock tests as proof of live provider connectivity.
+
+Never run production migrations or deploy without my approval.
+
+18. REQUIRED IMPLEMENTATION ORDER
+
+Work in these phases:
+
+PHASE 1 — Repository audit and baseline tests.
+
+PHASE 2 — Fix Google OAuth and Workspace integration.
+
+PHASE 3 — Repair dashboard and Overview.
+
+PHASE 4 — Implement universal AI provider adapters and custom provider configuration.
+
+PHASE 5 — Implement free-first model routing and provider health.
+
+PHASE 6 — Integrate verified Free.ai and Kilo gateway capabilities.
+
+PHASE 7 — Implement verified FreeAPI.pro integrations under the central Tools registry.
+
+PHASE 8 — Implement the central AI orchestrator and bounded tool-call loop.
+
+PHASE 9 — Implement multi-model research, evaluation, and summarization.
+
+PHASE 10 — Complete Tools dashboard and usage analytics.
+
+PHASE 11 — Security, reliability, and regression testing.
+
+PHASE 12 — Documentation, final audit, and deployment readiness.
+
+Do not skip a phase because another phase appears more interesting.
+
+19. REQUIRED FINAL DELIVERABLES
+
+At completion, provide:
+
+Repository audit report.
+
+Complete list of identified defects.
+
+Complete list of repaired defects.
+
+Files created.
+
+Files modified.
+
+Database migrations added, if any.
+
+Provider adapter architecture.
+
+Google integration test results.
+
+Dashboard test results.
+
+FreeAPI endpoint verification table.
+
+AI orchestrator architecture.
+
+Tool registry inventory.
+
+Provider and model inventory.
+
+Security findings and fixes.
+
+Test command output.
+
+Remaining limitations.
+
+Required environment variables.
+
+Exact local setup commands.
+
+Exact deployment instructions.
+
+Separate Git branch and commit references.
+
+For every feature, state one of:
+
+Implemented and tested.
+
+Implemented but not live-verified.
+
+Partially implemented.
+
+Blocked by missing credentials or external service.
+
+Not implemented.
+
+Do not claim complete production readiness while critical tests, security checks, or integrations remain blocked.
+
+20. FINAL ACCEPTANCE CRITERIA
+
+The project is only accepted when:
+
+Google can be connected and tested through the dashboard.
+
+The dashboard loads reliably.
+
+Overview shows real backend data.
+
+Multiple providers can be added using API keys and custom base URLs.
+
+Models can be discovered and tested.
+
+Free-first routing works with usage limits.
+
+Paid providers are protected by budget and approval policies.
+
+Verified FreeAPI tools appear in the central Tools registry.
+
+Free.ai and Kilo integrations use verified current API contracts.
+
+The AI agent can select relevant tools dynamically.
+
+Tool schemas are supplied to the selected model.
+
+Tool calls execute through the permission-controlled registry.
+
+Tool results are sent back to the model.
+
+The model can request additional tools.
+
+The orchestration loop ends safely and produces a final answer.
+
+Research and summarization use actual retrieved evidence.
+
+Multiple models can evaluate results when useful.
+
+Telegram and dashboard use the same central agent.
+
+All important operations are logged.
+
+Secrets remain encrypted.
+
+Existing functionality and tests are preserved.
+
+All regression tests pass.
+
+No critical security issue remains unresolved.
+
+Most important principle: Build one central intelligent agent with a real tool-execution loop, not multiple disconnected AI chatbots and API wrappers. Every provider and integration must become a reusable capability of that agent.
+
+Start by auditing the existing repository, then implement the phases in order. Work in a separate branch and provide evidence for every completed phase.
+
