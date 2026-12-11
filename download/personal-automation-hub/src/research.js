@@ -4,6 +4,7 @@
 // Research engine: real sources only, quality scoring,
 // caching and honest reporting.
 
+import { searxngSearch } from "./hardening.js";
 import { executionError, extractJsonObject, safeJsonParse } from "./automation.js";
 import { AI_UNAVAILABLE_MESSAGE, LIMITS, fetchWithTimeout, generateId, logError, logInfo, nowIso } from "./core.js";
 import { groqChat } from "./gateway.js";
@@ -17,6 +18,7 @@ import { sendChannelMessage, sendChannelRaw } from "./telegram.js";
 
 export function researchProviders(env) {
   const providers = [];
+  if (env.SEARXNG_URL) providers.push("searxng"); // self-hosted, no key
   if (env.TAVILY_API_KEY) providers.push("tavily");
   const feeds = String(env.RESEARCH_RSS_FEEDS || "")
     .split(",")
@@ -337,9 +339,21 @@ export async function collectResearchSources(env, identity, topic) {
     logError("research.planner", error, { topic: topic.slice(0, 60) });
   }
 
-  // Agent 2: researcher — real sources only.
+  // Agent 2: researcher — real sources only. SearXNG (self-hosted,
+  // no key) takes priority; Tavily/RSS remain as fallbacks.
   let sources = [];
   const providersUsed = [];
+  if (env.SEARXNG_URL) {
+    providersUsed.push("searxng");
+    for (const query of queries.slice(0, 2)) {
+      try {
+        sources.push(...await searxngSearch(env, query));
+      } catch (error) {
+        if (error.kind === "permanent") throw error;
+        logError("research.searxng", error);
+      }
+    }
+  }
   if (env.TAVILY_API_KEY) {
     providersUsed.push("tavily");
     for (const query of queries.slice(0, 2)) {

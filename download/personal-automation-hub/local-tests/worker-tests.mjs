@@ -165,9 +165,11 @@ async function scenario1() {
   });
 
   check("webhook returns ok", body.ok === true, JSON.stringify(body));
-  check("exactly one Groq call", mock.state.groqChatCalls.length === 1);
+  // v9 smart router: one cheap routing decision + one answer call.
+  check("router + answer: two Groq calls", mock.state.groqChatCalls.length === 2,
+    `length ${mock.state.groqChatCalls.length}`);
 
-  const payload = mock.state.groqChatCalls[0].body;
+  const payload = mock.state.groqChatCalls[1].body;
   check("model preserved", payload.model === "openai/gpt-oss-120b", payload.model);
   check(
     "context is system prompt + current user message only",
@@ -187,7 +189,7 @@ async function scenario1() {
   check(
     "telegram reply delivered",
     mock.state.telegramCalls.length === 1 &&
-      mock.state.telegramCalls[0].body.text === "Groq reply #1"
+      mock.state.telegramCalls[0].body.text === "Groq reply #2"
   );
 
   const rows = await env.DB.prepare(
@@ -202,7 +204,7 @@ async function scenario1() {
   );
   check(
     "assistant row stores the generated answer",
-    rows.results[1].content === "Groq reply #1"
+    rows.results[1].content === "Groq reply #2"
   );
   mock.restore();
 }
@@ -225,7 +227,7 @@ async function scenario2() {
       secondPayload.messages[1].role === "user" &&
       secondPayload.messages[1].content === "Hello, what can you do?" &&
       secondPayload.messages[2].role === "assistant" &&
-      secondPayload.messages[2].content === "Groq reply #1" &&
+      secondPayload.messages[2].content === "Groq reply #2" &&
       secondPayload.messages[3].role === "user",
     JSON.stringify(secondPayload.messages.map(m => m.role))
   );
@@ -716,7 +718,9 @@ async function scenario11() {
   await sendTelegramMessage(env, { chatId: 8102, userId: 8102, text: "Hello again?" });
   reply = mock.state.telegramCalls.at(-1).body.text;
   check("429 is retried and recovers", reply === "Recovered answer", reply);
-  check("recovery needed exactly one retry", mock.state.groqChatCalls.length - before === 2);
+  // v9: the smart router call (429 → retry → ok) + the answer call.
+  check("recovery needed exactly one retry", mock.state.groqChatCalls.length - before === 3,
+    `calls: ${mock.state.groqChatCalls.length - before}`);
 
   // 11c: request timeout (never-resolving fetch) -> abort + retry + fail.
   const savedTimeout = LIMITS.GROQ_TIMEOUT_MS;

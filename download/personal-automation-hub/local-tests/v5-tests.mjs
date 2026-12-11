@@ -582,7 +582,7 @@ async function testRouting() {
       .map(call => call.headers.Authorization);
     check(
       "round-robin alternates between equal-priority keys",
-      authorizations.length === 2 &&
+      authorizations.length === 4 && // v9: router + answer per message
         authorizations[0] !== authorizations[1] &&
         new Set(authorizations).size === 2,
       JSON.stringify(authorizations)
@@ -612,7 +612,7 @@ async function testRouting() {
       .map(call => call.headers.Authorization);
     check(
       "priority routing keeps the preferred healthy key",
-      authorizations.length === 3 &&
+      authorizations.length === 6 && // v9: router + answer per message
         authorizations.every(auth => auth === `Bearer ${PLAINTEXT_KEY}`),
       JSON.stringify(authorizations)
     );
@@ -642,7 +642,8 @@ async function testRouting() {
       .map(call => call.headers.Authorization);
     check(
       "rotation OFF reuses the same key",
-      authorizations.length === 2 && new Set(authorizations).size === 1,
+      authorizations.length === 4 && // v9: router + answer per message
+        new Set(authorizations).size === 1,
       JSON.stringify(authorizations)
     );
     mock.restore();

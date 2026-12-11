@@ -469,7 +469,7 @@ async function testWebTools() {
   // 3c: /search honest without a key, works with one.
   await sendText(env, 8301, "/search automation");
   check("/search honest without Tavily",
-    mock.state.telegramCalls.at(-1).body.text.includes("No web-search key"));
+    mock.state.telegramCalls.at(-1).body.text.includes("No search provider"));
 
   const tavilyEnv = makeEnv(freshDb(), { TAVILY_API_KEY: "tvly-test" });
   await sendText(tavilyEnv, 8302, "/search automation");

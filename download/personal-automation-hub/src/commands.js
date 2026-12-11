@@ -3,6 +3,7 @@
 // =====================================================================
 // Telegram command handlers and the interactive inline keyboard.
 
+import { MEMORY_DISCIPLINE } from "./context-window.js";
 import { IMAGE_LIMITS, getVoiceSettings, handleFileQuestion, isTtsConfigured, setVoiceSettings, synthesizeSpeech, telegramSendVoice } from "./agent.js";
 import { AGENTS, PLAN_STATUS_LABELS, callDriveAdapter, createPlanFromSkill, enqueueExecution, isAdapterEnabled, listSkills, planEventStatementSafe, setSkillEnabled } from "./automation.js";
 import { FORGET_USAGE_MESSAGE, HELP_MESSAGE, LIMITS, MEMORY_SECRET_REFUSED_MESSAGE, REMEMBER_USAGE_MESSAGE, cleanTelegramText, generateId, logError, nowIso } from "./core.js";
@@ -30,12 +31,19 @@ export async function handleRemember(env, chatId, arg, identity) {
     );
   }
 
+
   // Privacy rule: never store secrets, even on explicit request.
   if (containsSensitiveData(arg)) {
     return sendTelegram(env, chatId, MEMORY_SECRET_REFUSED_MESSAGE);
   }
 
   const { key, value, category } = parseMemoryInput(arg);
+
+  // v9 memory discipline: short, important-only storage.
+  if (value.length > MEMORY_DISCIPLINE.MAX_VALUE_CHARS) {
+    return sendChannelMessage(env, identity, chatId,
+      `MEMORY\n\nThat is longer than ${MEMORY_DISCIPLINE.MAX_VALUE_CHARS} characters. Keep memories short and essential — store the key fact only, not the story around it.`);
+  }
 
   // Update an existing memory with the same key when appropriate.
   const existing = await findActiveMemoryByKey(env, identity, key);
@@ -1470,8 +1478,10 @@ export const BOT_COMMANDS = [
   ["models", "Available AI models"],
   ["usage", "Token and quota usage"],
   ["research", "Research a topic with citations"],
-  ["search", "Web search (needs Tavily key)"],
+  ["search", "Web search (SearXNG or Tavily)"],
   ["extract", "Read a web page"],
+  ["screenshot", "Capture a page (needs renderer)"],
+  ["context", "Current chat window state"],
   ["monitor", "Watch a page for changes"],
   ["monitors", "List page monitors"],
   ["tasks", "Manage tasks"],

@@ -4,6 +4,7 @@
 // Telegram webhook parsing and delivery, WhatsApp channel,
 // message chunking and webhook idempotency leases.
 
+import { getChatWindowState } from "./context-window.js";
 import { detectIntent, handleAiMessage, handleAttachmentMessage, handleGoalCommand, handleGoalsNl, handleTaskCommand } from "./agent.js";
 import { PLAN_CALLBACK_PATTERN, approvePlanByOwner, getToolCatalog, handleAutomationRequest, handleCancelCommand, handleManagementNl, handlePauseCommand, handlePlansCommand, handleResumeCommand, handleRetryCommand, handleRunsCommand, handleSchedulesCommand, handleStatusCommand, rejectPlanByOwner } from "./automation.js";
 import { MENU_CALLBACK_PATTERN, MENU_CALLBACK_PREFIX, answerCallbackQuerySafe, handleAgentsCommand, handleAiCommand, handleAiFailoversCommand, handleAiHealthCommand, handleAiKeysCommand, handleAiModelsCommand, handleAiRouteCommand, handleAiStatusCommand, handleAiTestCommand, handleAlertsCommand, handleBackupCommand, handleBackupStatusCommand, handleClearMemory, handleDraftCommand, handleFileCommand, handleFilesCommand, handleForget, handleGraphCommand, handleHistory, handleHistoryCommand, handleImageCommand, handleIntegrationsCommand, handleLogsCommand, handleMemoryList, handleRemember, handleRemindersCommand, handleRunCommand, handleSettingsCommand, handleSkillsCommand, handleSystemCommand, handleVoiceCommand, handleVoiceSettingsCommand, handleWeatherCommand, menuButton, presentMenu, renderMenuPage, sendMenuCommand, sendTelegramWithKeyboard } from "./commands.js";
@@ -560,8 +561,29 @@ export async function handleCommand(env, chatId, chatKey, command, arg, identity
       );
     case "/screenshot":
       return withAutomationDbGuard(env, chatId, identity, () =>
-        handleScreenshotCommand(env, chatId, identity)
+        handleScreenshotCommand(env, chatId, arg, identity)
       );
+    case "/context": {
+      return withAutomationDbGuard(env, chatId, identity, async () => {
+        const state = await getChatWindowState(env, identity, chatKey);
+        const summaryRow = await env.DB.prepare(
+          `SELECT summary, updated_at FROM conversation_summaries
+           WHERE platform = ? AND platform_user_id = ? AND chat_id = ?`
+        ).bind(identity.platform, identity.platformUserId, chatKey).first().catch(() => null);
+        const ageMin = state ? Math.round(state.ageMs / 60000) : null;
+        return sendChannelMessage(env, identity, chatId,
+          "CONTEXT WINDOW\n\n" +
+          (state
+            ? `Current window: ${state.rawMessageCount} message(s) stored, last activity ${ageMin} min ago.\n` +
+              (state.expired
+                ? "The window is stale — your next message closes it (2-3 line summary stored, raw messages deleted).\n"
+                : `The window closes after 1 hour of silence (now: ${Math.max(0, Math.round((LIMITS.CHAT_WINDOW_MS - state.ageMs) / 60000))} min left).\n`)
+            : "Fresh window — nothing stored yet.\n") +
+          (summaryRow
+            ? `Previous window summary: ${String(summaryRow.summary).slice(0, 300)}`
+            : "No previous summary stored."));
+      });
+    }
     case "/monitor":
       return withAutomationDbGuard(env, chatId, identity, () =>
         handleMonitorCommand(env, chatId, arg, identity)
@@ -1220,3 +1242,17 @@ export function originFromRequest(request) {
   }
 }
 
+/** Sends a photo through the Bot API (used by /screenshot). */
+export async function telegramSendPhoto(env, chatId, imageBytes, caption) {
+  const form = new FormData();
+  form.append("chat_id", chatId);
+  form.append("photo", new Blob([imageBytes], { type: "image/png" }), "screenshot.png");
+  if (caption) form.append("caption", cleanTelegramText(caption).slice(0, 900));
+
+  const response = await fetchWithTimeout(
+    `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendPhoto`,
+    { method: "POST", body: form },
+    LIMITS.TELEGRAM_TIMEOUT_MS
+  );
+  return response.ok;
+}

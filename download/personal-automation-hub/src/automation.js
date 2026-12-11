@@ -4,6 +4,7 @@
 // Automation engine: schedules, planning, approval flow, the
 // action registry (tool execution), queues and the builder.
 
+import { sweepStaleChatWindows } from "./context-window.js";
 import { MANAGEMENT_SHOW_PATTERN, generateDataReport, handleAiMessage, runProactiveScan } from "./agent.js";
 import { ensureBotCommands } from "./commands.js";
 import { LIMITS, cleanTelegramText, fetchWithTimeout, generateId, logError, logInfo, nowIso, randomHex, sleep } from "./core.js";
@@ -1750,6 +1751,17 @@ export function withTimeout(promise, timeoutMs, message) {
  *  5. Probabilistic retention cleanup (events, metrics, old backups).
  */
 export async function scheduledHandler(event, env) {
+  // v9: close stale chat windows first (summary + raw delete) so raw
+  // messages never persist longer than the window limit.
+  try {
+    const closedWindows = await sweepStaleChatWindows(env);
+    if (closedWindows > 0) {
+      await recordSystemEvent(env, "info", "window.sweep",
+        `Closed ${closedWindows} stale chat window(s)`, {});
+    }
+  } catch (error) {
+    logError("window.sweep.scheduler", error);
+  }
   // Bot command menu registration (idempotent, at most daily).
   await ensureBotCommands(env);
 

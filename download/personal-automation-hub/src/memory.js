@@ -317,7 +317,7 @@ export function buildMemoryContextMessage(memories) {
  * Every optional block degrades gracefully: a failed memory, summary or
  * history read never breaks the chatbot response.
  */
-export async function buildConversationContext(env, identity, chatKey, currentMessageId, userText) {
+export async function buildConversationContext(env, identity, chatKey, currentMessageId, userText, { skipHistory = false } = {}) {
   const messages = [{ role: "system", content: SYSTEM_PROMPT }];
 
   // 2. Relevant persistent user memories.
@@ -336,9 +336,10 @@ export async function buildConversationContext(env, identity, chatKey, currentMe
     logError("memory.context", error, { chatId: chatKey });
   }
 
-  // 3. Conversation summary.
+  // 3. Conversation summary — skipped when the router decided the
+  //     question stands alone (v9 context rules).
   let hasSummary = false;
-  try {
+  if (!skipHistory) try {
     const summaryRow = await env.DB.prepare(
       `SELECT summary FROM conversation_summaries
        WHERE platform = ? AND platform_user_id = ? AND chat_id = ?
@@ -358,9 +359,10 @@ export async function buildConversationContext(env, identity, chatKey, currentMe
     logError("summary.context", error, { chatId: chatKey });
   }
 
-  // 4. Recent conversation history (current message excluded).
+  // 4. Recent conversation history (current message excluded; skipped
+  //     for standalone questions — v9 context rules).
   let historyCount = 0;
-  try {
+  if (!skipHistory) try {
     const history = await getRecentConversationHistory(env, identity, chatKey, {
       excludeMessageId: currentMessageId
     });

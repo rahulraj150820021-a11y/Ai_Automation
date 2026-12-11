@@ -165,8 +165,8 @@ async function testIntentRouting() {
   await sendTelegramMessage(env, { chatId: 1001, userId: 1001, text: "Suggest an automation for morning briefings." });
   check(
     "discussion of automations still goes to the chat model",
-    mock.state.groqChatCalls.length === 1 &&
-      mock.state.groqChatCalls[0].body.messages[0].content.includes("Personal Automation Hub"),
+    mock.state.groqChatCalls.length === 2 &&
+      mock.state.groqChatCalls[1].body.messages[0].content.includes("Personal Automation Hub"),
     JSON.stringify(mock.state.groqChatCalls.length)
   );
 
@@ -420,7 +420,7 @@ async function testPlanningFlow() {
   await sendTelegramMessage(env, { ...user, text: "remind me about posture every hour" });
   check(
     "unparseable planner output falls back to the chat pipeline",
-    mock.state.groqChatCalls.length === before + 2, // planner call + chat call
+    mock.state.groqChatCalls.length === before + 3, // planner + v9 router + chat
     String(mock.state.groqChatCalls.length - before)
   );
 
@@ -1799,7 +1799,7 @@ async function testUsageAndHealth() {
   ).first();
   check(
     "AI usage recorded per call",
-    usageRow?.purpose === "chat" &&
+    ["router", "chat"].includes(usageRow?.purpose) &&
       usageRow.model === "openai/gpt-oss-120b" &&
       usageRow.prompt_tokens > 0 && usageRow.completion_tokens > 0,
     JSON.stringify(usageRow)

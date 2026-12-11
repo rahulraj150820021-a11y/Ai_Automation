@@ -97,6 +97,9 @@ export const LIMITS = {
   MEMORY_CONTEXT_ITEM_MAX_CHARS: 240,
   MEMORY_CONTEXT_TOTAL_CHARS: 1600,
   MEMORY_VALUE_MAX_CHARS: 1000,
+  // v9 chat windows: a gap longer than this closes the window (summary
+  // in, raw messages out). 1 hour.
+  CHAT_WINDOW_MS: 60 * 60 * 1000,
 
   // Rolling summaries
   SUMMARY_TRIGGER_UNSUMMARIZED: 40,
@@ -297,7 +300,14 @@ export const HELP_MESSAGE =
   "Knowledge and research:\n\n" +
   "1. /kb save <title>: <content> saves a note.\n" +
   "2. /kb search <words> searches your knowledge base.\n" +
-  "3. /research <topic> researches a topic with real, cited sources.\n\n" +
+  "3. /research <topic> researches a topic with real, cited sources.\n" +
+  "4. /search <query> — web search (SearXNG self-hosted or Tavily).\n" +
+  "5. /screenshot <url> — capture a page via your renderer.\n" +
+  "6. /extract <url> reads a page; /monitor <url> watches it.\n\n" +
+  "Context rules (v9):\n\n" +
+  "1. A 1-hour pause closes the chat window — a 2-3 line summary is stored, raw messages are deleted.\n" +
+  "2. Standalone questions are answered WITHOUT loading prior context.\n" +
+  "3. /context shows the current window state.\n\n" +
   "Other commands:\n\n" +
   "1. /start shows the welcome message and feature overview.\n" +
   "2. /help shows this command overview.\n" +

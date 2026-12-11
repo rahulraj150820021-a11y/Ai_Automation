@@ -5,11 +5,11 @@
 // hard stops, SSRF-guarded web tools, website monitors.
 
 import { safeJsonParse } from "./automation.js";
-import { LIMITS, fetchWithTimeout, generateId, logError, nowIso } from "./core.js";
+import { LIMITS, fetchWithTimeout, generateId, logError, logInfo, nowIso } from "./core.js";
 import { decodeXmlEntities } from "./files-engine.js";
 import { envCacheDelete, groqChat, isOperator, raiseAlert, recordSecurityEvent, recordSystemEvent, resolveGroqModel } from "./gateway.js";
 import { fetchTavily } from "./research.js";
-import { sendChannelMessage } from "./telegram.js";
+import { sendChannelMessage, telegramSendPhoto } from "./telegram.js";
 
 // =====================================================================
 // V7 — PRODUCTION HARDENING (emergency stop, quota engine, web tools)
@@ -527,16 +527,19 @@ export async function handleSearchCommand(env, chatId, arg, identity) {
   const query = arg.trim();
   if (!query) {
     return sendChannelMessage(env, identity, chatId,
-      "SEARCH\n\nUsage: /search <query>\n\nNeeds Tavily (free tier, TAVILY_API_KEY). /research also works without any key — it uses your RSS feeds and cites real sources.");
+      "SEARCH\n\nUsage: /search <query>\n\nUses SearXNG (self-hosted, no key) when configured, otherwise Tavily (TAVILY_API_KEY). /research also works without any key — it uses your RSS feeds and cites real sources.");
   }
 
-  if (!env.TAVILY_API_KEY) {
+  if (!env.TAVILY_API_KEY && !env.SEARXNG_URL) {
     return sendChannelMessage(env, identity, chatId,
-      "SEARCH\n\nNo web-search key is configured (TAVILY_API_KEY, free tier).\n\n/research <topic> still works: it uses your RSS feeds and cites real sources.");
+      "SEARCH\n\nNo search provider is configured — set SEARXNG_URL (self-hosted, free, no key) or TAVILY_API_KEY.\n\n/research <topic> still works with your RSS feeds and cites real sources.");
   }
 
   try {
-    const results = await fetchTavily(env, query);
+    // SearXNG (self-hosted, free) first; Tavily when configured.
+    const results = env.SEARXNG_URL
+      ? await searxngSearch(env, query)
+      : await fetchTavily(env, query);
     if (!results.length) {
       return sendChannelMessage(env, identity, chatId, `SEARCH\n\nNo results for "${query.slice(0, 60)}".`);
     }
@@ -551,9 +554,67 @@ export async function handleSearchCommand(env, chatId, arg, identity) {
   }
 }
 
-export async function handleScreenshotCommand(env, chatId, identity) {
+export async function handleScreenshotCommand(env, chatId, arg, identity) {
+  // Honest-off without the renderer.
+  if (!resolveScreenshotServiceUrl(env)) {
+    return sendChannelMessage(env, identity, chatId,
+      "SCREENSHOT\n\nNot configured — a self-hosted rendering service is needed first (SCREENSHOT_API_URL + SCREENSHOT_SHARED_SECRET; Cloudflare Browser Rendering is not on the free Workers plan — see TOOLS.md).\n\n/extract <url> reads page content today, and /monitor <url> watches a page for changes.");
+  }
+
+  const rawUrl = String(arg || "").trim().split(/\s+/)[0];
+  if (!rawUrl) {
+    return sendChannelMessage(env, identity, chatId,
+      "SCREENSHOT\n\nUsage: /screenshot <https url>\n\nThe page is rendered by your self-hosted service and returned as a photo.");
+  }
+  if (rawUrl.length > SCREENSHOT_LIMITS.MAX_URL_LENGTH) {
+    return sendChannelMessage(env, identity, chatId, "SCREENSHOT\n\nThat URL is too long.");
+  }
+
+  // Target validation happens here AND inside the renderer (defense in
+  // depth); the renderer must apply the same private-IP blocking.
+  let target;
+  try {
+    target = assertSafeExternalUrl(rawUrl);
+  } catch (error) {
+    return sendChannelMessage(env, identity, chatId,
+      `SCREENSHOT\n\nI can't screenshot that: ${String(error.message || error).slice(0, 120)}`);
+  }
+
+  if (typeof env.SCREENSHOT_SHARED_SECRET !== "string" || env.SCREENSHOT_SHARED_SECRET.length < 16) {
+    return sendChannelMessage(env, identity, chatId,
+      "SCREENSHOT\n\nThe renderer is configured but SCREENSHOT_SHARED_SECRET is missing or too short (≥ 16 chars). Set it with: wrangler secret put SCREENSHOT_SHARED_SECRET");
+  }
+
+  const result = await fetchScreenshotFromService(env, target.toString());
+  if (!result.ok) {
+    const messages = {
+      "not-configured": "The renderer is no longer configured (SCREENSHOT_API_URL).",
+      "bad-secret": "SCREENSHOT_SHARED_SECRET is missing or too short (≥ 16 chars).",
+      timeout: "The renderer timed out (30 s budget).",
+      unreachable: "The renderer is unreachable right now."
+    };
+    logError("screenshot.service", null, { error: result.error });
+    return sendChannelMessage(env, identity, chatId,
+      `SCREENSHOT\n\nThe screenshot could not be taken: ${messages[result.error] || result.error}`);
+  }
+
+  // Telegram-only: photo delivery uses the Bot API. Other channels
+  // get an honest refusal instead of a silent no-op.
+  if (identity.platform !== "telegram") {
+    return sendChannelMessage(env, identity, chatId,
+      `SCREENSHOT\n\nCaptured ${result.imageBytes.length.toLocaleString()} bytes from ${target.hostname}, but this channel (${identity.platform}) cannot deliver photos. Use /screenshot in Telegram.`);
+  }
+
+  const delivered = await telegramSendPhoto(
+    env, chatId, result.imageBytes,
+    `Screenshot of ${target.hostname} — ${new Date().toISOString().slice(0, 19).replace("T", " ")} UTC`
+  ).catch(() => false);
+  if (!delivered) {
+    return sendChannelMessage(env, identity, chatId,
+      "SCREENSHOT\n\nCapture succeeded but the Telegram photo upload failed — please try again.");
+  }
   return sendChannelMessage(env, identity, chatId,
-    "SCREENSHOT\n\nNot configured — a hosted screenshot service must be set up first (SCREENSHOT_API_URL; Cloudflare Browser Rendering is not on the free Workers plan).\n\n/extract <url> reads page content today, and /monitor <url> watches a page for changes.");
+    `SCREENSHOT\n\nCaptured ${target.hostname} (${result.imageBytes.length.toLocaleString()} bytes) via your rendering service.`);
 }
 
 // ---------------------------------------------------------------------
@@ -681,3 +742,129 @@ export async function multiModelResearch(env, identity, topic, mode, sources, pr
   };
 }
 
+// =====================================================================
+// V9 — SEARXNG + SELF-HOSTED SCREENSHOT SERVICE (ported from the
+// user's fork, hardened: the SEARXNG base URL itself is SSRF-guarded)
+// =====================================================================
+
+/**
+ * Self-hosted SearXNG meta-search (no API key, no quota). The base
+ * URL must be a public https endpoint; private ranges are refused.
+ */
+export async function searxngSearch(env, query, options = {}) {
+  const baseUrl = String(env.SEARXNG_URL || "").trim();
+  if (!baseUrl) {
+    return [];
+  }
+  const safeBase = assertSafeExternalUrl(baseUrl.replace(/\/+$/, ""));
+  const limit = Math.min(options.limit || LIMITS.RESEARCH_MAX_SOURCES, 20);
+  const url = `${safeBase.toString()}/search?q=${encodeURIComponent(query)}&format=json&limit=${limit}`;
+
+  const startedAt = Date.now();
+  const response = await fetchWithTimeout(url, {
+    headers: { "Accept": "application/json" }
+  }, LIMITS.RESEARCH_TIMEOUT_MS);
+  if (!response.ok) {
+    throw Object.assign(new Error(`SearXNG responded with status ${response.status}`), {
+      userMessage: "Web search is temporarily unavailable. Please try again shortly."
+    });
+  }
+  const data = await response.json().catch(() => null);
+  const results = Array.isArray(data?.results) ? data.results : [];
+  logInfo("searxng.search", {
+    query: String(query).slice(0, 80),
+    resultCount: results.length,
+    latencyMs: Date.now() - startedAt
+  });
+  return results.map(result => ({
+    title: String(result.title || "").slice(0, 200),
+    url: String(result.url || ""),
+    snippet: String(result.content || "").slice(0, 800),
+    engine: String(result.engine || ""),
+    score: Number(result.score) || 0
+  }));
+}
+
+export const SCREENSHOT_LIMITS = {
+  TIMEOUT_MS: 30000,
+  MAX_IMAGE_BYTES: 5 * 1024 * 1024,
+  MAX_URL_LENGTH: 2000
+};
+
+/** Normalizes the configured renderer endpoint (public https only). */
+export function resolveScreenshotServiceUrl(env) {
+  const raw = typeof env.SCREENSHOT_API_URL === "string" ? env.SCREENSHOT_API_URL.trim() : "";
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:") return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Calls the self-hosted renderer once: POST {url} → image bytes.
+ * Returns { ok, imageBytes?, error? } — never throws. The response is
+ * capped and magic-byte checked so the renderer cannot push arbitrary
+ * files into the chat.
+ */
+export async function fetchScreenshotFromService(env, targetUrl) {
+  const serviceUrl = resolveScreenshotServiceUrl(env);
+  if (!serviceUrl) {
+    return { ok: false, error: "not-configured" };
+  }
+  if (typeof env.SCREENSHOT_SHARED_SECRET !== "string" || env.SCREENSHOT_SHARED_SECRET.length < 16) {
+    return { ok: false, error: "bad-secret" };
+  }
+  const safeService = assertSafeExternalUrl(serviceUrl.toString());
+
+  let response;
+  try {
+    response = await fetchWithTimeout(
+      safeService.toString(),
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${env.SCREENSHOT_SHARED_SECRET}`
+        },
+        body: JSON.stringify({ url: targetUrl })
+      },
+      SCREENSHOT_LIMITS.TIMEOUT_MS
+    );
+  } catch (error) {
+    const timedOut = error?.name === "AbortError";
+    return { ok: false, error: timedOut ? "timeout" : "unreachable" };
+  }
+
+  if (!response.ok) {
+    return { ok: false, error: `renderer responded ${response.status}` };
+  }
+  const declaredLength = Number(response.headers.get("Content-Length"));
+  if (Number.isFinite(declaredLength) && declaredLength > SCREENSHOT_LIMITS.MAX_IMAGE_BYTES) {
+    return { ok: false, error: "image too large" };
+  }
+
+  let imageBytes;
+  try {
+    imageBytes = new Uint8Array(await response.arrayBuffer());
+  } catch {
+    return { ok: false, error: "invalid image payload" };
+  }
+  if (!imageBytes.length) return { ok: false, error: "empty response" };
+  if (imageBytes.length > SCREENSHOT_LIMITS.MAX_IMAGE_BYTES) {
+    return { ok: false, error: "image too large" };
+  }
+
+  const b = imageBytes;
+  const looksLikeImage =
+    (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) ||
+    (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) ||
+    (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50);
+  if (!looksLikeImage) return { ok: false, error: "not an image" };
+
+  return { ok: true, imageBytes };
+}

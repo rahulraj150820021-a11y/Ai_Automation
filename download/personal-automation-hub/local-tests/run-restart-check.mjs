@@ -50,7 +50,12 @@ const request = new Request("https://worker.example/telegram", {
 const response = await worker.fetch(request, env);
 const body = await response.json();
 
-const payload = mock.state.groqChatCalls[0]?.body;
+// v9: the smart-router decision fires first; the answer call — the one
+// whose context must contain the persisted history — is the last one.
+const answerIndex = mock.state.groqChatCalls.findIndex(
+  call => call.body.messages.some(message => message.content === "Message before restart one")
+);
+const payload = mock.state.groqChatCalls[answerIndex]?.body ?? mock.state.groqChatCalls.at(-1)?.body;
 const history = payload?.messages?.slice(1) ?? [];
 
 const ok =

@@ -297,7 +297,10 @@ async function testFreeOnlyGateway() {
     const authorizations = mock.state.groqChatCalls.map(call => call.headers.Authorization);
     check(
       "per-key daily request limit respected: the router moves to the next key",
-      authorizations.length === 2 && authorizations[0] !== authorizations[1],
+      // v9: 4 calls (router + answer per message); the limited key may
+      // serve exactly one request, everything else moves to the other.
+      authorizations.length === 4 &&
+        authorizations.filter(auth => auth.includes("gsk_limited")).length === 1,
       JSON.stringify(authorizations)
     );
     check(

@@ -32,7 +32,9 @@ export function installFetchMock() {
     providerCalls: [],
     googleCalls: [],
     integrationCalls: [],
-    weatherCalls: []
+    weatherCalls: [],
+    searxngCalls: [],
+    rendererCalls: []
   };
 
   let groqHandler = null;
@@ -43,6 +45,8 @@ export function installFetchMock() {
   let ttsHandler = null;
   let googleHandler = null;
   let integrationHandler = null;
+  let searxngHandler = null;
+  let rendererHandler = null;
   let adapterHandler = null;
   const realFetch = globalThis.fetch;
 
@@ -215,6 +219,36 @@ export function installFetchMock() {
           return resolve(jsonResponse({}));
         }
 
+        // SearXNG (self-hosted search, v9).
+        if (href.startsWith("https://searxng.example.com/")) {
+          state.searxngCalls.push({ url: href });
+          if (searxngHandler) {
+            const handled = searxngHandler(href, options);
+            if (handled) return resolve(handled);
+          }
+          return resolve(jsonResponse({
+            results: [
+              { title: "SearXNG result one", url: "https://example.com/one", content: "First snippet about the query.", engine: "google", score: 1 },
+              { title: "SearXNG result two", url: "https://example.com/two", content: "Second snippet.", engine: "bing", score: 2 }
+            ]
+          }));
+        }
+
+        // Self-hosted screenshot renderer (v9).
+        if (href.startsWith("https://renderer.example.com/")) {
+          state.rendererCalls.push({ url: href, options });
+          if (rendererHandler) {
+            const handled = rendererHandler(href, options);
+            if (handled) return resolve(handled);
+          }
+          // Default: a real 1x1 PNG payload.
+          const png = Uint8Array.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0]);
+          return resolve(new Response(png, {
+            status: 200,
+            headers: { "Content-Type": "image/png", "Content-Length": String(png.length) }
+          }));
+        }
+
         // Open-Meteo (keyless weather, v8) — always succeeds.
         if (href.startsWith("https://geocoding-api.open-meteo.com/") ||
             href.startsWith("https://api.open-meteo.com/")) {
@@ -339,6 +373,12 @@ export function installFetchMock() {
     },
     setIntegrationHandler(fn) {
       integrationHandler = fn;
+    },
+    setSearxngHandler(fn) {
+      searxngHandler = fn;
+    },
+    setRendererHandler(fn) {
+      rendererHandler = fn;
     },
     restore() {
       globalThis.fetch = realFetch;
