@@ -192,10 +192,19 @@ encryption-at-rest in D1.
 - **Approval invalidation**: editing an approved plan resets it to
   awaiting approval and removes its schedules — an approval can never
   cover actions it was not given for.
-- **Encryption-key rotation**: set AI_CREDENTIAL_ENCRYPTION_KEY to the
-  new value and AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS to the old one;
-  stored keys decrypt via the previous key during the transition.
-  Rotate, re-test keys, then remove the previous secret.
+- **Encryption-key rotation** (completed in v9.3): set
+  AI_CREDENTIAL_ENCRYPTION_KEY to the new value and
+  AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS to the old one, then deploy.
+  Stored keys decrypt via the previous key during the transition (the
+  v9.2 fallback was dead code — `decryptSecretWithKey` ignored its key
+  argument, so following this procedure made every stored key
+  unreadable; fixed and regression-tested in v9.3). Finish the rotation
+  by re-encrypting: `/rotate_keys confirm` in Telegram or
+  `POST /dashboard/api/ai/keys/reencrypt { "confirm": true }` — every
+  stored key is decrypted via the previous key and rewritten with the
+  current one (operator-only, audited, idempotent; rows neither key
+  can decrypt are reported and left untouched, never deleted). Verify
+  with `/ai_test`, then remove AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS.
 - **Tool registry disablement**: a disabled tool is refused in new plans
   and fails honestly in already-approved ones (permanent error, recorded).
 

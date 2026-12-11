@@ -1,5 +1,34 @@
 # Changelog
 
+## v9.3 — encryption-key rotation, completed (2026-12-11)
+
+**883 automated checks** across ten suites (new: v9.3-tests, 25 checks).
+
+- **Fixed a latent defect that broke the documented encryption-key
+  rotation**: `decryptSecretWithKey` ignored its `encryptionKey`
+  argument and always derived the AES key from
+  `env.AI_CREDENTIAL_ENCRYPTION_KEY` — the
+  `AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS` fallback was dead code, so
+  following the SECURITY.md rotation procedure would have made every
+  stored API key unreadable (whole AI gateway down until each key was
+  re-entered). The fallback now honors its argument (per-secret key
+  cache), with a regression test reproducing the exact defect.
+- **Re-encryption migration** (`src/gateway.js`
+  `reencryptAllCredentials`): completes a rotation by decrypting every
+  stored key via current-or-previous and rewriting it with the current
+  key, so `AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS` can be dropped.
+  Operator-only, audited (`credentials_reencrypted` with
+  total/migrated/unchanged/failed counts), idempotent (rows already on
+  the current key are untouched); rows neither key can decrypt are
+  reported honestly and left in place — never guessed at, never
+  deleted.
+- **Two trigger surfaces**: `/rotate_keys confirm` Telegram command
+  (operator-gated, confirmation-required, registered in the bot menu)
+  and `POST /dashboard/api/ai/keys/reencrypt { "confirm": true }`
+  (operator + CSRF gated).
+- SECURITY.md rotation procedure rewritten to the actually-working
+  steps; audit docs updated (defect entry + checklist re-tally).
+
 ## v9.2 — the six PARTIAL requirements, closed (2026-12-11)
 
 **858 automated checks** across nine suites (new: v9.2-tests, 84 checks;

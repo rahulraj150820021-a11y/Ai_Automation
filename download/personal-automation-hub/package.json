@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Personal Automation Hub: production-hardened personal AI operating system \u2014 free-only multi-provider AI gateway with hard quota stops and circuit breakers, emergency stop, voice (Groq Whisper STT + self-hosted TTS), file intelligence (PDF/DOCX/XLSX/PPTX via in-Worker DEFLATE), image intelligence, multi-model consensus research, SSRF-guarded web tools + website monitors, tool registry, knowledge graph, conditional automations with approval invalidation, restore-capable backups, 28-section dashboard. This package.json exists so Node treats worker.js as an ES module for the local test suite; deployment does not need it.",
   "scripts": {
-    "test": "node local-tests/worker-tests.mjs && node local-tests/platform-tests.mjs && node local-tests/v5-tests.mjs && node local-tests/v6-tests.mjs && node local-tests/v7-tests.mjs && node local-tests/v8-tests.mjs && node local-tests/v9-tests.mjs && node local-tests/v9.2-tests.mjs && node local-tests/migration-tests.mjs",
+    "test": "node local-tests/worker-tests.mjs && node local-tests/platform-tests.mjs && node local-tests/v5-tests.mjs && node local-tests/v6-tests.mjs && node local-tests/v7-tests.mjs && node local-tests/v8-tests.mjs && node local-tests/v9-tests.mjs && node local-tests/v9.2-tests.mjs && node local-tests/v9.3-tests.mjs && node local-tests/migration-tests.mjs",
     "check": "node --check worker.js && node --check src/files-engine.js && node --check src/dashboard-html.js",
     "benchmark": "node local-tests/benchmark.mjs"
   }

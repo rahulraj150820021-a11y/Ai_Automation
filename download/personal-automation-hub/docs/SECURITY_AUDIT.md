@@ -80,3 +80,23 @@ All checks below are enforced in code and covered by named test suites (768/768 
 **Live checks still to run after deployment** (see `docs/OPERATIONS_RUNBOOK.md` §7b):
 run `node scripts/live-verify.mjs` — 11 areas including the events endpoint's
 fail-closed behaviour and dashboard API auth enforcement over the real internet.
+
+## v9.3 additions (encryption-key rotation, completed)
+
+- **Fixed (HIGH, latent):** `decryptSecretWithKey` ignored its `encryptionKey`
+  argument and always derived the AES key from `AI_CREDENTIAL_ENCRYPTION_KEY`,
+  so the documented previous-key fallback was dead code — following the
+  SECURITY.md rotation procedure would have made every stored API key
+  unreadable after the deploy. The function now derives the key from the
+  secret it is given (cached per secret). Regression test reproduces the
+  exact defect (v9.3-tests, "decryptSecretWithKey honors its explicit key
+  argument").
+- **Re-encryption migration** (`reencryptAllCredentials`): completes a
+  rotation by rewriting every stored key with the current key. Operator-only
+  (dashboard `ai/keys/reencrypt` with operator + CSRF + confirm, or the
+  `/rotate_keys confirm` Telegram command); audited via
+  `ai_provider_audit` (`credentials_reencrypted` with total/migrated/
+  unchanged/failed counts); idempotent; rows neither key can decrypt are
+  reported with their id/name/reason and left untouched — never deleted,
+  and no plaintext ever leaves the encryption boundary (results report
+  counts only). 25 checks in `v9.3-tests.mjs`.

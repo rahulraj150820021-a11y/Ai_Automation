@@ -7,7 +7,7 @@
 import { getChatWindowState } from "./context-window.js";
 import { detectIntent, handleAiMessage, handleAttachmentMessage, handleGoalCommand, handleGoalsNl, handleTaskCommand } from "./agent.js";
 import { PLAN_CALLBACK_PATTERN, approvePlanByOwner, getToolCatalog, handleAutomationRequest, handleCancelCommand, handleEventsListCommand, handleManagementNl, handlePauseCommand, handlePlansCommand, handleResumeCommand, handleRetryCommand, handleRunsCommand, handleSchedulesCommand, handleStatusCommand, rejectPlanByOwner } from "./automation.js";
-import { MENU_CALLBACK_PATTERN, MENU_CALLBACK_PREFIX, answerCallbackQuerySafe, handleAgentsCommand, handleAiCommand, handleAiFailoversCommand, handleAiHealthCommand, handleAiKeysCommand, handleAiModelsCommand, handleAiRouteCommand, handleAiStatusCommand, handleAiTestCommand, handleAlertsCommand, handleBackupCommand, handleBackupStatusCommand, handleClearMemory, handleDraftCommand, handleFileCommand, handleFilesCommand, handleForget, handleGraphCommand, handleHistory, handleHistoryCommand, handleImageCommand, handleIntegrationsCommand, handleLogsCommand, handleMemoryList, handleRemember, handleRemindersCommand, handleRunCommand, handleSettingsCommand, handleSkillsCommand, handleSystemCommand, handleVoiceCommand, handleVoiceSettingsCommand, handleWeatherCommand, menuButton, presentMenu, renderMenuPage, sendMenuCommand, sendTelegramWithKeyboard } from "./commands.js";
+import { MENU_CALLBACK_PATTERN, MENU_CALLBACK_PREFIX, answerCallbackQuerySafe, handleAgentsCommand, handleAiCommand, handleAiFailoversCommand, handleAiHealthCommand, handleAiKeysCommand, handleAiModelsCommand, handleAiRouteCommand, handleAiStatusCommand, handleAiTestCommand, handleAlertsCommand, handleBackupCommand, handleBackupStatusCommand, handleClearMemory, handleDraftCommand, handleFileCommand, handleFilesCommand, handleForget, handleGraphCommand, handleHistory, handleHistoryCommand, handleImageCommand, handleIntegrationsCommand, handleLogsCommand, handleMemoryList, handleRemember, handleRemindersCommand, handleRotateKeysCommand, handleRunCommand, handleSettingsCommand, handleSkillsCommand, handleSystemCommand, handleVoiceCommand, handleVoiceSettingsCommand, handleWeatherCommand, menuButton, presentMenu, renderMenuPage, sendMenuCommand, sendTelegramWithKeyboard } from "./commands.js";
 import { AI_UNAVAILABLE_MESSAGE, HELP_MESSAGE, LIMITS, MEMORY_DB_ERROR_MESSAGE, RATE_LIMIT_MESSAGE, START_MESSAGE, checkRateLimit, checkUserAndGlobalRateLimit, cleanTelegramText, fetchWithTimeout, isRetriableStatus, logError, logInfo, nowIso, retryDelayMs, sleep, splitMessage } from "./core.js";
 import { handleDashboardCommand, handleUsageCommand } from "./dashboard.js";
 import { handleEmergencyStopCommand, handleExtractCommand, handleMonitorCommand, handleMonitorsListCommand, handleResumeAllCommand, handleScreenshotCommand, handleSearchCommand, handleStopMonitorCommand } from "./hardening.js";
@@ -734,6 +734,10 @@ export async function handleCommand(env, chatId, chatKey, command, arg, identity
     case "/backup_status":
       return withAutomationDbGuard(env, chatId, identity, () =>
         handleBackupStatusCommand(env, chatId, identity)
+      );
+    case "/rotate_keys":
+      return withAutomationDbGuard(env, chatId, identity, () =>
+        handleRotateKeysCommand(env, chatId, arg, identity)
       );
     case "/settings":
       return withAutomationDbGuard(env, chatId, identity, () =>
