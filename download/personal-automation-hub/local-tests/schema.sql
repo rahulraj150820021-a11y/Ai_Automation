@@ -785,6 +785,14 @@ CREATE TABLE IF NOT EXISTS conversation_model_prefs (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (platform, platform_user_id, chat_id)
 );
+CREATE TABLE IF NOT EXISTS conversation_metadata (
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (platform, platform_user_id, chat_id)
+);
 CREATE TABLE IF NOT EXISTS apps_script_connections (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

@@ -138,6 +138,30 @@ details.collapse .body{padding:0 .9rem .9rem}
   background:linear-gradient(90deg,transparent,var(--card2),transparent);
   animation:shimmer 1.3s infinite}
 @keyframes shimmer{100%{transform:translateX(100%)}}
+/* --- Chat markdown (v16) --- */
+.bubble-btns{display:flex;flex-direction:column;gap:.1rem}
+.md-code{position:relative;background:var(--bg);border:1px solid var(--line);
+  border-radius:var(--radius);padding:.6rem;margin:.4rem 0;overflow-x:auto;max-width:100%}
+.md-code code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.78rem;
+  white-space:pre-wrap;word-break:break-word}
+.md-copy{position:absolute;top:.25rem;right:.25rem;font-size:.68rem}
+.bubble code{background:var(--card2);border-radius:.3rem;padding:.05rem .3rem;font-size:.85em}
+.bubble a{color:var(--accent)}
+.bubble ul{margin:.3rem 0 .3rem 1.1rem}
+#chatRenameInput{padding:.35rem .5rem;border-radius:var(--radius);border:1px solid var(--line);
+  background:var(--bg);color:inherit;font-size:.85rem;max-width:11rem}
+/* --- Command palette (v16) --- */
+#cmdk{position:fixed;inset:0;z-index:60;display:none;background:rgba(0,0,0,.45);
+  align-items:flex-start;justify-content:center;padding-top:12vh}
+#cmdk.open{display:flex}
+#cmdk-box{width:min(92vw,30rem);background:var(--card);border:1px solid var(--line);
+  border-radius:var(--radius);box-shadow:0 .5rem 2rem var(--shadow);overflow:hidden}
+#cmdk-box input{width:100%;padding:.8rem 1rem;border:0;background:transparent;color:inherit;
+  font-size:1rem;outline:none;border-bottom:1px solid var(--line)}
+#cmdk-list{max-height:50vh;overflow-y:auto}
+#cmdk-list button{display:flex;width:100%;justify-content:space-between;gap:.6rem;
+  padding:.55rem .9rem;background:none;border:0;color:var(--text);font-size:.88rem;cursor:pointer;text-align:left}
+#cmdk-list button:hover,#cmdk-list button.sel{background:var(--card2)}
 /* --- Apps Script runner (v13) --- */
 .innercard{border:1px solid var(--line);border-radius:var(--radius);padding:.6rem;margin-top:.5rem}
 .asresult{background:var(--bg);border:1px solid var(--line);border-radius:var(--radius);
@@ -208,6 +232,7 @@ details.collapse .body{padding:0 .9rem .9rem}
     <form id="headerSearch" role="search">
       <input id="headerSearchInput" type="search" placeholder="Search everything…" aria-label="Search everything" maxlength="120">
     </form>
+    <button class="hbtn" id="cmdkBtn" title="Command palette (Ctrl+K)">&#8984;K</button>
     <button class="hbtn" id="refreshBtn" title="Reload the current section">Refresh</button>
   </header>
   <div id="content" aria-live="polite"><div class="loading">Loading…</div></div>
@@ -217,6 +242,10 @@ details.collapse .body{padding:0 .9rem .9rem}
 <div class="moresh" id="moresh" role="dialog" aria-modal="true" aria-label="All sections">
   <div class="panel"><div id="moreshList"></div><button class="close" id="moreshClose">Close</button></div>
 </div>
+<div id="cmdk" aria-hidden="true"><div id="cmdk-box" role="dialog" aria-modal="true" aria-label="Command palette">
+<input id="cmdkInput" type="text" placeholder="Go to a section or AI tab…" aria-label="Search commands" autocomplete="off">
+<div id="cmdk-list" role="listbox"></div>
+</div></div>
 <div id="toast" role="status"></div>
 <script>
 "use strict";
@@ -280,6 +309,50 @@ function toggleTheme(){
   localStorage.setItem("hub.theme", next);
   const buttons = document.querySelectorAll("[data-act='theme-toggle']");
   buttons.forEach(b => { b.textContent = next === "light" ? "🌙 Dark mode" : "☀ Light mode"; });
+}
+
+// ---- Command palette (v16): Ctrl/Cmd+K quick navigation ----
+const CMDK_ITEMS = SECTIONS.map(pair => ({ label: pair[1], target: pair[0] }))
+  .concat(AI_TABS.map(pair => ({ label: "AI: " + pair[1], target: "ai", aiTab: pair[0] })));
+let cmdkIndex = 0;
+function cmdkFilter(text){
+  const q = String(text || "").trim().toLowerCase();
+  return !q ? CMDK_ITEMS : CMDK_ITEMS.filter(item => item.label.toLowerCase().includes(q));
+}
+function renderCmdkList(){
+  const list = document.getElementById("cmdk-list");
+  if (!list) return;
+  const items = cmdkFilter(document.getElementById("cmdkInput").value).slice(0, 12);
+  if (cmdkIndex >= items.length) cmdkIndex = Math.max(0, items.length - 1);
+  list.innerHTML = items.map((item, index) =>
+    '<button role="option" aria-selected="' + (index === cmdkIndex) + '" class="' + (index === cmdkIndex ? "sel" : "") + '" data-cmdk="' + index + '">' +
+    esc(item.label) + (item.aiTab ? " <span class='note'>" + esc(item.aiTab) + "</span>" : "") +
+    "</button>").join("") || '<div style="padding:.7rem .9rem" class="note">No matches.</div>';
+  list._items = items;
+}
+function openCmdk(){
+  const palette = document.getElementById("cmdk");
+  if (!palette) return;
+  palette.classList.add("open");
+  palette.setAttribute("aria-hidden", "false");
+  cmdkIndex = 0;
+  renderCmdkList();
+  const input = document.getElementById("cmdkInput");
+  if (input) { input.value = ""; input.focus(); }
+}
+function closeCmdk(){
+  const palette = document.getElementById("cmdk");
+  if (!palette) return;
+  palette.classList.remove("open");
+  palette.setAttribute("aria-hidden", "true");
+}
+function runCmdk(item){
+  if (!item) return;
+  closeCmdk();
+  if (item.aiTab) { aiTab = item.aiTab; current = "ai"; }
+  else { current = item.target; }
+  renderNav();
+  load();
 }
 
 let searchQuery = "";
@@ -390,14 +463,17 @@ function toast(text, isError){
 async function api(path, options = {}, body){
   const headers = { "X-Hub-CSRF": "1" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (inflight) inflight.abort();
-  inflight = new AbortController();
+  // options.signal wins: the chat Stop button aborts its own turn while
+  // section switches still cancel the previous section request.
+  if (inflight && !options.signal) inflight.abort();
+  const own = options.signal ? null : new AbortController();
+  if (own) inflight = own;
   const response = await fetch("/dashboard/api/" + path, {
     ...options, headers, credentials: "same-origin",
-    signal: inflight.signal,
+    signal: options.signal || (own ? own.signal : undefined),
     body: body !== undefined ? JSON.stringify(body) : undefined
   });
-  inflight = null;
+  if (own) inflight = null;
   if (response.status === 401) {
     throw Object.assign(new Error("Session expired. Generate a new link with /dashboard in chat."), { unauthorized: true });
   }
@@ -1026,8 +1102,11 @@ function renderCcProviders(h){
     '<div class="card-unit"><div class="title">' + esc(pr.display_name) + " " +
     badge(pr.quota_state === "exhausted" ? "paused" : (pr.circuit_state === "open" ? "degraded" : "ok")) + "</div>" +
     '<div class="meta">ID: ' + esc(pr.id) + (pr.kind ? " · " + esc(pr.kind) : "") + "<br>" +
-    "Free tier: " + esc(pr.free_tier || "unknown") + "<br>" +
-    "Keys: " + (pr.healthyKeys || 0) + " healthy / " + (pr.keyCount || 0) + " total</div></div>"
+    "Free tier: " + esc(pr.free_tier || "unknown") + ' <select class="chatpick" data-act="provider-classify" data-id="' + esc(pr.id) + '" aria-label="Pricing classification for ' + esc(pr.display_name) + '">' +
+      ["free", "paid", "unknown"].map(tier =>
+        '<option value="' + tier + '"' + ((pr.free_tier || "unknown") === tier ? " selected" : "") + ">" + tier + "</option>").join("") +
+    "</select><br>" +
+    "Keys: " + (pr.healthyKeys || 0) + " healthy / " + (pr.keyCount || 0) + ' total</div><div class="note">Free-only mode serves only "free" — set this only from verified pricing.</div></div>'
   ).join("") + "</div>" +
   (h.providers.length ? "" : emptyNote("No providers yet. Add one above, or add a key for the built-in Groq/OpenAI providers in the API Keys tab."));
 }
@@ -1190,11 +1269,12 @@ function renderChat(d){
     chatState.key = active ? active.key : null;
     chatState.model = active ? active.model : null;
     chatState.pinned = active ? active.pinned : false;
+    chatState.title = active ? active.title : null;
   }
   const list = conversations.map(c =>
     '<button class="chat-item' + (c.chatId === chatState.current ? " on" : "") + '" data-act="chat-open" data-id="' + esc(c.chatId) + '">' +
       '<span class="chat-item-source">' + (c.source === "dashboard" ? "✎" : "✉") + "</span>" +
-      '<span class="chat-item-title">' + esc(String(c.chatId).slice(0, 22)) + "</span>" +
+      '<span class="chat-item-title">' + esc(c.title || String(c.chatId).slice(0, 22)) + "</span>" +
       '<span class="chat-item-meta">' + (c.model ? esc(c.model) + (c.pinned ? " 📌" : "") : "auto") + " · " + when(c.lastAt) + "</span>" +
     "</button>").join("");
 
@@ -1205,15 +1285,17 @@ function renderChat(d){
       "</div>" +
       '<select id="chatPick" aria-label="Choose conversation" class="chatpick">' +
         (conversations.length
-          ? conversations.map(c => '<option value="' + esc(c.chatId) + '"' + (c.chatId === chatState.current ? " selected" : "") + ">" +
-              esc((c.source === "dashboard" ? "✎ " : "✉ ") + String(c.chatId).slice(0, 26) + (c.model ? " — " + c.model : "")) + "</option>").join("")
+            ? conversations.map(c => '<option value="' + esc(c.chatId) + '"' + (c.chatId === chatState.current ? " selected" : "") + ">" +
+              esc((c.source === "dashboard" ? "✎ " : "✉ ") + (c.title || String(c.chatId).slice(0, 26)) + (c.model ? " — " + c.model : "")) + "</option>").join("")
           : '<option value="">No conversations yet</option>') +
       "</select>" +
       (list ? '<div class="chatitems">' + list + "</div>" : emptyNote("Send your first message to start a chat.")) +
     "</div>" +
     '<div class="chatmain">' +
       '<div class="chathead">' +
-        '<div><b>Chat</b> <span class="note" id="chatModelNote">' +
+        '<div><b id="chatTitleText">' + esc(chatState.title || chatState.current || "Chat") + '</b>' +
+        (chatState.current ? ' <button class="bubble-btn" data-act="chat-rename" aria-label="Rename conversation">✎</button>' : "") +
+        ' <span class="note" id="chatModelNote">' +
           (chatState.current
             ? "model: " + (chatState.model ? esc(chatState.model) + (chatState.pinned ? " (pinned)" : "") : "automatic routing")
             : "start a conversation") + "</span></div>" +
@@ -1232,27 +1314,97 @@ function renderChat(d){
         '<textarea id="chatInput" rows="2" maxlength="8000" placeholder="Message your assistant…" aria-label="Message" ' +
           (chatState.current ? "" : "disabled") + "></textarea>" +
         '<button class="submit" type="submit" id="chatSend" ' + (chatState.current ? "" : "disabled") + ">Send</button>" +
+        '<button class="hbtn" type="button" id="chatStop" style="display:none">■ Stop</button>' +
       "</form>" +
     "</div>" +
   "</div>";
 }
 
-function chatBubble(message, index){
+function chatBubble(message, index, isLast){
   const mine = message.role === "user";
+  const body = mine || message.failed
+    ? esc(message.content)
+    : mdToHtml(message.content);
+  const actions = mine ? "" :
+    '<button class="bubble-btn" data-act="chat-copy" data-id="' + index + '" aria-label="Copy reply">⧉</button>' +
+    (isLast && !chatState.sending
+      ? '<button class="bubble-btn" data-act="chat-regenerate" aria-label="Regenerate reply">↻</button>'
+      : "");
   return '<div class="bubble-row ' + (mine ? "mine" : "") + '">' +
-    '<div class="bubble">' + esc(message.content) + "</div>" +
-    (mine ? "" :
-      '<button class="bubble-btn" data-act="chat-copy" data-id="' + index + '" aria-label="Copy reply">⧉</button>') +
+    '<div class="bubble">' + body + "</div>" +
+    '<span class="bubble-btns">' + actions + "</span>" +
   "</div>";
+}
+
+/** Safe minimal markdown for assistant replies: HTML-escaped FIRST, then
+ *  only our own tags are introduced. Fenced code blocks with a copy
+ *  button, inline code, bold, italic, links (https only), simple
+ *  headings and list markers. Never trusts model output as HTML. */
+function mdToHtml(text){
+  const src = String(text || "");
+  const blocks = [];
+  // Pull fenced code blocks out before any other transform. The fence is
+  // built from char codes because this whole script lives inside the
+  // page template — a literal backtick would terminate it.
+  const FENCE = String.fromCharCode(96, 96, 96);
+  const fencePattern = new RegExp(FENCE + "([a-zA-Z0-9+#-]*)\\\\n([\\\\s\\\\S]*?)" + FENCE, "g");
+  let work = src.replace(fencePattern, (m0, lang, code) => {
+    blocks.push({ lang, code });
+    return "\\u00a7BLOCK" + (blocks.length - 1) + "\\u00a7";
+  });
+  work = esc(work);
+  // Fenced blocks return as pre+code with a copy button.
+  work = work.replace(/\\u00a7BLOCK(\\d+)\\u00a7/g, (m0, i2) => {
+    const block = blocks[Number(i2)];
+    return '<pre class="md-code"><button class="bubble-btn md-copy" data-act="code-copy" type="button">&#10625; copy</button>' +
+      '<code>' + esc(block.code.replace(/\\n$/, "")) + "</code></pre>";
+  });
+  const lines = work.split("\\n");
+  const out = [];
+  let inList = false;
+  for (const line of lines) {
+    const listMatch = line.match(/^\\s*[-\u2022]\\s+(.*)$/);
+    if (listMatch) {
+      if (!inList) { out.push("<ul>"); inList = true; }
+      out.push("<li>" + inlineMd(listMatch[1]) + "</li>");
+      continue;
+    }
+    if (inList) { out.push("</ul>"); inList = false; }
+    const heading = line.match(/^(#{1,4})\\s+(.*)$/);
+    if (heading) {
+      out.push("<b>" + inlineMd(heading[2]) + "</b>");
+      continue;
+    }
+    out.push(inlineMd(line));
+  }
+  if (inList) out.push("</ul>");
+  const liFix = new RegExp("</li><br><li>", "g");
+  const openListFix = new RegExp("<br><ul>", "g");
+  const closeListFix = new RegExp("</ul><br>", "g");
+  return out.filter(part => part !== "").join("<br>")
+    .replace(liFix, "</li><li>")
+    .replace(openListFix, "<ul>").replace(closeListFix, "</ul>");
+}
+function inlineMd(escaped){
+  const TICK = String.fromCharCode(96);
+  const tickPattern = new RegExp(TICK + "([^" + TICK + "]+)" + TICK, "g");
+  return String(escaped)
+    .replace(tickPattern, "<code>$1</code>")
+    .replace(/\\*\\*([^*]+)\\*\\*/g, "<b>$1</b>")
+    .replace(/(^|[^*])\\*([^*]+)\\*/g, "$1<i>$2</i>")
+    .replace(/\\[([^\\]]+)\\]\\((https:\\/\\/[^\\s)]+)\\)/g,
+      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
 }
 
 function renderChatThread(){
   const thread = document.getElementById("chatThread");
   if (!thread) return;
   thread.innerHTML = chatState.log.length
-    ? chatState.log.map(chatBubble).join("") +
+    ? chatState.log.map((m, i) => chatBubble(m, i, i === chatState.log.length - 1)).join("") +
       (chatState.sending ? '<div class="bubble-row"><div class="bubble bubble-thinking"><span class="dotpulse"></span> thinking…</div></div>' : "")
     : emptyNote("No messages in this conversation yet.");
+  const titleEl = document.getElementById("chatTitleText");
+  if (titleEl) titleEl.textContent = chatState.title || chatState.current || "Chat";
   const usage = chatState.lastUsage;
   const modelNote = document.getElementById("chatModelNote");
   if (modelNote) {
@@ -1272,6 +1424,10 @@ async function loadChatThread(){
   const result = await api("chat/messages?chat=" + encodeURIComponent(chatState.current));
   const data = result.data || {};
   chatState.log = data.messages || [];
+  if (chatState.list) {
+    const active = chatState.list.find(c => c.chatId === chatState.current);
+    chatState.title = active ? active.title : chatState.title;
+  }
   chatState.model = data.model || null;
   chatState.pinned = data.pinned === true;
   chatState.key = data.key || chatState.key;
@@ -1313,18 +1469,61 @@ async function sendChatMessage(){
   chatState.sending = true;
   chatState.log.push({ role: "user", content: text });
   renderChatThread();
-  const result = await post("chat/send", { chat: chatState.current, message: text });
+  updateChatSendButtons(true);
+
+  // v16: this turn's request owns its abort controller — Stop cancels
+  // the browser's wait; the server may still finish (the reply then
+  // appears on the next refresh, never silently dropped).
+  chatState.abort = new AbortController();
+  let result = null;
+  try {
+    result = await api("chat/send", { method: "POST", signal: chatState.abort.signal },
+      { chat: chatState.current, message: text });
+  } catch (error) {
+    if (chatState.abort.signal.aborted) {
+      chatState.log.push({ role: "assistant", failed: true,
+        content: "⚠ Stopped. The server may still complete this turn — refresh to see it if it finished." });
+    } else {
+      chatState.log.push({ role: "assistant", failed: true,
+        content: "⚠ " + (error.message || "The request failed.") });
+    }
+  }
   chatState.sending = false;
+  chatState.abort = null;
   if (result && result.ok) {
     chatState.log.push({ role: "assistant", content: result.reply });
     chatState.model = result.model || chatState.model;
     chatState.lastUsage = result.usage || null;
-  } else {
-    // Honest failure with a retry affordance (never a fake reply).
-    chatState.log.push({ role: "assistant", content: "⚠ " + ((result && result.error) || "The request failed.") + "\\n\\n(Tap ↻ to retry.)", failed: true });
+  } else if (result && !result.ok) {
+    chatState.log.push({ role: "assistant", failed: true,
+      content: "⚠ " + ((result.error && result.error.message) || result.error || "The request failed.") + "  (Tap ↻ to retry.)" });
   }
+  updateChatSendButtons(false);
   renderChatThread();
   if (result && result.ok) loadChatConversations();
+}
+function updateChatSendButtons(sending){
+  const send = document.getElementById("chatSend");
+  const stop = document.getElementById("chatStop");
+  if (send) send.style.display = sending ? "none" : "";
+  if (stop) stop.style.display = sending ? "" : "none";
+}
+
+/** Regenerate: drop the last assistant reply in the view and re-send
+ *  the last user message through the same pipeline. Both attempts stay
+ *  in the stored history — refresh shows everything. */
+async function regenerateChatReply(){
+  if (chatState.sending || !chatState.current) return;
+  let lastUser = null;
+  while (chatState.log.length) {
+    const last = chatState.log[chatState.log.length - 1];
+    chatState.log.pop();
+    if (last.role === "user") { lastUser = last.content; break; }
+  }
+  if (!lastUser) { renderChatThread(); return; }
+  const input = document.getElementById("chatInput");
+  if (input) { input.value = lastUser; }
+  await sendChatMessage();
 }
 
 async function loadChatConversations(){
@@ -1334,6 +1533,7 @@ async function loadChatConversations(){
     const active = conversations.find(c => c.chatId === chatState.current);
     chatState.model = active ? active.model : chatState.model;
     chatState.pinned = active ? active.pinned : chatState.pinned;
+    chatState.title = active ? (active.title || chatState.title) : chatState.title;
   }
   chatState.list = conversations;
 }
@@ -1345,6 +1545,10 @@ function bindChat(){
   if (form) form.addEventListener("submit", event => {
     event.preventDefault();
     sendChatMessage();
+  });
+  const stop = document.getElementById("chatStop");
+  if (stop) stop.addEventListener("click", () => {
+    if (chatState.abort) chatState.abort.abort();
   });
   if (pick) pick.addEventListener("change", () => {
     chatState.current = pick.value || null;
@@ -1936,6 +2140,20 @@ function bindSection(){
 }
 
 // ---------------------------- action delegation ----------------------------
+document.addEventListener("change", async event => {
+  const select = event.target;
+  if (select?.dataset?.act === "provider-classify") {
+    const result = await post("ai/providers/classify", {
+      providerId: select.dataset.id, freeTier: select.value
+    });
+    if (result && result.ok) {
+      toast('Classified as ' + select.value + ". Free-only routing now follows this.");
+    } else {
+      toast((result && result.error) || "Could not save the classification.", true);
+      load();
+    }
+  }
+});
 document.addEventListener("click", async event => {
   const button = event.target.closest("button[data-act], button[data-section], button[data-aitab], button[data-more]");
   if (!button) return;
@@ -2030,6 +2248,11 @@ document.addEventListener("click", async event => {
       if (result) { toast(result.message || "Disconnected."); load(); }
       break;
     }
+    case "provider-classify": {
+      // change event on a select, not a click — handled by the delegated
+      // change listener below; this case exists so a stray click is a no-op.
+      break;
+    }
     case "run-retry": {
       const result = await post("runs/retry", { id });
       if (result && result.ok) { toast(result.message || "Re-queued."); load(); }
@@ -2055,6 +2278,51 @@ document.addEventListener("click", async event => {
     }
     case "chat-refresh": {
       loadChatThread();
+      break;
+    }
+    case "chat-rename": {
+      const head = document.querySelector(".chathead > div");
+      if (!head) break;
+      const current = chatState.title || "";
+      head.innerHTML = '<b>Chat</b> ' +
+        '<input id="chatRenameInput" maxlength="120" aria-label="Conversation title" value="' + esc(current) + '"> ' +
+        '<button class="hbtn" data-act="chat-rename-save">Save</button> ' +
+        '<button class="hbtn" data-act="chat-rename-cancel">Cancel</button>';
+      const renameInput = document.getElementById("chatRenameInput");
+      if (renameInput) { renameInput.focus(); renameInput.select(); }
+      break;
+    }
+    case "chat-rename-save": {
+      const input = document.getElementById("chatRenameInput");
+      const title = input ? input.value.trim() : "";
+      if (!title || !chatState.current) break;
+      const result = await post("chat/rename", { chat: chatState.current, title });
+      if (result && result.ok) {
+        chatState.title = title;
+        toast("Conversation renamed.");
+        load();
+      } else {
+        toast((result && result.error) || "Rename failed.", true);
+      }
+      break;
+    }
+    case "chat-rename-cancel": {
+      load();
+      break;
+    }
+    case "chat-regenerate": {
+      await regenerateChatReply();
+      break;
+    }
+    case "code-copy": {
+      const code = button.closest("pre")?.querySelector("code");
+      if (!code) break;
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        toast("Code copied.");
+      } catch {
+        toast("Copying was blocked by the browser.", true);
+      }
       break;
     }
     case "chat-copy": {
@@ -2291,6 +2559,37 @@ nav.addEventListener("keydown", event => {
 renderNav();
 load();
 refreshNavBadge();
+
+document.getElementById("cmdkBtn").addEventListener("click", openCmdk);
+document.getElementById("cmdk").addEventListener("click", event => {
+  if (event.target.id === "cmdk") closeCmdk();
+});
+document.getElementById("cmdk-list").addEventListener("click", event => {
+  const option = event.target.closest("button[data-cmdk]");
+  if (!option) return;
+  const items = document.getElementById("cmdk-list")._items || [];
+  runCmdk(items[Number(option.dataset.cmdk)]);
+});
+document.getElementById("cmdkInput").addEventListener("input", () => {
+  cmdkIndex = 0;
+  renderCmdkList();
+});
+document.getElementById("cmdkInput").addEventListener("keydown", event => {
+  const items = (document.getElementById("cmdk-list")._items || []);
+  if (event.key === "ArrowDown") { event.preventDefault(); cmdkIndex = Math.min(items.length - 1, cmdkIndex + 1); renderCmdkList(); }
+  else if (event.key === "ArrowUp") { event.preventDefault(); cmdkIndex = Math.max(0, cmdkIndex - 1); renderCmdkList(); }
+  else if (event.key === "Enter") { event.preventDefault(); runCmdk(items[cmdkIndex]); }
+  else if (event.key === "Escape") { closeCmdk(); }
+});
+document.addEventListener("keydown", event => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    const palette = document.getElementById("cmdk");
+    if (palette && palette.classList.contains("open")) closeCmdk(); else openCmdk();
+  } else if (event.key === "Escape") {
+    closeCmdk();
+  }
+});
 </script>
 </body>
 </html>` : `<!DOCTYPE html>

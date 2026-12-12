@@ -45,3 +45,27 @@ the provider lists into the model catalog.
 
 `src/gateway.js` (registry, encryption, routing, health), `schema-upgrades-v10.sql`
 (v10 tables), `schema.sql` (full schema incl. `ai_providers`).
+
+
+## Optional gateways researched in v16 (verified contracts only)
+
+### Kilo AI Gateway — VERIFIED, supported as a custom provider
+- Official docs: https://kilo.ai/docs/gateway — unified OpenAI-compatible API.
+- Base URL: `https://ai-gateway.kilo.ai/api/v1` (OpenAI `/chat/completions` shape).
+- Auth: API key (`Authorization: Bearer …`), per-request/per-token metered billing.
+- Setup: AI Control Center → Providers → add (name: Kilo, base URL above, kind:
+  openai) → add your API key in the API Keys tab → **classify pricing as paid**
+  (or unknown until you verify your plan). It is metered — never classify it
+  free, and strict free-only mode will exclude it until you verify a free tier
+  from official pricing.
+
+### Free.ai — NOT INTEGRATED (no verifiable contract)
+Searches surface no official API documentation for a service named "Free.ai";
+per the project rule ("do not integrate an endpoint whose actual contract
+cannot be verified") it is not integrated.
+
+### FreeAPI.pro — NOT INTEGRATED (unverifiable, not freeapi.app)
+No official API contract could be verified. Do not confuse it with
+freeapi.app, an unrelated open-source practice-data API hub. Community
+gateways with anonymous endpoints are exactly the class this project
+refuses to trust blindly.

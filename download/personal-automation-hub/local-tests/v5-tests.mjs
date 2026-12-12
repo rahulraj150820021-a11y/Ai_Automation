@@ -730,8 +730,8 @@ async function testRouting() {
       "SELECT COUNT(*) AS c FROM ai_api_credentials WHERE rate_limit_reset_at > ?"
     ).bind(nowIso()).first();
     check(
-      "PROOF 7: the rate-limited key gets a cooldown window",
-      cooldowns.c === 1,
+      "PROOF 7: the rate limit cools EVERY key of the provider (v16: rotating a sibling key of the same provider must not evade the provider's limit)",
+      cooldowns.c === 2,
       String(cooldowns.c)
     );
 
@@ -766,8 +766,8 @@ async function testRouting() {
     const db = freshDb();
     const env = makeEnv(db);
     await db.prepare(
-      `INSERT INTO ai_providers (id, display_name, base_url, status, created_at)
-       VALUES ('custom-x', 'Provider X', 'https://provider-x.example.com/v1', 'unknown', ?)`
+      `INSERT INTO ai_providers (id, display_name, base_url, status, free_tier, created_at)
+       VALUES ('custom-x', 'Provider X', 'https://provider-x.example.com/v1', 'unknown', 'free', ?)`
     ).bind(nowIso()).run();
 
     await TEST_EXPORTS.addCredential(env, {

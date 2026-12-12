@@ -49,7 +49,7 @@ account → consent. The flow is:
 1. The worker generates **one PKCE pair** and a single-use state bound to
    your dashboard user (10-minute expiry) and stores the verifier in D1.
 2. Google shows the consent screen for the least-privilege scopes
-   (Gmail read/compose/send, Drive metadata/file, Sheets, Docs, Calendar,
+   (Gmail read/compose/send, Drive metadata/file, Sheets, Docs, Calendar, Tasks (v16),
    openid, email).
 3. Google redirects to the callback. The worker validates the state
    (single-use, unexpired), exchanges the code **with the stored PKCE

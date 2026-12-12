@@ -32,7 +32,8 @@ export const GOOGLE_OAUTH_SCOPES = [
   "https://www.googleapis.com/auth/drive.file",
   "https://www.googleapis.com/auth/spreadsheets",
   "https://www.googleapis.com/auth/documents",
-  "https://www.googleapis.com/auth/calendar"
+  "https://www.googleapis.com/auth/calendar",
+  "https://www.googleapis.com/auth/tasks"
 ];
 
 export const GOOGLE_TOOL_SETUP_HINT =
@@ -1199,6 +1200,78 @@ registerGoogleTool("calendar_daily_agenda", {
   }
 });
 
+// ---- Google Tasks (scope: tasks; official Tasks API v1) ----
+// The default task list is resolved from /users/@me/lists (first list)
+// unless the caller names one; every field is bounded.
+const TASKS_API = "https://tasks.googleapis.com/tasks/v1";
+async function resolveTasksListId(env, account, listId) {
+  if (listId) return String(listId).slice(0, 120);
+  const lists = await googleApiCall(env, account, {
+    url: `${TASKS_API}/users/@me/lists`,
+    query: { maxResults: 10 }
+  });
+  const first = (lists?.items || [])[0];
+  if (!first?.id) throw executionError("no Google task list found", "permanent");
+  return first.id;
+}
+registerGoogleTool("tasks_list", {
+  scope: "auth/tasks",
+  runNative: async (env, account, action) => {
+    const listId = await resolveTasksListId(env, account, action.listId);
+    const page = await googleApiCall(env, account, {
+      url: `${TASKS_API}/lists/${encodeURIComponent(listId)}/tasks`,
+      query: {
+        showCompleted: action.showCompleted ? true : undefined,
+        showHidden: false,
+        maxResults: Math.min(Math.max(1, Number(action.max) || 10), 50)
+      }
+    });
+    const tasks = (page?.items || []).map(task => ({
+      id: task.id,
+      title: task.title || "(untitled)",
+      status: task.status,
+      due: task.due || null,
+      notes: action.includeNotes && task.notes ? String(task.notes).slice(0, 400) : undefined,
+      list: listId
+    }));
+    return { listId, count: tasks.length, tasks };
+  }
+});
+registerGoogleTool("tasks_create", {
+  scope: "auth/tasks",
+  runNative: async (env, account, action) => {
+    const listId = await resolveTasksListId(env, account, action.listId);
+    const created = await googleApiCall(env, account, {
+      method: "POST",
+      url: `${TASKS_API}/lists/${encodeURIComponent(listId)}/tasks`,
+      body: {
+        title: String(action.title || "").slice(0, 500),
+        ...(action.notes ? { notes: String(action.notes).slice(0, 2000) } : {}),
+        ...(action.due ? { due: String(action.due).slice(0, 40) } : {})
+      }
+    });
+    return {
+      created: true,
+      listId,
+      taskId: created?.id || null,
+      title: created?.title || action.title
+    };
+  }
+});
+registerGoogleTool("tasks_complete", {
+  scope: "auth/tasks",
+  runNative: async (env, account, action) => {
+    if (!action.taskId) throw executionError("taskId is required", "permanent");
+    const listId = await resolveTasksListId(env, account, action.listId);
+    const updated = await googleApiCall(env, account, {
+      method: "PATCH",
+      url: `${TASKS_API}/lists/${encodeURIComponent(listId)}/tasks/${encodeURIComponent(String(action.taskId).slice(0, 120))}`,
+      body: { status: "completed" }
+    });
+    return { completed: true, listId, taskId: action.taskId, title: updated?.title || null };
+  }
+});
+
 // ---------------------------------------------------------------------
 // Validation + risk for every Google tool (merged into ACTION_REGISTRY
 // in the worker body). The pre-existing adapter-backed actions
@@ -1208,6 +1281,27 @@ registerGoogleTool("calendar_daily_agenda", {
 // ---------------------------------------------------------------------
 
 export const GOOGLE_TOOL_ACTIONS = {
+  // Google Tasks (official Tasks API v1)
+  tasks_list: { risk: "low", validate: a => ({
+    ok: true, action: { type: "tasks_list",
+      listId: a.listId ? String(a.listId).slice(0, 120) : undefined,
+      max: Math.min(Math.max(1, Number(a.max) || 10), 50),
+      showCompleted: a.showCompleted === true,
+      includeNotes: a.includeNotes === true } }) },
+  tasks_create: { risk: "medium", validate: a => {
+    if (!a.title || !String(a.title).trim()) return { ok: false, error: "title is required" };
+    return { ok: true, action: { type: "tasks_create",
+      listId: a.listId ? String(a.listId).slice(0, 120) : undefined,
+      title: String(a.title).slice(0, 500),
+      notes: a.notes ? String(a.notes).slice(0, 2000) : undefined,
+      due: a.due ? String(a.due).slice(0, 40) : undefined } };
+  } },
+  tasks_complete: { risk: "medium", validate: a => {
+    if (!a.taskId) return { ok: false, error: "taskId is required" };
+    return { ok: true, action: { type: "tasks_complete",
+      listId: a.listId ? String(a.listId).slice(0, 120) : undefined,
+      taskId: String(a.taskId).slice(0, 120) } };
+  } },
   // Gmail reads (gmail_search itself is the pre-existing adapter action,
   // patched native-first in the worker — not duplicated here)
   gmail_get_message: { risk: "low", validate: a => {

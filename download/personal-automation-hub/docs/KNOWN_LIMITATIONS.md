@@ -47,3 +47,21 @@ reworked chat UI. Not implemented — the cheapest current behavior is the
 existing bounded-timeout request path with failover, which stays within
 Workers' free tier. Cancellation on the dashboard is client-side abort
 (stale requests are dropped, v10).
+
+
+## v16 behavior changes + honest limits
+- **Strict free-only now excludes cost-unknown providers** (previously they
+  were served). Classify a provider free only from verified pricing; the AI
+  Control Center has a per-provider classification select.
+- **A provider 429 cools every key of that provider** (≤ 15 min or
+  Retry-After). Multiple keys of one provider exist for availability, never
+  for multiplying rate limits.
+- Free.ai and FreeAPI.pro are not integrated: no verifiable official API
+  contracts (see AI_PROVIDER_SETUP.md).
+- Google Contacts is not integrated (People API consent implications);
+  Google Tasks is (v16).
+- Chat streaming is still not implemented (single request/response
+  adapters); Stop aborts the browser wait, not the server turn.
+- Dashboard chat markdown supports a safe subset (code fences, inline code,
+  bold/italic, https links, lists, headings) — raw HTML in model output is
+  escaped, never rendered.

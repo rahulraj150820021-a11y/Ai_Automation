@@ -208,11 +208,13 @@ async function testCostAwareRouting() {
     defaultConfig.preferFree === true);
 
   section("Cost-aware routing (selectCredential tiebreak)");
+  const strictOffEnv = makeEnv(db, { FREE_ONLY_STRICT: "false" });
   // Two providers, same key priority: one with a free-tier flagged model,
   // one cost-unknown. The free key is inserted SECOND so only the cost
-  // tiebreak can explain it being picked first. (free_tier stays
-  // 'unknown' on the second provider: cost-unknown is NOT 'paid', so
-  // the default strict free-only policy still allows it.)
+  // tiebreak can explain it being picked first.
+  // v16: strict free-only now serves ONLY verified-free providers
+  // (unknown-cost is excluded), so this ordering test runs with the
+  // global policy OFF — it verifies the cost clause, not the free gate.
   db.exec(`INSERT INTO ai_providers (id, display_name, base_url, status, free_tier, kind, created_at)
            VALUES ('paid-x', 'Cost Unknown X', 'https://provider-x.example.com/v1', 'unknown', 'unknown', 'remote', datetime('now')),
                   ('free-y', 'Free Y', 'https://free-y.example.com/v1', 'unknown', 'free', 'remote', datetime('now'))`);
@@ -222,7 +224,7 @@ async function testCostAwareRouting() {
                    'gpt-4o', datetime('now'), datetime('now')),
                   ('cred-free', 'free-y', 'Free key', 'sk…1', 'enc', 'valid', 1, 10,
                    'llama-3.1-8b-instant', datetime('now'), datetime('now'))`);
-  const first = await T.selectCredential(env, {});
+  const first = await T.selectCredential(strictOffEnv, {});
   check("preferFree ON: same-priority free key wins over cost-unknown",
     first?.id === "cred-free",
     `picked ${first?.id}`);
@@ -233,8 +235,8 @@ async function testCostAwareRouting() {
     afterOff.preferFree === false);
 
   // Consume both keys so a fresh selection happens with the flag off.
-  const second = await T.selectCredential(env, { excludeIds: ["cred-free"] });
-  const third = await T.selectCredential(env, { excludeIds: ["cred-free", "cred-paid"] });
+  const second = await T.selectCredential(strictOffEnv, { excludeIds: ["cred-free"] });
+  const third = await T.selectCredential(strictOffEnv, { excludeIds: ["cred-free", "cred-paid"] });
   check("preferFree OFF: cost clause no longer reorders (free key excluded, paid key eligible)",
     second?.id === "cred-paid" && third === null,
     `second=${second?.id} third=${third?.id}`);

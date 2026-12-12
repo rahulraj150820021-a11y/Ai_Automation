@@ -1,7 +1,7 @@
-# Implementation Status — v13
+# Implementation Status — v16
 
 **Branch:** `feature/v10-control-center` (from `main` @ `801ef00`)
-**Tests:** 1,171/1,171 green (14 suites) · **Date:** 2026-12-12 · **Branch:** feature/v13-dashboard-stabilization (not merged)
+**Tests:** 1,218/1,218 green (15 suites) · **Date:** 2026-12-12 · **Branch:** feature/v16-ai-gateway
 
 ## Current state
 
@@ -33,7 +33,7 @@ table; migration-tests verify sequencing, 87→93 checks). `wrangler.toml` now c
 real D1 binding (`personal-automation-db` / `814428cd-…`) instead of placeholders.
 
 **Test totals:** worker 141 · platform 150 · v5 130 · v6 82 · v7 69 · v8 74 · v9 35 ·
-**v9.2 84 · v9.3 25 · v10 55 · v11 39 · v12 76 · v13 114** · migration 97 = **1,171 passed, 0 failed, 0 skipped**.
+**v9.2 84 · v9.3 25 · v10 55 · v11 39 · v12 76 · v13 114 · v16 47** · migration 97 = **1,218 passed, 0 failed, 0 skipped**.
 
 ## The one blocker
 

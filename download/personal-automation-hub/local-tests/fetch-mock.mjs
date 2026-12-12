@@ -279,7 +279,8 @@ export function installFetchMock() {
           return resolve(appsScriptRespond(deployment, options));
         }
 
-        if (href.startsWith("https://oauth2.googleapis.com/") ||
+        if (href.startsWith("https://tasks.googleapis.com/") ||
+            href.startsWith("https://oauth2.googleapis.com/") ||
             href.startsWith("https://www.googleapis.com/oauth2/v3/userinfo") ||
             href.startsWith("https://gmail.googleapis.com/") ||
             href.startsWith("https://www.googleapis.com/drive/") ||

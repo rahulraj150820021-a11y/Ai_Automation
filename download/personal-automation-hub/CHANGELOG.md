@@ -1,6 +1,59 @@
 # Changelog
 
-## v13.0 — Dashboard stabilization, chat, search, health (2026-12-12)
+## v16.0 — AI Gateway, Provider Management & Production Reliability (2026-12-12)
+
+**Audit-first phase**: every claim verified against code before changing it.
+Verified existing: same-provider 429 exclusion in-request, 5 routing strategies,
+AES-256-GCM envelopes with unique IVs + current/previous-key decryption and the
+`ai/keys/reencrypt` rotation tool (v9.3), Gemini + Cloudflare Workers AI native
+adapters (v9.2, tested), Google Workspace tool breadth (Gmail/Drive/Sheets/Docs/
+Calendar). Found and fixed real gaps:
+
+- **Free-only mode excluded only paid providers** — cost-UNKNOWN providers were
+  silently treated as free and served under the strict policy. Fixed in all
+  three enforcement paths (global claim, preview, task-profile): strict
+  free-only now serves ONLY verified-free providers (`free_tier = 'free'`).
+  Unknown pricing stays unknown, never zero.
+- **A provider 429 cooled only the one key that saw it** — a later request
+  could rotate to a sibling key of the same provider and evade the
+  provider's rate limit. Fixed: a 429 now cools EVERY key of that provider
+  (bounded to 15 minutes or the Retry-After, whichever is shorter) with a
+  system event — key rotation can no longer bypass provider limits.
+- **Provider base URLs had no SSRF validation** — registration checked only
+  `https://`. Fixed: `assertSafeExternalUrl` (IP literals, private/reserved
+  hosts, non-standard ports, URL credentials) runs at registration AND at
+  request time (defense in depth against DB tampering).
+- **Provider pricing classification**: operator-only `ai/providers/classify`
+  (free/paid/unknown) with audit log + a per-provider select in the AI Control
+  Center, so free-only routing follows verified pricing.
+- **Google Tasks** tools on the official Tasks API v1: `tasks_list` (low risk),
+  `tasks_create` / `tasks_complete` (medium) — scope-gated with an honest
+  reconnect message for accounts granted before the new `auth/tasks` scope.
+- **Dashboard chat**: safe markdown rendering (escape-first; fenced code
+  blocks with copy buttons, bold/italic/inline code, https-only links,
+  lists/headings — model output is never trusted as HTML), conversation
+  rename (title store, additive migration `schema-upgrades-v16.sql`, idempotent
+  + rollback documented), stop generation (per-turn AbortController),
+  regenerate last reply, per-code-block copy.
+- **Command palette** (Ctrl/Cmd+K + header button): keyboard-navigable quick
+  jump to every section and AI tab.
+- **Verified providers research**: Kilo AI Gateway is real and documented
+  (OpenAI-compatible `https://ai-gateway.kilo.ai/api/v1`, API key, per-use
+  billing) → documented as a custom-provider recipe, classified paid/unknown
+  (never free). "Free.ai" and "FreeAPI.pro" have no verifiable official API
+  contracts → NOT integrated, documented honestly (FreeAPI.pro is not to be
+  confused with freeapi.app, a separate practice-data service).
+
+Test suites updated to the new contracts (v5 PROOF 7: provider-wide cooldown
+= 2 keys; v9.2 cost-clause block and v10 strategy/profile/playground blocks:
+run with the free-only gate off since they verify ordering, not the gate).
+**New v16 suite: 47 checks** (free-only unknown exclusion incl. profile path,
+same-provider 429 with provider-wide cooldown proof, SSRF registration +
+runtime, classification + audit, key rotation + re-encryption + previous-key
+retirement, Google Tasks incl. scope gating, chat rename, markdown renderer
+XSS/code-fence/list safety, v16 migration idempotence).
+
+## v13.0 — Dashboard stabilization, chat, search, health (2026-12-12) — Dashboard stabilization, chat, search, health (2026-12-12)
 
 **1,171 automated checks** across fourteen suites (new: v13-dashboard-tests, 114 checks). Branch `feature/v13-dashboard-stabilization` — NOT merged/pushed (awaiting explicit approval).
 

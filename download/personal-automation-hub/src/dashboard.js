@@ -8,7 +8,7 @@ import { ACTION_REGISTRY, AGENTS, TIME_PATTERN, approvePlanByOwner, backupRestor
 import { buildAgentActivity } from "./commands.js";
 import { LIMITS, checkRateLimit, generateId, logError, nowIso, randomHex } from "./core.js";
 import { dashboardHtml } from "./dashboard-html.js";
-import { ALERT_CATEGORIES, ROUTING_STRATEGIES, SELECTABLE_PROVIDER_KINDS, TASK_PROFILE_KEYS, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, envCacheGet, envCacheSet, getAiOverview, getAiRequestLogs, getMultiModelConfig, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listModelFavorites, listProviders, listTaskProfiles, loadCredential, monitoringSummary, parseOperatorIds, playgroundRun, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, reencryptAllCredentials, renameCredential, resolveTranscriptionModel, resolveVisionModel, askGroq, clearTaskAssignment, getConversationModelPref, listConversationModelPrefs, listTaskAssignments, setConversationModelPref, setCredentialStatus, setMultiModelConfig, setNotificationPref, setTaskProfile, testAllEnabledCredentials, testCredential, toggleModelFavorite, updateRoutingConfig } from "./gateway.js";
+import { ALERT_CATEGORIES, ROUTING_STRATEGIES, SELECTABLE_PROVIDER_KINDS, TASK_PROFILE_KEYS, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, envCacheGet, envCacheSet, getAiOverview, getAiRequestLogs, getMultiModelConfig, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listModelFavorites, listProviders, listTaskProfiles, loadCredential, monitoringSummary, parseOperatorIds, playgroundRun, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, reencryptAllCredentials, renameCredential, resolveTranscriptionModel, resolveVisionModel, askGroq, clearTaskAssignment, getConversationModelPref, isSafeProviderBaseUrl, listConversationModelPrefs, listTaskAssignments, setConversationModelPref, setCredentialStatus, setMultiModelConfig, setNotificationPref, setTaskProfile, testAllEnabledCredentials, testCredential, toggleModelFavorite, updateRoutingConfig } from "./gateway.js";
 import { GOOGLE_OAUTH_SCOPES, disconnectGoogleAccount, googleConnectionHealth, listGoogleAccounts, startGoogleOAuth } from "./google.js";
 import { PROVIDER_QUOTA, getEmergencyStop, setEmergencyStop } from "./hardening.js";
 import { INTEGRATION_KINDS, addIntegration, checkIntegrationHealth, deleteIntegration, listIntegrations } from "./integrations.js";
@@ -549,6 +549,32 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
       return { status: result.ok ? 200 : 400, body: result };
     }
 
+    case "ai/providers/classify": {
+      // v16: operator-declared pricing classification. Only values with
+      // verified pricing evidence belong here; 'unknown' is honest and
+      // excluded from free-only mode.
+      const denied = requireOperator();
+      if (denied) return denied;
+      const providerId = String(body.providerId || "");
+      const freeTier = String(body.freeTier || "");
+      if (!/^[a-z0-9_-]{1,40}$/.test(providerId) ||
+          !["free", "paid", "unknown"].includes(freeTier)) {
+        return { status: 400, body: { ok: false, error: "providerId and freeTier (free|paid|unknown) are required." } };
+      }
+      const existing = await env.DB.prepare(
+        "SELECT id, display_name FROM ai_providers WHERE id = ?"
+      ).bind(providerId).first();
+      if (!existing) {
+        return { status: 404, body: { ok: false, error: "Provider not found." } };
+      }
+      await env.DB.prepare(
+        "UPDATE ai_providers SET free_tier = ? WHERE id = ?"
+      ).bind(freeTier, providerId).run();
+      envCacheDelete(env, "ai:providers");
+      await credentialAudit(env, "dashboard", "provider_classified", null, providerId,
+        { freeTier, note: "operator-declared pricing classification" });
+      return { status: 200, body: { ok: true, providerId, freeTier } };
+    }
     case "ai/providers": {
       const denied = requireOperator();
       if (denied) return denied;
@@ -558,6 +584,9 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
       const kind = typeof body.kind === "string" ? body.kind.trim() : "openai";
       if (!/^[\w -]{2,40}$/.test(name) || !/^https:\/\/[^\s]+$/i.test(baseUrl) || baseUrl.length > 300) {
         return { status: 400, body: { ok: false, error: "A name (2-40 chars) and an https base URL are required." } };
+      }
+      if (!isSafeProviderBaseUrl(baseUrl)) {
+        return { status: 400, body: { ok: false, error: "Provider base URL rejected: https, no IP literals, no private hosts, no non-standard ports (SSRF protection)." } };
       }
       if (!SELECTABLE_PROVIDER_KINDS.includes(kind)) {
         return { status: 400, body: { ok: false, error: `kind must be one of: ${SELECTABLE_PROVIDER_KINDS.join(", ")}.` } };
@@ -1071,6 +1100,20 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
         };
       }
     }
+    case "chat/rename": {
+      const chatId = String(body.chat || "");
+      const title = typeof body.title === "string" ? body.title.trim().slice(0, 120) : "";
+      if (!/^[A-Za-z0-9:_-]{1,64}$/.test(chatId) || !title) {
+        return { status: 400, body: { ok: false, error: "A conversation and a title (1-120 chars) are required." } };
+      }
+      await env.DB.prepare(
+        `INSERT INTO conversation_metadata (platform, platform_user_id, chat_id, title, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (platform, platform_user_id, chat_id)
+         DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at`
+      ).bind(identity.platform, identity.platformUserId, chatId, title, nowIso()).run();
+      return { status: 200, body: { ok: true, title } };
+    }
     case "chat/new": {
       return { status: 200, body: { ok: true, chatId: `dash:${randomHex(10)}` } };
     }
@@ -1555,10 +1598,14 @@ export async function dashboardApiSection(env, identity, section, url) {
       // All conversations of this identity (Telegram + dashboard-started),
       // most recent first, with the model currently assigned to each.
       const rows = (await env.DB.prepare(
-        `SELECT chat_id, COUNT(*) AS message_count, MAX(created_at) AS last_at
-         FROM conversation_messages
-         WHERE platform = ? AND platform_user_id = ?
-         GROUP BY chat_id ORDER BY last_at DESC LIMIT 30`
+        `SELECT m.chat_id, COUNT(*) AS message_count, MAX(m.created_at) AS last_at,
+           t.title AS display_title
+         FROM conversation_messages m
+         LEFT JOIN conversation_metadata t
+           ON t.platform = m.platform AND t.platform_user_id = m.platform_user_id
+          AND t.chat_id = m.chat_id
+         WHERE m.platform = ? AND m.platform_user_id = ?
+         GROUP BY m.chat_id ORDER BY last_at DESC LIMIT 30`
       ).bind(identity.platform, identity.platformUserId).all()).results || [];
       const prefs = new Map((await listConversationModelPrefs(env, { limit: 100 }))
         .map(pref => [`${pref.platform}:${pref.platform_user_id}:${pref.chat_id}`, pref]));
@@ -1567,6 +1614,7 @@ export async function dashboardApiSection(env, identity, section, url) {
           const pref = prefs.get(`${identity.platform}:${identity.platformUserId}:${row.chat_id}`);
           return {
             chatId: row.chat_id,
+            title: row.display_title || null,
             key: `${identity.platform}:${identity.platformUserId}:${row.chat_id}`,
             source: row.chat_id.startsWith("dash:") ? "dashboard" : "telegram",
             messageCount: row.message_count,

@@ -189,7 +189,10 @@ async function testStrategies() {
   section("Routing strategies");
 
   const db = freshDb();
-  const env = makeEnv(db);
+  // v16: strict free-only now excludes cost-unknown providers; this block
+  // verifies STRATEGY ORDERING (not the free gate, which v16-tests
+  // covers), so it runs with the global gate off.
+  const env = makeEnv(db, { FREE_ONLY_STRICT: "false" });
 
   // Accept / reject
   const updated = await updateRoutingConfig(env, { strategy: "lowest-latency" });
@@ -272,7 +275,9 @@ async function testTaskProfiles() {
 
   const db = freshDb();
   const mock = installFetchMock();
-  const env = makeEnv(db, { AI_OPERATOR_USER_IDS: "telegram:9601" });
+  // v16: custom-x is cost-unknown; strict free-only excludes it, so this
+  // profile block runs with the global gate off.
+  const env = makeEnv(db, { AI_OPERATOR_USER_IDS: "telegram:9601", FREE_ONLY_STRICT: "false" });
 
   check("unknown task rejected", (await setTaskProfile(env, "nonsense", { model: "x" }, "test")).ok === false);
   check("unknown provider rejected", (await setTaskProfile(env, "chat", { providerId: "nope" }, "test")).ok === false);
@@ -371,7 +376,9 @@ async function testPlayground() {
 
   const db = freshDb();
   const mock = installFetchMock();
-  const env = makeEnv(db, { AI_OPERATOR_USER_IDS: "telegram:9701" });
+  // v16: the playground's custom provider is cost-unknown; strict
+  // free-only excludes it, so this block runs with the gate off.
+  const env = makeEnv(db, { AI_OPERATOR_USER_IDS: "telegram:9701", FREE_ONLY_STRICT: "false" });
   const token = await mintSessionToken(env, 9701, mock);
   const outsider = await mintSessionToken(env, 9799, mock);
 
@@ -379,9 +386,12 @@ async function testPlayground() {
   check("playground is operator-only", denied.response.status === 403);
 
   const empty = await apiPost(env, "ai/playground", token, { prompt: "hi" });
-  check("no eligible key → honest error mentioning free-only",
+  // v16: this env runs with the free-only gate off, so the honest
+  // message is the generic no-eligible-credential one (the strict
+  // free-only wording is covered where the gate is on).
+  check("no eligible key → honest error",
     empty.response.status === 400 &&
-    /free-only/.test(empty.body.error?.message || empty.body.error || ""),
+    /No eligible credential/.test(empty.body.error?.message || empty.body.error || ""),
     JSON.stringify(empty.body).slice(0, 140));
 
   await db.prepare(

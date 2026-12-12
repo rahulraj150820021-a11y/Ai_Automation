@@ -7,7 +7,7 @@
 import { alertDeliveryAllowed } from "./automation.js";
 import { DEFAULT_GROQ_MODEL, GROQ_MODEL_PATTERN, LIMITS, fetchWithTimeout, generateId, isRetriableStatus, logError, nowIso, retryDelayMs, sleep } from "./core.js";
 import { sha256Hex } from "./dashboard.js";
-import { emergencyStopMessage, enforceProviderQuota, getEmergencyStop } from "./hardening.js";
+import { emergencyStopMessage, enforceProviderQuota, getEmergencyStop, assertSafeExternalUrl } from "./hardening.js";
 import { sendChannelRaw } from "./telegram.js";
 
 // =====================================================================
@@ -161,11 +161,12 @@ export async function groqChatWithCredentials(env, messages, options) {
     if (!credential) break;
 
     // Task-scoped free-only: a profile may refuse paid providers for
-    // its task even when the global strict policy is off. Paid-class
-    // providers are skipped; nothing is retried against them.
+    // its task even when the global strict policy is off. Both paid AND
+    // unknown-cost providers are skipped — unknown pricing is never
+    // treated as free (v16).
     if (profile?.freeOnly) {
       const provider = await getProviderById(env, credential.provider_id).catch(() => null);
-      if (provider && provider.free_tier === "paid") {
+      if (provider && provider.free_tier !== "free") {
         excludeIds.push(credential.id);
         continue;
       }
@@ -316,7 +317,26 @@ export async function groqChatWithCredentials(env, messages, options) {
         // Provider-level quota: never retry this request on another key
         // of the same provider. Only a genuinely separate provider may
         // take over.
+        //
+        // v16: the cooldown is written to EVERY credential of the
+        // provider (bounded to 15 min even without a Retry-After), so a
+        // later request cannot rotate to a sibling key of the same
+        // provider to evade the provider's rate limit either.
         rateLimitedProviders.push(credential.provider_id);
+        const providerCooldown = error.rateLimitResetAt
+          ? new Date(Math.min(
+              new Date(error.rateLimitResetAt).getTime(),
+              Date.now() + 15 * 60 * 1000))
+          : new Date(Date.now() + 15 * 60 * 1000);
+        if (providerCooldown.getTime() > Date.now()) {
+          await env.DB.prepare(
+            `UPDATE ai_api_credentials SET rate_limit_reset_at = ?
+             WHERE provider_id = ? AND enabled = 1`
+          ).bind(providerCooldown.toISOString(), credential.provider_id).run().catch(() => {});
+          await recordSystemEvent(env, "warn", "quota.providerCooldown",
+            `Provider ${credential.provider_id} rate limited — all of its keys cool down until ${providerCooldown.toISOString()}`,
+            { providerId: credential.provider_id }).catch(() => {});
+        }
         await recordFailover(env, credential.id, null, credential.provider_id, "rate_limited");
         continue;
       }
@@ -2011,7 +2031,10 @@ export async function selectCredential(env, { excludeIds = [], excludeProviders 
   // request. Circuit breakers: a provider that failed repeatedly is
   // excluded until its cooldown passes (then it gets half-open probes).
   const strictFreeOnly = isFreeOnlyStrict(env);
-  const freeOnlyClause = strictFreeOnly ? "AND (p.free_tier IS NULL OR p.free_tier != 'paid')" : "";
+  // v16: strict free-only serves ONLY verified-free providers. Paid AND
+  // unknown-cost rows are excluded — an unclassified provider is never
+  // silently treated as free.
+  const freeOnlyClause = strictFreeOnly ? "AND p.free_tier = 'free'" : "";
   const circuitCutoff = new Date(Date.now() - CIRCUIT_BREAKER.COOLDOWN_MS).toISOString();
 
   try {
@@ -2061,7 +2084,7 @@ export async function previewNextCredential(env) {
     const ordering = routingOrderClause(
       strategy, config.preferFree !== false, config.autoRotationEnabled !== false);
     const freeOnlyClause = isFreeOnlyStrict(env)
-      ? "AND (p.free_tier IS NULL OR p.free_tier != 'paid')" : "";
+      ? "AND p.free_tier = 'free'" : "";
     const circuitCutoff = new Date(Date.now() - CIRCUIT_BREAKER.COOLDOWN_MS).toISOString();
     return await env.DB.prepare(
       `SELECT c.id, c.name, c.provider_id, c.masked_hint, c.priority, c.status
@@ -2321,6 +2344,19 @@ export function modelPriceClass(provider, model) {
   return "unknown";
 }
 
+/** v16: a provider base URL must be https and pass the external-URL
+ *  SSRF rules (no IP literals, private hosts, odd ports, embedded
+ *  credentials). Shared by the dashboard registration and the request
+ *  path so both always agree. */
+export function isSafeProviderBaseUrl(rawUrl) {
+  try {
+    const url = assertSafeExternalUrl(rawUrl);
+    return url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 /** One chat-completions call through a claimed credential. */
 export async function callProviderChat(env, credential, apiKey, messages, options) {
   const provider = await getProviderById(env, credential.provider_id);
@@ -2331,6 +2367,18 @@ export async function callProviderChat(env, credential, apiKey, messages, option
     (credential.provider_id === "groq" ? resolveGroqModel(env) : null);
   if (!model) {
     throw Object.assign(new Error("no model configured for this key"), { kind: "model_unavailable" });
+  }
+
+  // v16 SSRF guard: the stored base URL must be https AND pass the
+  // same validation as at registration (no IP literals, no private
+  // hosts, no odd ports, no embedded credentials) — even if the row was
+  // modified directly in D1.
+  if (!/^https:\/\//.test(String(provider.base_url || "")) ||
+      !isSafeProviderBaseUrl(provider.base_url)) {
+    throw Object.assign(
+      new Error("provider base URL rejected (SSRF protection)"),
+      { kind: "provider_error" }
+    );
   }
 
   const startedAt = Date.now();

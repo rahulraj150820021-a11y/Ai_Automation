@@ -868,7 +868,8 @@ export async function availableActionTypes(env) {
       types.push(
         "gmail_search", "gmail_summarize", "gmail_create_draft", "gmail_send",
         "calendar_list_events", "calendar_daily_agenda", "calendar_create",
-        "sheets_append", "sheets_create", "docs_create", "drive_search"
+        "sheets_append", "sheets_create", "docs_create", "drive_search",
+        "tasks_list", "tasks_create", "tasks_complete"
       );
     }
     const integration = await env.DB.prepare(
