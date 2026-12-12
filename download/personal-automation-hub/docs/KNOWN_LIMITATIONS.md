@@ -65,3 +65,19 @@ Workers' free tier. Cancellation on the dashboard is client-side abort
 - Dashboard chat markdown supports a safe subset (code fences, inline code,
   bold/italic, https links, lists, headings) — raw HTML in model output is
   escaped, never rendered.
+
+
+## Stage 17 additions (release readiness)
+- **Dashboard boot bug fixed**: v13 shipped a temporal-dead-zone error that
+  killed the whole dashboard script in real browsers (found only by the
+  Stage 17 browser E2E — the automated suites parse but never execute the
+  served script). Also fixed: dead theme-toggle button (no dispatcher
+  case) and a badge-poll abort race at boot.
+- Chat Stop is server-side on a best-effort, per-isolate basis: if the
+  cancel request lands on a different Worker isolate, it honestly reports
+  a miss and only the browser wait stops.
+- Redirect-following now re-asserts every hop for provider URLs; DNS
+  rebinding itself cannot be fully prevented on Workers (Cloudflare
+  resolves DNS on the edge).
+- No CI runs the suite automatically yet (recommended action §5 of the
+  release report).

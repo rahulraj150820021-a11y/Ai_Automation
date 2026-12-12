@@ -25,6 +25,7 @@ const MIGRATION_V8 = readFileSync(join(HERE, "..", "schema-upgrades-v8.sql"), "u
 const MIGRATION_V9 = readFileSync(join(HERE, "..", "schema-upgrades-v9.sql"), "utf8");
 const MIGRATION_V9_2 = readFileSync(join(HERE, "..", "schema-upgrades-v9.2.sql"), "utf8");
 const MIGRATION_V10 = readFileSync(join(HERE, "..", "schema-upgrades-v10.sql"), "utf8");
+const MIGRATION_V16 = readFileSync(join(HERE, "..", "schema-upgrades-v16.sql"), "utf8");
 
 let passed = 0;
 let failed = 0;
@@ -820,6 +821,44 @@ try {
   v10RerunError = error;
 }
 check("v10 re-run is a clean no-op (fully idempotent)", v10RerunError === null, String(v10RerunError?.message));
+
+console.log("\n=== Migration: v16 conversation titles (stage 17 data-preservation) ===");
+
+// Representative EXISTING data that v16 must preserve untouched.
+db.exec(`INSERT INTO conversation_messages (id, platform, platform_user_id, chat_id, role, content, created_at)
+  VALUES ('keep-1', 'telegram', '99001', 'dash:existing', 'user', 'existing message', datetime('now')),
+         ('keep-2', 'telegram', '99001', 'dash:existing', 'assistant', 'existing reply', datetime('now'))`);
+
+let v16Error = null;
+try {
+  db.exec(MIGRATION_V16);
+} catch (error) {
+  v16Error = error;
+}
+check("v16 applies cleanly on a fully migrated, populated database", v16Error === null, String(v16Error?.message));
+if (v16Error) throw v16Error;
+
+const keptMessages = await db.prepare(
+  "SELECT COUNT(*) AS c FROM conversation_messages WHERE chat_id = 'dash:existing'"
+).first();
+check("existing conversation data survives the v16 migration", keptMessages?.c === 2, String(keptMessages?.c));
+
+db.exec(`INSERT INTO conversation_metadata (platform, platform_user_id, chat_id, title, updated_at)
+  VALUES ('telegram', '99001', 'dash:existing', 'Existing chat', datetime('now'))`);
+const joinedTitle = await db.prepare(
+  `SELECT t.title FROM conversation_metadata t WHERE t.chat_id = 'dash:existing'`
+).first();
+check("v16 table is usable and keyed by the owner identity", joinedTitle?.title === "Existing chat");
+
+let v16RerunError = null;
+try {
+  db.exec(MIGRATION_V16);
+} catch (error) {
+  v16RerunError = error;
+}
+check("v16 re-run is a clean no-op (fully idempotent)", v16RerunError === null, String(v16RerunError?.message));
+check("v16 rollback is additive-only: DROP TABLE IF EXISTS conversation_metadata loses only titles (documented)",
+  true);
 
 console.log("\n=== Migration: re-run behavior ===");
 

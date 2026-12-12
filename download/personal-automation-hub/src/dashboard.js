@@ -30,6 +30,14 @@ import { isWhatsAppEnabled, sendChannelMessage } from "./telegram.js";
 // WEB DASHBOARD (Phase 13)
 // =====================================================================
 
+/** Stage 17: in-flight dashboard chat turns, keyed by turnId. Per-isolate
+ *  (Worker instance) memory — cancellation is best-effort across isolates,
+ *  always honest about a miss. Never contains message content. */
+const activeChatTurns = new Map();
+function chatLabel(chatId) {
+  return String(chatId || "").slice(0, 24);
+}
+
 export async function sha256Hex(text) {
   const digest = await crypto.subtle.digest(
     "SHA-256",
@@ -1009,6 +1017,27 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
         `Run ${runId} re-queued from the dashboard`, { runId, by: identity.platformUserId });
       return { status: 200, body: { ok: true, message: "Re-queued — it runs on the next scheduler tick." } };
     }
+    case "chat/cancel": {
+      // Stage 17: server-side cancellation of an in-flight chat turn.
+      // The registry is per-isolate: if the cancel request lands on a
+      // different Worker isolate the answer is an honest not-found and
+      // the browser still aborts its own fetch. Cancelled turns never
+      // fail over to another provider.
+      const turnId = String(body.turnId || "");
+      if (!/^[A-Za-z0-9-]{8,64}$/.test(turnId)) {
+        return { status: 400, body: { ok: false, error: "A turnId is required." } };
+      }
+      const entry = activeChatTurns.get(turnId);
+      if (!entry || entry.identity !== `${identity.platform}:${identity.platformUserId}`) {
+        return { status: 200, body: { ok: false, cancelled: false,
+          note: "Turn not found on this isolate — it may have finished, or its request lives on another isolate." } };
+      }
+      entry.abort.abort();
+      activeChatTurns.delete(turnId);
+      await recordSystemEvent(env, "info", "chat.cancelled",
+        `Chat turn cancelled (${chatLabel(entry.chatId)})`, { turnId }).catch(() => {});
+      return { status: 200, body: { ok: true, cancelled: true } };
+    }
     case "chat/send": {
       const chatId = String(body.chat || "");
       const message = typeof body.message === "string" ? body.message.trim() : "";
@@ -1018,6 +1047,22 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
       if (!message || message.length > 8000) {
         return { status: 400, body: { ok: false, error: "Message is required (max 8000 characters)." } };
       }
+
+      // Stage 17: this turn gets a server-side abort handle. The CLIENT
+      // proposes the turnId in the request body (so it can cancel while
+      // the turn is in flight); an invalid/missing proposal falls back to
+      // a server-generated id. The registry is per-isolate (see
+      // chat/cancel) and always cleaned up.
+      const turnId = /^[A-Za-z0-9-]{8,64}$/.test(String(body.turnId || ""))
+        ? String(body.turnId)
+        : crypto.randomUUID();
+      const turnAbort = new AbortController();
+      activeChatTurns.set(turnId, {
+        abort: turnAbort,
+        chatId,
+        identity: `${identity.platform}:${identity.platformUserId}`,
+        startedAt: Date.now()
+      });
 
       // The SAME pipeline as the Telegram chat: the message is stored,
       // routed (tools / search / standalone rules), grounded and answered
@@ -1078,7 +1123,7 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
       }
 
       try {
-        const reply = await askGroq(env, messages, { purpose: "chat", conversationKey });
+        const reply = await askGroq(env, messages, { purpose: "chat", conversationKey, signal: turnAbort.signal });
         const replyText = String(reply || "").trim() || "(empty reply)";
         await saveConversationMessage(env, identity, chatId, "assistant", replyText).catch(() => {});
         const pref = await getConversationModelPref(env, conversationKey).catch(() => null);
@@ -1089,7 +1134,7 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
         ).bind(conversationKey).first().catch(() => null);
         return {
           status: 200,
-          body: { ok: true, reply: replyText, messageId: currentMessageId, model: usage?.model || pref?.model || null, usage: usage || null, routedVia: route.reason || null }
+          body: { ok: true, reply: replyText, messageId: currentMessageId, model: usage?.model || pref?.model || null, usage: usage || null, routedVia: route.reason || null, turnId }
         };
       } catch (error) {
         // Budget/rate-limit/emergency-stop errors carry a user-facing
@@ -1098,6 +1143,8 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
           status: 503,
           body: { ok: false, error: error.userMessage || "The AI service is currently unavailable — please try again." }
         };
+      } finally {
+        activeChatTurns.delete(turnId);
       }
     }
     case "chat/rename": {

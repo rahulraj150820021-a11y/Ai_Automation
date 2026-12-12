@@ -1,6 +1,6 @@
 # Testing Report — v9.2
 
-**v16 branch `feature/v16-ai-gateway` · Date 2026-12-12 · Result: 1,218 passed, 0 failed, 0 skipped (15 suites incl. the new v16 gateway suite, 47 checks).**
+**Stage 17 branch `feature/stage-17-release-readiness` · Date 2026-12-12 · Result: 1,243 passed, 0 failed, 0 skipped (16 suites: +v17 suite 20 checks, migration suite grew to 102 with v16 data preservation). Plus the first real-browser E2E pass (4 production bugs found and fixed — see DASHBOARD_E2E_REPORT.md).**
 
 | Suite | Checks | Covers |
 |---|---|---|
@@ -23,7 +23,7 @@
 ## Test categories (master-prompt §29 mapping)
 
 - Unit, integration-with-mocks, API-contract (dashboard routes), database, queue,
-  scheduler, security, and regression categories are all covered across the 15 suites.
+  scheduler, security, and regression categories are all covered across the 16 suites.
 - v9.2 additions: every new feature (native adapters, cost routing, fact-check, event
   triggers, browser actions) has its own regression section in `v9.2-tests.mjs`, and the
   full battery re-run proves zero regressions in the eight existing suites.

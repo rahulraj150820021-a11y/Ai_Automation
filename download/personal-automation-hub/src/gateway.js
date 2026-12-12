@@ -7,7 +7,7 @@
 import { alertDeliveryAllowed } from "./automation.js";
 import { DEFAULT_GROQ_MODEL, GROQ_MODEL_PATTERN, LIMITS, fetchWithTimeout, generateId, isRetriableStatus, logError, nowIso, retryDelayMs, sleep } from "./core.js";
 import { sha256Hex } from "./dashboard.js";
-import { emergencyStopMessage, enforceProviderQuota, getEmergencyStop, assertSafeExternalUrl } from "./hardening.js";
+import { emergencyStopMessage, enforceProviderQuota, getEmergencyStop, assertSafeExternalUrl, fetchWithRedirectGuard } from "./hardening.js";
 import { sendChannelRaw } from "./telegram.js";
 
 // =====================================================================
@@ -277,6 +277,14 @@ export async function groqChatWithCredentials(env, messages, options) {
     } catch (error) {
       lastError = error;
       const kind = error.kind || "network";
+      if (kind === "cancelled") {
+        // Stage 17: the turn was cancelled server-side. Never fail over,
+        // never invent a reply — surface the cancellation honestly.
+        throw Object.assign(
+          new Error("Generation stopped by the user"),
+          { userMessage: "Generation stopped. This turn was cancelled — it may finish in the provider's queue, but nothing further will be attempted here." }
+        );
+      }
       if (pinned?.provider_id && credential?.provider_id === pinned.provider_id && !pinnedFailureReason) {
         pinnedFailureReason = kind;
       }
@@ -373,7 +381,7 @@ export async function groqChatWithCredentials(env, messages, options) {
  * retry, timeout and error semantics — the v4 regression suite pins
  * this behavior).
  */
-export async function groqChatLegacy(env, messages, { temperature, maxCompletionTokens, purpose = "chat", model } = {}) {
+export async function groqChatLegacy(env, messages, { temperature, maxCompletionTokens, purpose = "chat", model, signal } = {}) {
   if (!env.GROQ_API_KEY || typeof env.GROQ_API_KEY !== "string") {
     throw new Error("GROQ_API_KEY is not configured");
   }
@@ -402,7 +410,8 @@ export async function groqChatLegacy(env, messages, { temperature, maxCompletion
           "Authorization": `Bearer ${env.GROQ_API_KEY}`,
           "Content-Type": "application/json"
         },
-        body
+        body,
+        signal
       }, LIMITS.GROQ_TIMEOUT_MS);
 
       if (!response.ok) {
@@ -462,6 +471,14 @@ export async function groqChatLegacy(env, messages, { temperature, maxCompletion
 
       return typeof content === "string" ? content.trim() : "";
     } catch (error) {
+      // Stage 17: a cancelled turn is terminal on the legacy path too —
+      // never retried, surfaced honestly.
+      if (signal?.aborted) {
+        throw Object.assign(
+          new Error("Generation stopped by the user"),
+          { userMessage: "Generation stopped. This turn was cancelled — it may finish in the provider's queue, but nothing further will be attempted here." }
+        );
+      }
       // Permanent HTTP errors carry a status and are rethrown.
       if (error.status !== undefined) throw error;
       // Timeouts and network failures are retried if attempts remain.
@@ -2385,12 +2402,31 @@ export async function callProviderChat(env, credential, apiKey, messages, option
   const request = buildChatRequest(provider, apiKey, model, messages, options);
   let response;
   try {
-    response = await fetchWithTimeout(request.url, {
+    // Stage 17 SSRF: redirects are followed MANUALLY with every target
+    // re-asserted (no IP literals, private hosts, odd ports, embedded
+    // credentials) — a provider endpoint can no longer bounce the
+    // request to an internal destination.
+    response = await fetchWithRedirectGuard(request.url, {
       method: "POST",
       headers: request.headers,
-      body: JSON.stringify(request.body)
-    }, LIMITS.GROQ_TIMEOUT_MS);
+      body: JSON.stringify(request.body),
+      signal: options.signal,
+      timeoutMs: LIMITS.GROQ_TIMEOUT_MS
+    });
   } catch (error) {
+    // Stage 17: an explicitly cancelled turn is terminal — never retried
+    // on another provider (the user asked to stop, not to fail over).
+    if (options.signal?.aborted) {
+      throw Object.assign(new Error("cancelled"), { kind: "cancelled" });
+    }
+    if (/blocked|SSRF|not a valid URL|URL is too long|redirect/i.test(String(error?.message))) {
+      // Redirect/SSRF refusal from the guard: terminal for this
+      // credential, honestly classifiable, never retried on the same URL.
+      throw Object.assign(
+        new Error("provider request blocked (SSRF redirect protection)"),
+        { kind: "provider_error" }
+      );
+    }
     throw Object.assign(
       new Error(/aborted|timeout/i.test(String(error?.message)) ? "timeout" : "network"),
       { kind: /aborted|timeout/i.test(String(error?.message)) ? "timeout" : "network" }

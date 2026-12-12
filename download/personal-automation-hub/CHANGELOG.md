@@ -1,6 +1,33 @@
 # Changelog
 
-## v16.0 — AI Gateway, Provider Management & Production Reliability (2026-12-12)
+## Stage 17 — Release readiness, remote verification & end-to-end QA (2026-12-12)
+
+- **Pushed to GitHub (approved)**: `origin/main` = `ae31298` — V13
+  (`01849af`) and V16 (`42eaa1e`) are now on the remote, both feature
+  branches pushed; no force-push, no history rewrite.
+- **Real-browser E2E (first ever) found 4 bugs 1,243 automated checks
+  missed** and all were fixed + re-verified: (1) v13 boot TDZ crash that
+  made the whole dashboard non-functional in browsers; (2) v16 palette
+  AI_TABS TDZ; (3) dead theme-toggle button; (4) badge poll aborting the
+  boot overview load.
+- **Gateway hardening**: provider requests follow redirects manually with
+  every hop re-asserted (SSRF redirect gap closed); chat Stop now cancels
+  server-side (client-proposed turnId + `chat/cancel`; cancelled turns
+  never fail over; per-isolate honest limitation).
+- **New v17 suite (20 checks)**: redirect SSRF (blocked/followed/
+  cred-URL), cancellation (honest 503, no failover, honest second cancel),
+  Retry-After honored (120s) and capped (86400s → 15 min), routing
+  preferences cannot bypass strict free-only, classification changes take
+  effect immediately, concurrent 429 provider cooldown.
+- **Migration chain**: v16 added with data-preservation + idempotency
+  checks (migration suite now 102).
+- **Docs**: ten release documents (readiness, V13/V16 audit table,
+  security, migration, Google test, dashboard E2E, gateway test,
+  deployment, limitations, this changelog) — every claim evidence-based,
+  every unverified item named.
+- Battery: 16 suites, 1,243 checks, 0 failed.
+
+## v16.0 — AI Gateway, Provider Management & Production Reliability (2026-12-12) — AI Gateway, Provider Management & Production Reliability (2026-12-12)
 
 **Audit-first phase**: every claim verified against code before changing it.
 Verified existing: same-provider 429 exclusion in-request, 5 routing strategies,

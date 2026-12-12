@@ -312,12 +312,23 @@ function toggleTheme(){
 }
 
 // ---- Command palette (v16): Ctrl/Cmd+K quick navigation ----
-const CMDK_ITEMS = SECTIONS.map(pair => ({ label: pair[1], target: pair[0] }))
-  .concat(AI_TABS.map(pair => ({ label: "AI: " + pair[1], target: "ai", aiTab: pair[0] })));
 let cmdkIndex = 0;
+// Built lazily on first open: AI_TABS is declared later in this script,
+// and evaluating it here (at boot) would be a temporal-dead-zone
+// ReferenceError that kills the whole dashboard — caught by the Stage 17
+// browser E2E, not by the parse-only served-script guard.
+let cmdkItemsCache = null;
+function cmdkItems(){
+  if (!cmdkItemsCache) {
+    cmdkItemsCache = SECTIONS.map(pair => ({ label: pair[1], target: pair[0] }))
+      .concat(AI_TABS.map(pair => ({ label: "AI: " + pair[1], target: "ai", aiTab: pair[0] })));
+  }
+  return cmdkItemsCache;
+}
 function cmdkFilter(text){
   const q = String(text || "").trim().toLowerCase();
-  return !q ? CMDK_ITEMS : CMDK_ITEMS.filter(item => item.label.toLowerCase().includes(q));
+  const items = cmdkItems();
+  return !q ? items : items.filter(item => item.label.toLowerCase().includes(q));
 }
 function renderCmdkList(){
   const list = document.getElementById("cmdk-list");
@@ -405,6 +416,10 @@ const NAV_GROUPS = [
   ["Monitoring", ["usage","analytics","alerts","monitoring","agent-activity"]],
   ["System", ["security","backup","integrations","oauth","appsscript","storage","monitors","settings"]]
 ];
+// navBadgeCount must be declared before the more-sheet builder below
+// (it runs at boot, top-level — a TDZ access here killed the whole
+// dashboard script since v13; found by the Stage 17 browser E2E).
+let navBadgeCount = 0;
 const bottomnav = document.getElementById("bottomnav");
 for (const [id, label, ico] of BOTTOM_NAV) {
   const b = document.createElement("button");
@@ -430,12 +445,17 @@ function closeMoreSheet(){ moresh.classList.remove("open"); }
 document.getElementById("moreshClose").onclick = closeMoreSheet;
 moresh.addEventListener("click", event => { if (event.target === moresh) closeMoreSheet(); });
 
-let navBadgeCount = 0;
 async function refreshNavBadge(){
   // ONE cheap request per dashboard load (cached 30s server-side):
   // pending approvals + failed runs deserve attention from anywhere.
   try {
-    const result = await api("alerts/count");
+    // Dedicated signal: the badge poll is a background cosmetic fetch —
+    // it must never cancel (or be cancelled by) the section data request
+    // in flight. Passing a signal opts api() out of the single-flight
+    // navigation entirely (Stage 17 browser-E2E finding: the boot-time
+    // badge poll aborted the initial Overview load).
+    const badgeSignal = new AbortController().signal;
+    const result = await api("alerts/count", { signal: badgeSignal });
     const count = (result.data && result.data.pendingAttention) || 0;
     if (count !== navBadgeCount) {
       navBadgeCount = count;
@@ -1258,7 +1278,7 @@ function renderPlayground(h){
 // clients. Streaming is not implemented (provider adapters are single
 // request/response) — the send button shows a real thinking state and
 // can be aborted client-side.
-let chatState = { current: null, key: null, model: null, pinned: false, log: [], sending: false };
+let chatState = { current: null, key: null, model: null, pinned: false, list: null, log: [], sending: false, lastUsage: null, selected: null, turnId: null };
 
 function renderChat(d){
   const conversations = (d && d.conversations) || [];
@@ -1467,6 +1487,9 @@ async function sendChatMessage(){
   if (!text) return;
   input.value = "";
   chatState.sending = true;
+  // Stage 17: the client proposes the turnId so Stop can cancel this
+  // exact turn server-side while it is still in flight.
+  chatState.turnId = crypto.randomUUID();
   chatState.log.push({ role: "user", content: text });
   renderChatThread();
   updateChatSendButtons(true);
@@ -1478,11 +1501,11 @@ async function sendChatMessage(){
   let result = null;
   try {
     result = await api("chat/send", { method: "POST", signal: chatState.abort.signal },
-      { chat: chatState.current, message: text });
+      { chat: chatState.current, message: text, turnId: chatState.turnId });
   } catch (error) {
     if (chatState.abort.signal.aborted) {
       chatState.log.push({ role: "assistant", failed: true,
-        content: "⚠ Stopped. The server may still complete this turn — refresh to see it if it finished." });
+        content: "⚠ Stopped. Server-side cancellation was requested; if the turn ran on another isolate it may still complete there — refresh to check." });
     } else {
       chatState.log.push({ role: "assistant", failed: true,
         content: "⚠ " + (error.message || "The request failed.") });
@@ -1547,7 +1570,14 @@ function bindChat(){
     sendChatMessage();
   });
   const stop = document.getElementById("chatStop");
-  if (stop) stop.addEventListener("click", () => {
+  if (stop) stop.addEventListener("click", async () => {
+    // Stage 17: best-effort SERVER-side cancellation first (aborts the
+    // provider request in the Worker), then the local fetch. If the
+    // cancel lands on another isolate the server honestly reports a
+    // miss and only the browser wait stops.
+    if (chatState.turnId) {
+      try { await post("chat/cancel", { turnId: chatState.turnId }); } catch {}
+    }
     if (chatState.abort) chatState.abort.abort();
   });
   if (pick) pick.addEventListener("change", () => {
@@ -2246,6 +2276,14 @@ document.addEventListener("click", async event => {
       if (!confirmDialog("Disconnect this Google account? Its tokens are revoked and deleted.")) return;
       const result = await post("google/disconnect", { accountId: id });
       if (result) { toast(result.message || "Disconnected."); load(); }
+      break;
+    }
+    case "theme-toggle": {
+      // The sidebar and mobile more-sheet buttons both carry
+      // data-act="theme-toggle"; v13 shipped them without a dispatcher
+      // case, so the toggle was a dead button until the Stage 17 browser
+      // E2E caught it.
+      toggleTheme();
       break;
     }
     case "provider-classify": {

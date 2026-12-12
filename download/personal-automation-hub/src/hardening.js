@@ -262,15 +262,20 @@ export function assertSafeExternalUrl(rawUrl) {
   return url;
 }
 
-/** Follows at most MAX_REDIRECTS hops, re-validating every target. */
+/** Follows at most MAX_REDIRECTS hops, re-validating every target.
+ * Stage 17: also forwards the request body (POST bodies re-sent on every
+ * hop) and accepts a caller timeout, so the AI gateway can route provider
+ * chat requests through the same redirect-revalidating path. */
 export async function fetchWithRedirectGuard(url, options = {}) {
   let current = assertSafeExternalUrl(url);
   for (let hop = 0; hop <= WEB_TOOLS.MAX_REDIRECTS; hop++) {
     const response = await fetchWithTimeout(current.toString(), {
       method: options.method || "GET",
       headers: options.headers || {},
-      redirect: "manual"
-    }, WEB_TOOLS.FETCH_TIMEOUT_MS);
+      redirect: "manual",
+      body: options.body,
+      signal: options.signal
+    }, options.timeoutMs || WEB_TOOLS.FETCH_TIMEOUT_MS);
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("Location");
