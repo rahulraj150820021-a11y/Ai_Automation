@@ -463,6 +463,7 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
       const name = typeof body.name === "string" ? body.name.trim() : "";
       const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
       const kind = typeof body.kind === "string" ? body.kind.trim() : "openai";
+      const freeTier = ["free", "paid", "unknown"].includes(body.freeTier) ? body.freeTier : "unknown";
       if (!/^[\w -]{2,40}$/.test(name) || baseUrl.length > 300) {
         return { status: 400, body: { ok: false, error: "A valid provider name (2-40 chars) and HTTPS base URL are required." } };
       }
@@ -489,9 +490,9 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
       }
 
       await env.DB.prepare(
-        `INSERT INTO ai_providers (id, display_name, base_url, status, kind, created_at)
-         VALUES (?, ?, ?, 'unknown', ?, ?)`
-      ).bind(providerId, name, safeBaseUrl, kind, nowIso()).run();
+        `INSERT INTO ai_providers (id, display_name, base_url, status, kind, free_tier, created_at)
+         VALUES (?, ?, ?, 'unknown', ?, ?, ?)`
+      ).bind(providerId, name, safeBaseUrl, kind, freeTier, nowIso()).run();
       envCacheDelete(env, "ai:providers");
       await credentialAudit(env, "dashboard", "provider_added", null, providerId, { name, kind });
 
