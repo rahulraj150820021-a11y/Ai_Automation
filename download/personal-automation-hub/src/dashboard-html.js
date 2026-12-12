@@ -927,6 +927,7 @@ async function load(){
     content.innerHTML = html;
     bindSection();
   } catch (error) {
+    if (version !== loadVersion) return;
     if (error.unauthorized) {
       content.innerHTML = '<div class="err">Session expired. Generate a new link with /dashboard in chat.</div>';
       return;
