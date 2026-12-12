@@ -1143,9 +1143,11 @@ async function testAnalyticsAndEnvelope() {
   const unknown = await apiGet(env, "nope", token);
   check(
     "API envelope: failures return { ok, data, error: { code, message } }",
-    unknown.response.status === 500 &&
+    // v13: an unknown section is a client mistake — 404 not_found (a 500
+    // implied the server was broken when it was the path that was wrong).
+    unknown.response.status === 404 &&
       unknown.body.ok === false && unknown.body.data === null &&
-      unknown.body.error.code === "internal_error" &&
+      unknown.body.error.code === "not_found" &&
       typeof unknown.body.error.message === "string",
     JSON.stringify(unknown.body).slice(0, 100)
   );

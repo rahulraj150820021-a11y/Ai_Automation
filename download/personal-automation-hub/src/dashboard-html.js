@@ -16,7 +16,11 @@ export function dashboardHtml(authorized) {
 <meta name="referrer" content="no-referrer">
 <title>Personal Automation Hub — Control Center</title>
 <style>
-:root{--bg:#0e131f;--card:#161d2e;--card2:#1c2540;--text:#e8ecf4;--muted:#8b96ab;--accent:#4f8cff;--ok:#2ecc71;--warn:#e6a23c;--bad:#e05252;--radius:.7rem}
+:root{--bg:#0e131f;--card:#161d2e;--card2:#1c2540;--text:#e8ecf4;--muted:#8b96ab;--accent:#4f8cff;--ok:#2ecc71;--warn:#e6a23c;--bad:#e05252;--radius:.7rem;--line:#222b40;--shadow:rgba(0,0,0,.5)}
+html[data-theme="light"]{--bg:#f2f5fa;--card:#ffffff;--card2:#e8edf5;--text:#1a2233;--muted:#5b6678;--accent:#2f6fe4;--ok:#188a47;--warn:#9a6a0c;--bad:#c23b3b;--line:#dce2ec;--shadow:rgba(20,30,60,.18)}
+@media (prefers-color-scheme: light){
+  html:not([data-theme="dark"]):not([data-theme="light"]){--bg:#f2f5fa;--card:#ffffff;--card2:#e8edf5;--text:#1a2233;--muted:#5b6678;--accent:#2f6fe4;--ok:#188a47;--warn:#9a6a0c;--bad:#c23b3b;--line:#dce2ec;--shadow:rgba(20,30,60,.18)}
+}
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.55}
 a{color:var(--accent)}
@@ -35,7 +39,7 @@ main header{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;padding:.2r
 main h2{font-size:1.15rem;flex:1 1 auto}
 .hbtn{padding:.4rem .8rem;border:0;border-radius:.5rem;background:var(--card);color:var(--text);font-size:.8rem;cursor:pointer}
 .hbtn:hover{background:var(--card2)}
-#toast{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);max-width:min(92vw,34rem);background:var(--card2);border-radius:.6rem;padding:.7rem 1rem;font-size:.85rem;display:none;z-index:10;box-shadow:0 .3rem 1.2rem rgba(0,0,0,.5)}
+#toast{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);max-width:min(92vw,34rem);background:var(--card2);border-radius:.6rem;padding:.7rem 1rem;font-size:.85rem;display:none;z-index:10;box-shadow:0 .3rem 1.2rem var(--shadow)}
 #toast.error{color:var(--bad)}
 .stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:.6rem;padding-bottom:1rem}
 .stat{background:var(--card);border-radius:var(--radius);padding:.8rem}
@@ -43,7 +47,7 @@ main h2{font-size:1.15rem;flex:1 1 auto}
 .stat .label{color:var(--muted);font-size:.72rem}
 .tablewrap{overflow-x:auto;background:var(--card);border-radius:var(--radius)}
 table{width:100%;border-collapse:collapse;font-size:.82rem;min-width:540px}
-th,td{text-align:left;padding:.5rem .6rem;border-bottom:1px solid #222b40;vertical-align:top}
+th,td{text-align:left;padding:.5rem .6rem;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--muted);font-weight:600;font-size:.7rem;text-transform:uppercase}
 .badge{display:inline-block;padding:.08rem .5rem;border-radius:1rem;font-size:.7rem;font-weight:600}
 .b-ok{background:rgba(46,204,113,.15);color:var(--ok)}
@@ -124,6 +128,71 @@ details.collapse .body{padding:0 .9rem .9rem}
   table{min-width:420px}
   .tabs .tab{padding:.4rem .65rem;font-size:.75rem}
 }
+/* --- Theme + badge + skeleton (v13) --- */
+#themeToggle{border:1px solid var(--line);background:var(--card);color:var(--text);
+  border-radius:var(--radius);padding:.35rem .6rem;cursor:pointer;font-size:.85rem;align-self:flex-start}
+.navbadge{display:inline-block;min-width:1.1rem;padding:.05rem .3rem;margin-left:auto;
+  border-radius:.8rem;background:var(--warn);color:#fff;font-size:.68rem;font-weight:700;text-align:center}
+.loading{color:var(--muted);padding:1rem .2rem;position:relative;overflow:hidden}
+.loading::after{content:"";position:absolute;inset:0;transform:translateX(-100%);
+  background:linear-gradient(90deg,transparent,var(--card2),transparent);
+  animation:shimmer 1.3s infinite}
+@keyframes shimmer{100%{transform:translateX(100%)}}
+/* --- Apps Script runner (v13) --- */
+.innercard{border:1px solid var(--line);border-radius:var(--radius);padding:.6rem;margin-top:.5rem}
+.asresult{background:var(--bg);border:1px solid var(--line);border-radius:var(--radius);
+  padding:.6rem;font-size:.72rem;white-space:pre-wrap;word-break:break-word;max-height:16rem;overflow-y:auto;margin:.5rem 0 0}
+/* --- Global search (v13) --- */
+#headerSearch{flex:0 1 16rem;min-width:8rem}
+#headerSearch input{width:100%;padding:.45rem .6rem;border-radius:var(--radius);
+  border:1px solid var(--line);background:var(--bg);color:inherit;font-size:.85rem}
+@media (max-width:900px){
+  #headerSearch{flex:1 1 100%;order:3}
+  #themeToggle{display:none} /* the More sheet carries it on phones */
+}
+.searchrow{display:block;margin-bottom:.25rem}
+.searchrow .chat-item{width:100%}
+/* --- AI Chat (v13) --- */
+.chatwrap{display:flex;gap:.7rem;align-items:stretch;min-height:60vh}
+.chatlist{width:16rem;flex:0 0 auto;display:flex;flex-direction:column;gap:.5rem;
+  background:var(--card);border-radius:var(--radius);padding:.7rem;overflow-y:auto;max-height:75vh}
+.chatpick{width:100%;padding:.5rem;border-radius:var(--radius);background:var(--bg);
+  color:inherit;border:1px solid var(--line);font-size:.85rem}
+.chatitems{display:flex;flex-direction:column;gap:.25rem}
+.chat-item{display:flex;flex-direction:column;align-items:stretch;text-align:left;gap:.15rem;
+  background:transparent;border:1px solid transparent;border-radius:var(--radius);
+  padding:.45rem .55rem;cursor:pointer;color:inherit;font-size:.82rem}
+.chat-item:hover{border-color:var(--line)}
+.chat-item.on{border-color:var(--line);background:var(--bg)}
+.chat-item-source{font-size:.75rem;opacity:.75}
+.chat-item-title{font-weight:600;word-break:break-all}
+.chat-item-meta{font-size:.72rem;opacity:.65}
+.chatmain{flex:1;display:flex;flex-direction:column;min-width:0;
+  background:var(--card);border-radius:var(--radius);padding:.7rem;gap:.5rem}
+.chathead{display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap}
+.chatthread{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:.45rem;
+  min-height:18rem;max-height:60vh;padding:.4rem}
+.bubble-row{display:flex;align-items:flex-end;gap:.35rem;max-width:88%}
+.bubble-row.mine{align-self:flex-end;flex-direction:row-reverse}
+.bubble{background:var(--bg);border:1px solid var(--line);border-radius:.9rem;
+  padding:.55rem .8rem;white-space:pre-wrap;word-break:break-word;font-size:.9rem;line-height:1.5}
+.bubble-row.mine .bubble{background:var(--line)}
+.bubble-btn{border:0;background:transparent;color:inherit;opacity:.55;cursor:pointer;padding:.2rem}
+.bubble-btn:hover{opacity:1}
+.bubble-thinking{display:flex;align-items:center;gap:.4rem;opacity:.8}
+.dotpulse{width:.5rem;height:.5rem;border-radius:50%;background:currentColor;
+  animation:pulse 1.1s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:.25}50%{opacity:1}}
+.chatform{display:flex;gap:.5rem;align-items:flex-end}
+.chatform textarea{flex:1;resize:vertical;min-height:2.6rem;max-height:12rem;padding:.6rem;
+  border-radius:var(--radius);border:1px solid var(--line);background:var(--bg);color:inherit;font:inherit}
+.chatform .submit{min-height:2.6rem}
+@media (max-width:900px){
+  .chatwrap{flex-direction:column}
+  .chatlist{width:auto;max-height:none}
+  .chatitems{display:none} /* the select replaces the list on phones */
+  .chatthread{max-height:55vh}
+}
 </style>
 </head>
 <body>
@@ -136,6 +205,9 @@ details.collapse .body{padding:0 .9rem .9rem}
 <main>
   <header>
     <h2 id="sectionTitle">Overview</h2>
+    <form id="headerSearch" role="search">
+      <input id="headerSearchInput" type="search" placeholder="Search everything…" aria-label="Search everything" maxlength="120">
+    </form>
     <button class="hbtn" id="refreshBtn" title="Reload the current section">Refresh</button>
   </header>
   <div id="content" aria-live="polite"><div class="loading">Loading…</div></div>
@@ -150,6 +222,7 @@ details.collapse .body{padding:0 .9rem .9rem}
 "use strict";
 const SECTIONS = [
   ["overview","Overview"],
+  ["chat","Chat"],
   ["ai","AI Control Center"],
   ["automations","Automations"],
   ["plans","Plans"],
@@ -181,20 +254,52 @@ const SECTIONS = [
   ["monitoring","System Logs"]
 ];
 const NAV_TARGETS = {
-  overview:"overview", ai:"ai/routing", automations:"plans", plans:"plans", schedules:"schedules",
+  overview:"overview", chat:"chat/conversations", ai:"ai/routing", automations:"plans", plans:"plans", schedules:"schedules",
   runs:"runs", memory:"memory", knowledge:"knowledge", graph:"graph", goals:"goals", tasks:"tasks",
   research:"research", files:"files", images:"images", voice:"voice/settings",
   usage:"usage", analytics:"analytics", alerts:"alerts", security:"security/overview",
   backup:"backups", skills:"skills", tools:"tools", monitors:"monitors",
   "agent-activity":"agent-activity", integrations:"integrations", oauth:"oauth",
-  appsscript:"appsscript", storage:"storage",
+  appsscript:"appsscript", storage:"storage", search:"search",
   settings:"settings", monitoring:"monitoring/summary"
 };
 let current = "overview";
 let page = 1;
 let inflight = null;
 
+// v13 theme: persisted choice, prefers-color-scheme default, applied
+// before the first render (no flash).
+(function initTheme(){
+  const saved = localStorage.getItem("hub.theme");
+  document.documentElement.dataset.theme = saved ||
+    (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+})();
+function toggleTheme(){
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem("hub.theme", next);
+  const buttons = document.querySelectorAll("[data-act='theme-toggle']");
+  buttons.forEach(b => { b.textContent = next === "light" ? "🌙 Dark mode" : "☀ Light mode"; });
+}
+
+let searchQuery = "";
 const nav = document.getElementById("nav");
+const headerSearch = document.getElementById("headerSearch");
+headerSearch.addEventListener("submit", event => {
+  event.preventDefault();
+  const value = String(document.getElementById("headerSearchInput").value || "").trim();
+  if (value.length < 2) { toast("Type at least 2 characters to search."); return; }
+  searchQuery = value;
+  current = "search";
+  closeMoreSheet();
+  renderNav();
+  load();
+});
+const themeButton = document.createElement("button");
+themeButton.id = "themeToggle";
+themeButton.dataset.act = "theme-toggle";
+themeButton.textContent = document.documentElement.dataset.theme === "light" ? "🌙 Dark mode" : "☀ Light mode";
+nav.parentNode.insertBefore(themeButton, nav);
 for (const [id, label] of SECTIONS) {
   const b = document.createElement("button");
   b.textContent = label;
@@ -216,11 +321,11 @@ let aiLogsPage = 1;
 
 // v10 — mobile bottom navigation + grouped More sheet.
 const BOTTOM_NAV = [
-  ["overview","Overview","◉"],["ai","AI Center","✦"],["automations","Automations","⚙"],
-  ["tasks","Tasks","☑"],["agent-activity","Activity","≡"],["more","More","☰"]
+  ["overview","Overview","◉"],["chat","Chat","✎"],["ai","AI Center","✦"],
+  ["automations","Automations","⚙"],["agent-activity","Activity","≡"],["more","More","☰"]
 ];
 const NAV_GROUPS = [
-  ["Home", ["overview"]],
+  ["Home", ["overview", "chat"]],
   ["AI Control Center", ["ai"]],
   ["Automation", ["automations","plans","schedules","runs","skills","tools"]],
   ["Work", ["tasks","goals","research","memory","knowledge","graph","files","images","voice"]],
@@ -238,15 +343,33 @@ for (const [id, label, ico] of BOTTOM_NAV) {
 }
 const moresh = document.getElementById("moresh");
 const moreshList = document.getElementById("moreshList");
-moreshList.innerHTML = NAV_GROUPS.map(([group, ids]) =>
+moreshList.innerHTML = '<button class="item" data-act="theme-toggle">' +
+  (document.documentElement.dataset.theme === "light" ? "🌙 Dark mode" : "☀ Light mode") +
+  "</button>" + NAV_GROUPS.map(([group, ids]) =>
   "<h3>" + group + "</h3>" + ids.map(id => {
     const label = (SECTIONS.find(s => s[0] === id) || [id, id])[1];
-    return '<button class="item" data-section="' + id + '">' + label + "</button>";
+    const badge = (id === "automations" && navBadgeCount > 0)
+      ? ' <span class="navbadge">' + navBadgeCount + "</span>" : "";
+    return '<button class="item" data-section="' + id + '">' + label + badge + "</button>";
   }).join("")
 ).join("");
 function closeMoreSheet(){ moresh.classList.remove("open"); }
 document.getElementById("moreshClose").onclick = closeMoreSheet;
 moresh.addEventListener("click", event => { if (event.target === moresh) closeMoreSheet(); });
+
+let navBadgeCount = 0;
+async function refreshNavBadge(){
+  // ONE cheap request per dashboard load (cached 30s server-side):
+  // pending approvals + failed runs deserve attention from anywhere.
+  try {
+    const result = await api("alerts/count");
+    const count = (result.data && result.data.pendingAttention) || 0;
+    if (count !== navBadgeCount) {
+      navBadgeCount = count;
+      renderNav();
+    }
+  } catch { /* the badge is cosmetic; never block navigation */ }
+}
 
 function renderNav(){
   [...nav.children].forEach(b => b.classList.toggle("active", b.dataset.section === current));
@@ -324,8 +447,69 @@ function table(head, rows){
 function emptyNote(text){ return '<p class="note">' + esc(text) + "</p>"; }
 
 // ---------------------------- renderers ----------------------------
+function renderSearchResults(d){
+  if (!d || typeof d !== "object") return emptyNote("Nothing to search.");
+  const head = '<div class="card"><p><b>Search results</b> for “' + esc(d.query) + "”</p>";
+  if (d.note) return head + '<p class="note">' + esc(d.note) + "</p></div>";
+  const group = (title, rows, empty, targetSection) =>
+    '<div class="card"><p><b>' + esc(title) + "</b> (" + rows.length + ')</p>' +
+    (rows.length
+      ? rows.map(row =>
+          '<div class="searchrow"><button class="chat-item" data-section="' + esc(targetSection) + '">' +
+          esc(row.primary) + '<span class="chat-item-meta">' + esc(row.secondary) + "</span></button></div>").join("")
+      : emptyNote(empty)) + "</div>";
+  return head + "</div>" +
+    group("Conversations", (d.conversations || []).map(r => ({
+      primary: (r.role === "user" ? "You: " : "Assistant: ") + r.excerpt,
+      secondary: r.chat_id + " · " + when(r.created_at)
+    })), "No matching messages.", "chat") +
+    group("Automations", (d.automations || []).map(r => ({
+      primary: r.title, secondary: r.status + " · " + r.id
+    })), "No matching automations.", "plans") +
+    group("Tasks", (d.tasks || []).map(r => ({
+      primary: r.title, secondary: r.status
+    })), "No matching tasks.", "tasks") +
+    group("Registered tools", (d.tools || []).map(r => ({
+      primary: r.name, secondary: "risk: " + r.risk
+    })), "No matching tools.", "tools") +
+    group("Activity logs", (d.logs || []).map(r => ({
+      primary: String(r.message).slice(0, 110), secondary: r.scope + " · " + when(r.created_at)
+    })), "No matching log entries.", "monitoring");
+}
+
+function renderHealth(h){
+  if (!h || typeof h !== "object") return "";
+  const item = (label, ok, detail) =>
+    "<tr><td>" + esc(label) + "</td><td>" + (ok ? badge("ok") : badge("failing")) + "</td><td>" +
+    (detail ? '<span class="note">' + esc(detail) + "</span>" : "") + "</td></tr>";
+  let rows = "";
+  rows += item("Database", h.database && h.database.ok,
+    h.database && h.database.ok ? h.database.latencyMs + " ms" : "queries failing");
+  rows += item("AI providers", h.providers && h.providers.ok,
+    (h.providers?.open || []).length ? "circuit open: " + h.providers.open.join(", ") : (h.providers?.total || 0) + " configured");
+  rows += item("Google", h.google && h.google.ok,
+    (h.google?.failing || []).length ? "failing: " + h.google.failing.join(", ") : (h.google?.connected || 0) + " account(s)");
+  rows += item("Apps Script", h.appsScript && h.appsScript.ok,
+    (h.appsScript?.failing || []).length ? "failing: " + h.appsScript.failing.join(", ") : (h.appsScript?.connected || 0) + " connected");
+  rows += item("Queues", h.queues && h.queues.ok,
+    (h.queues?.active || 0) + " active" + (h.queues?.overdue ? ", " + h.queues.overdue + " overdue" : ""));
+  return '<div class="card"><p><b>System health</b></p>' +
+    '<div class="tablewrap"><table><thead><tr><th>Subsystem</th><th>Status</th><th>Detail</th></tr></thead><tbody>' + rows + "</tbody></table></div>" +
+    (h.lastSucceededRun?.completed_at
+      ? '<p class="note">Last successful automation: ' + when(h.lastSucceededRun.completed_at) + "</p>"
+      : '<p class="note">No successful automation runs yet.</p>') +
+    ((h.recentFailures || []).length
+      ? '<p class="note"><b>Recent failures</b></p><ul class="plainlist">' +
+        h.recentFailures.map(f =>
+          "<li>" + badge(f.level) + " <code>" + esc(f.scope) + "</code> — " + esc(String(f.message).slice(0, 90)) +
+          ' <span class="note">(' + when(f.created_at) + ")</span></li>").join("") + "</ul>"
+      : '<p class="note">No recent failures recorded.</p>') +
+    "</div>";
+}
+
 function renderOverview(d){
-  let html = statsGrid([
+  let html = (d && d.health) ? renderHealth(d.health) : "";
+  html += statsGrid([
     ["Active automations","activePlans"],["Awaiting approval","pendingPlans"],["Active schedules","activeSchedules"],
     ["Succeeded runs","succeededRuns"],["Failed runs","failedRuns"],["Memories","memories"],
     ["Open tasks","openTasks"],["Active goals","activeGoals"],["Knowledge docs","knowledgeDocs"]
@@ -413,10 +597,13 @@ function renderSchedules(d){
 }
 function renderRuns(d){
   if (!Array.isArray(d) || !d.length) return emptyNote("No execution runs on this page.");
-  const t = table(["Run","Status","Attempts","Created","Last error"], d.map(r => [
+  const t = table(["Run","Status","Attempts","Created","Last error",""], d.map(r => [
     "<span class='note'>" + esc(r.id) + "</span>", badge(r.status),
     esc(r.attempt_count) + "/" + esc(r.max_attempts),
-    when(r.created_at), esc((r.last_error || "").slice(0, 110))
+    when(r.created_at), esc((r.last_error || "").slice(0, 110)),
+    (r.status === "failed" || r.status === "cancelled")
+      ? '<button class="hbtn" data-act="run-retry" data-id="' + esc(r.id) + '">Retry</button>'
+      : ""
   ]));
   return t + '<div class="pager">' +
     '<button id="prevPage" ' + (page <= 1 ? "disabled" : "") + '>&#8592; Newer</button>' +
@@ -985,6 +1172,207 @@ function renderPlayground(h){
     '<p class="note">One real capped call (300 tokens, temperature 0.2) through the same gateway as every other request — quotas, free-only policy and circuit breakers all apply. No tools are executed. If you selected a provider not flagged free, the call may consume paid quota — check the provider badge first.</p></form>' +
     '<div id="pgResult"></div>';
 }
+// ---------------------------- AI Chat (v13) ----------------------------
+// The dashboard chat shares the exact Telegram pipeline: the same stored
+// history, summaries, memory, router (tools/search) and the sticky
+// conversation model assignment. One conversation, one history, two
+// clients. Streaming is not implemented (provider adapters are single
+// request/response) — the send button shows a real thinking state and
+// can be aborted client-side.
+let chatState = { current: null, key: null, model: null, pinned: false, log: [], sending: false };
+
+function renderChat(d){
+  const conversations = (d && d.conversations) || [];
+  chatState.list = conversations;
+  if (!chatState.current) {
+    const active = conversations.find(c => c.chatId === chatState.selected) || conversations[0];
+    chatState.current = active ? active.chatId : null;
+    chatState.key = active ? active.key : null;
+    chatState.model = active ? active.model : null;
+    chatState.pinned = active ? active.pinned : false;
+  }
+  const list = conversations.map(c =>
+    '<button class="chat-item' + (c.chatId === chatState.current ? " on" : "") + '" data-act="chat-open" data-id="' + esc(c.chatId) + '">' +
+      '<span class="chat-item-source">' + (c.source === "dashboard" ? "✎" : "✉") + "</span>" +
+      '<span class="chat-item-title">' + esc(String(c.chatId).slice(0, 22)) + "</span>" +
+      '<span class="chat-item-meta">' + (c.model ? esc(c.model) + (c.pinned ? " 📌" : "") : "auto") + " · " + when(c.lastAt) + "</span>" +
+    "</button>").join("");
+
+  return '<div class="chatwrap">' +
+    '<div class="chatlist">' +
+      '<div class="rowbtns" style="margin-bottom:.5rem">' +
+        '<button class="hbtn" data-act="chat-new">＋ New chat</button>' +
+      "</div>" +
+      '<select id="chatPick" aria-label="Choose conversation" class="chatpick">' +
+        (conversations.length
+          ? conversations.map(c => '<option value="' + esc(c.chatId) + '"' + (c.chatId === chatState.current ? " selected" : "") + ">" +
+              esc((c.source === "dashboard" ? "✎ " : "✉ ") + String(c.chatId).slice(0, 26) + (c.model ? " — " + c.model : "")) + "</option>").join("")
+          : '<option value="">No conversations yet</option>') +
+      "</select>" +
+      (list ? '<div class="chatitems">' + list + "</div>" : emptyNote("Send your first message to start a chat.")) +
+    "</div>" +
+    '<div class="chatmain">' +
+      '<div class="chathead">' +
+        '<div><b>Chat</b> <span class="note" id="chatModelNote">' +
+          (chatState.current
+            ? "model: " + (chatState.model ? esc(chatState.model) + (chatState.pinned ? " (pinned)" : "") : "automatic routing")
+            : "start a conversation") + "</span></div>" +
+        '<div class="rowbtns">' +
+          '<select id="chatModelPick" aria-label="Pin model" class="chatpick">' +
+            '<option value="">Model: automatic</option>' +
+          "</select>" +
+          '<button class="hbtn" data-act="chat-refresh">↻</button>' +
+          (chatState.current ? '<button class="r-warn" data-act="chat-delete">Delete</button>' : "") +
+        "</div>" +
+      "</div>" +
+      '<div class="chatthread" id="chatThread">' +
+        (chatState.current ? '<div class="loading">Loading messages…</div>' : emptyNote("Say something — your Telegram history is here too.")) +
+      "</div>" +
+      '<form id="chatForm" class="chatform">' +
+        '<textarea id="chatInput" rows="2" maxlength="8000" placeholder="Message your assistant…" aria-label="Message" ' +
+          (chatState.current ? "" : "disabled") + "></textarea>" +
+        '<button class="submit" type="submit" id="chatSend" ' + (chatState.current ? "" : "disabled") + ">Send</button>" +
+      "</form>" +
+    "</div>" +
+  "</div>";
+}
+
+function chatBubble(message, index){
+  const mine = message.role === "user";
+  return '<div class="bubble-row ' + (mine ? "mine" : "") + '">' +
+    '<div class="bubble">' + esc(message.content) + "</div>" +
+    (mine ? "" :
+      '<button class="bubble-btn" data-act="chat-copy" data-id="' + index + '" aria-label="Copy reply">⧉</button>') +
+  "</div>";
+}
+
+function renderChatThread(){
+  const thread = document.getElementById("chatThread");
+  if (!thread) return;
+  thread.innerHTML = chatState.log.length
+    ? chatState.log.map(chatBubble).join("") +
+      (chatState.sending ? '<div class="bubble-row"><div class="bubble bubble-thinking"><span class="dotpulse"></span> thinking…</div></div>' : "")
+    : emptyNote("No messages in this conversation yet.");
+  const usage = chatState.lastUsage;
+  const modelNote = document.getElementById("chatModelNote");
+  if (modelNote) {
+    modelNote.textContent = chatState.model
+      ? "model: " + chatState.model + (chatState.pinned ? " (pinned)" : "")
+      : "automatic routing";
+    if (usage) {
+      modelNote.textContent += " · last: " + usage.prompt_tokens + "+" + usage.completion_tokens + " tokens" +
+        (usage.latency_ms ? ", " + usage.latency_ms + " ms" : "");
+    }
+  }
+  thread.scrollTop = thread.scrollHeight;
+}
+
+async function loadChatThread(){
+  if (!chatState.current) { chatState.log = []; renderChatThread(); return; }
+  const result = await api("chat/messages?chat=" + encodeURIComponent(chatState.current));
+  const data = result.data || {};
+  chatState.log = data.messages || [];
+  chatState.model = data.model || null;
+  chatState.pinned = data.pinned === true;
+  chatState.key = data.key || chatState.key;
+  chatState.lastUsage = data.lastUsage || null;
+  renderChatThread();
+  await loadChatModelOptions();
+}
+
+/** Model selector: the honest recorded catalog (never invented). */
+async function loadChatModelOptions(){
+  const select = document.getElementById("chatModelPick");
+  if (!select) return;
+  let options = '<option value="">Model: automatic</option>';
+  try {
+    const result = await api("ai/models");
+    const catalog = (result.data && result.data.catalog) || {};
+    for (const [providerId, models] of Object.entries(catalog)) {
+      for (const entry of models.slice(0, 50)) {
+        options += '<option value="' + esc(providerId + "|" + entry.model) + '">' +
+          esc(entry.model + " (" + providerId + ")") + "</option>";
+      }
+    }
+    const pinValue = chatState.providerId && chatState.model
+      ? chatState.providerId + "|" + chatState.model : "";
+    select.innerHTML = options;
+    if (pinValue) select.value = pinValue;
+  } catch {
+    select.innerHTML = options; // catalog unavailable → automatic only
+  }
+}
+
+async function sendChatMessage(){
+  const input = document.getElementById("chatInput");
+  const form = document.getElementById("chatForm");
+  if (!input || !form || chatState.sending || !chatState.current) return;
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  chatState.sending = true;
+  chatState.log.push({ role: "user", content: text });
+  renderChatThread();
+  const result = await post("chat/send", { chat: chatState.current, message: text });
+  chatState.sending = false;
+  if (result && result.ok) {
+    chatState.log.push({ role: "assistant", content: result.reply });
+    chatState.model = result.model || chatState.model;
+    chatState.lastUsage = result.usage || null;
+  } else {
+    // Honest failure with a retry affordance (never a fake reply).
+    chatState.log.push({ role: "assistant", content: "⚠ " + ((result && result.error) || "The request failed.") + "\\n\\n(Tap ↻ to retry.)", failed: true });
+  }
+  renderChatThread();
+  if (result && result.ok) loadChatConversations();
+}
+
+async function loadChatConversations(){
+  const result = await api("chat/conversations");
+  const conversations = (result.data && result.data.conversations) || [];
+  if (chatState.current) {
+    const active = conversations.find(c => c.chatId === chatState.current);
+    chatState.model = active ? active.model : chatState.model;
+    chatState.pinned = active ? active.pinned : chatState.pinned;
+  }
+  chatState.list = conversations;
+}
+
+function bindChat(){
+  const form = document.getElementById("chatForm");
+  const pick = document.getElementById("chatPick");
+  const modelPick = document.getElementById("chatModelPick");
+  if (form) form.addEventListener("submit", event => {
+    event.preventDefault();
+    sendChatMessage();
+  });
+  if (pick) pick.addEventListener("change", () => {
+    chatState.current = pick.value || null;
+    loadChatThread();
+  });
+  if (modelPick) modelPick.addEventListener("change", async () => {
+    if (!chatState.key) return;
+    const value = modelPick.value;
+    const result = value
+      ? await post("ai/conversation-pin", {
+          conversationKey: chatState.key,
+          providerId: value.split("|")[0],
+          model: value.split("|").slice(1).join("|"),
+          pinned: true
+        })
+      : await post("ai/conversation-pin", { conversationKey: chatState.key, pinned: false });
+    if (result && result.ok) {
+      chatState.pinned = Boolean(value);
+      if (!value) chatState.model = null;
+      toast(value ? "Model pinned — it is used first and never changed silently." : "Automatic routing restored.");
+      loadChatThread();
+    } else {
+      toast((result && result.error) || "Could not change the model.", true);
+    }
+  });
+  if (chatState.current) loadChatThread();
+}
+
 function renderAppsScript(d){
   if (!d || typeof d !== "object") return emptyNote("No Apps Script data.");
   const connections = d.connections || [];
@@ -1005,8 +1393,25 @@ function renderAppsScript(d){
       (c.lastError ? "<p class='r-warn' style='margin:.2rem 0'>" + esc(c.lastError.slice(0, 120)) + "</p>" : "") +
       "<div class='rowbtns'>" +
       '<button class="hbtn" data-act="appsscript-test" data-id="' + esc(c.id) + '">Test connection</button>' +
+      '<button class="hbtn" data-act="appsscript-edit-toggle" data-id="' + esc(c.id) + '">Edit</button>' +
       '<button class="r-warn" data-act="appsscript-delete" data-id="' + esc(c.id) + '">Delete</button></div>' +
+      '<form id="asEdit-' + esc(c.id) + '" style="display:none" class="card innercard">' +
+        '<div class="row"><div><label>Name</label><input id="asEditName-' + esc(c.id) + '" maxlength="60" value="' + esc(c.name) + '"></div>' +
+        '<div><label>Deployment URL</label><input id="asEditUrl-' + esc(c.id) + '" value="' + esc(c.endpointUrl) + '"></div>' +
+        '<div><label>New secret (leave blank to keep)</label><input id="asEditSecret-' + esc(c.id) + '" type="password" placeholder="unchanged"></div></div>' +
+        '<button class="submit" data-act="appsscript-save" data-id="' + esc(c.id) + '" type="button">Save changes</button>' +
+      '</form>' +
       (fnRows ? "<div class='tablewrap'><table><thead><tr><th>Function</th><th>Description</th><th>Risk</th><th>On</th><th>Calls</th><th>Last run</th><th></th></tr></thead><tbody>" + fnRows + "</tbody></table></div>" : "<p class='note'>No functions synced yet — run Test connection.</p>") +
+      '<div class="innercard"><p class="note"><b>Run a function</b> (enabled ones only)</p>' +
+        '<div class="row">' +
+          '<div><label>Function</label><select id="asRunFn-' + esc(c.id) + '">' +
+            (c.functions || []).filter(fn => fn.enabled).map(fn =>
+              '<option value="' + esc(fn.action) + '">' + esc(fn.action) + (fn.requiresApproval ? " (needs confirmation)" : "") + '</option>').join("") +
+          '</select></div>' +
+          '<div><label>Arguments (JSON)</label><input id="asRunArgs-' + esc(c.id) + '" placeholder="{}" value="{}"></div></div>' +
+        '<div class="rowbtns"><button class="hbtn" data-act="appsscript-run" data-id="' + esc(c.id) + '">Run</button></div>' +
+        '<pre id="asRunResult-' + esc(c.id) + '" style="display:none" class="asresult"></pre>' +
+      "</div>" +
       "</div>";
   }).join("");
 
@@ -1156,8 +1561,12 @@ async function load(){
   const target = NAV_TARGETS[current];
   try {
     const suffix = current === "runs" ? "?page=" + page : "";
-    // The AI Control Center fetches per-tab data itself (loadAi).
-    const data = current === "ai" ? null : await api(target + suffix);
+    // The AI Control Center fetches per-tab data itself (loadAi); the
+    // search view carries its live query instead of a fixed target.
+    const requestPath = current === "search"
+      ? "search?q=" + encodeURIComponent(searchQuery)
+      : target + suffix;
+    const data = current === "ai" ? null : await api(requestPath);
     let html = "";
     switch (current) {
       case "overview": html = renderOverview(data.data); break;
@@ -1209,6 +1618,8 @@ async function load(){
       case "files": html = renderFiles(data.data); break;
       case "tools": html = renderTools(data.data); break;
       case "monitors": html = renderMonitors(data.data); break;
+      case "chat": html = renderChat(data.data); break;
+      case "search": html = renderSearchResults(data.data); break;
       case "appsscript": html = renderAppsScript(data.data); break;
       case "storage": html = renderStorage(data.data); break;
       case "agent-activity": html = renderAgentActivity(data.data); break;
@@ -1255,6 +1666,9 @@ async function load(){
   }
 }
 function bindSection(){
+  // --- AI Chat wiring (elements exist only on the chat section) ---
+  if (document.getElementById("chatThread")) bindChat();
+
   // --- AI Control Center wiring (elements exist only on their tab) ---
   const providerFormEl = document.getElementById("providerForm");
   if (providerFormEl) providerFormEl.onsubmit = async event => {
@@ -1616,6 +2030,58 @@ document.addEventListener("click", async event => {
       if (result) { toast(result.message || "Disconnected."); load(); }
       break;
     }
+    case "run-retry": {
+      const result = await post("runs/retry", { id });
+      if (result && result.ok) { toast(result.message || "Re-queued."); load(); }
+      break;
+    }
+    case "chat-new": {
+      const result = await post("chat/new", {});
+      if (result && result.ok) {
+        chatState.selected = result.chatId;
+        chatState.current = result.chatId;
+        chatState.key = null;
+        chatState.model = null;
+        chatState.pinned = false;
+        load(); // re-render the section, then bindChat loads the empty thread
+      }
+      break;
+    }
+    case "chat-open": {
+      chatState.selected = id;
+      chatState.current = id;
+      load();
+      break;
+    }
+    case "chat-refresh": {
+      loadChatThread();
+      break;
+    }
+    case "chat-copy": {
+      const message = chatState.log[Number(id)];
+      if (message) {
+        try {
+          await navigator.clipboard.writeText(message.content);
+          toast("Reply copied.");
+        } catch {
+          toast("Copying was blocked by the browser — select the text manually.", true);
+        }
+      }
+      break;
+    }
+    case "chat-delete": {
+      if (!chatState.current) break;
+      if (!confirmDialog("Delete this conversation? Messages, summaries and the model preference are removed.")) break;
+      const result = await post("chat/delete", { chat: chatState.current });
+      if (result && result.ok) {
+        chatState.selected = null;
+        chatState.current = null;
+        chatState.log = [];
+        toast("Conversation deleted.");
+        load();
+      }
+      break;
+    }
     case "appsscript-add": {
       const name = (document.getElementById("asName") || {}).value || "";
       const endpointUrl = (document.getElementById("asUrl") || {}).value || "";
@@ -1626,6 +2092,40 @@ document.addEventListener("click", async event => {
         toast(result.tested && result.tested.ok ? "Connected — functions synced." : "Added, but the test connection failed: " + ((result.tested && result.tested.error) || "unknown error"));
         load();
       } else if (result) toast(result.error || "Could not add the connection.");
+      break;
+    }
+    case "appsscript-edit-toggle": {
+      const form = document.getElementById("asEdit-" + id);
+      if (form) form.style.display = form.style.display === "none" ? "block" : "none";
+      break;
+    }
+    case "appsscript-save": {
+      const name = (document.getElementById("asEditName-" + id) || {}).value || "";
+      const endpointUrl = (document.getElementById("asEditUrl-" + id) || {}).value || "";
+      const secret = (document.getElementById("asEditSecret-" + id) || {}).value || "";
+      const payload = { id, name, endpointUrl };
+      if (secret) payload.secret = secret;
+      const result = await post("appsscript/update", payload);
+      if (result && result.ok) { toast("Connection updated."); load(); }
+      break;
+    }
+    case "appsscript-run": {
+      const fn = (document.getElementById("asRunFn-" + id) || {}).value || "";
+      if (!fn) { toast("No enabled function to run."); break; }
+      const argsRaw = ((document.getElementById("asRunArgs-" + id) || {}).value || "{}").trim() || "{}";
+      let args = {};
+      try { args = JSON.parse(argsRaw); }
+      catch { toast("Arguments must be valid JSON (for example {} or " + '"{"query":"x"}"' + ").", true); break; }
+      if (!confirmDialog('Run "' + fn + '" on this Apps Script connection now?')) break;
+      const result = await post("appsscript/execute", { id, action: fn, args, confirmed: true });
+      const out = document.getElementById("asRunResult-" + id);
+      if (out) {
+        out.style.display = "block";
+        out.textContent = result && result.ok
+          ? JSON.stringify(result.result, null, 2)
+          : "Failed: " + ((result && result.error) || "unknown error");
+      }
+      if (result && result.ok) toast("Function executed — result below.");
       break;
     }
     case "appsscript-test": {
@@ -1790,6 +2290,7 @@ nav.addEventListener("keydown", event => {
 });
 renderNav();
 load();
+refreshNavBadge();
 </script>
 </body>
 </html>` : `<!DOCTYPE html>

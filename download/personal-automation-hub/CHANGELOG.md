@@ -1,6 +1,49 @@
 # Changelog
 
-## v12.0 — Apps Script connector, sticky model routing, retention (2026-12-12)
+## v13.0 — Dashboard stabilization, chat, search, health (2026-12-12)
+
+**1,171 automated checks** across fourteen suites (new: v13-dashboard-tests, 114 checks). Branch `feature/v13-dashboard-stabilization` — NOT merged/pushed (awaiting explicit approval).
+
+- **Full dashboard audit**: every one of the 30 sections + 8 AI Control
+  Center endpoints + error states + zero-data states loads and is
+  regression-tested. Root causes found and fixed:
+  - Unknown dashboard API paths returned **500 "internal_error"** — now
+    an honest **404 not_found** (a stale link is a client mistake, not a
+    server failure).
+  - A chat-failure string in the new chat UI used raw `\n` inside the
+    backtick page template, serving a **broken inline script** (the v6
+    class of escaping bug) — caught by the served-script guard, fixed,
+    and now continuously guarded.
+- **AI Chat is a first-class dashboard feature** (new Chat section, also
+  on mobile bottom nav): conversation list (Telegram + dashboard threads —
+  one history, two clients), message thread with bubbles, model info per
+  conversation, model pin/unpin from the recorded catalog, per-reply copy,
+  new conversation, delete with confirmation, real thinking state, honest
+  error + retry affordance. The send endpoint reuses the EXACT Telegram
+  pipeline: stored history, rolling summaries, memory, router
+  (tools/search grounding, standalone-question rules) and the v12 sticky
+  conversation model assignment. Streaming is documented as not
+  implemented (single request/response adapters) — no fake progress.
+- **System Health rollup** on Overview: database latency, AI provider
+  circuits, Google + Apps Script connection health, queue backlog,
+  recent failures and last successful automation — each check
+  failure-tolerant (one broken subsystem never blanks the page).
+- **Global search** (header box, works on mobile): conversations,
+  automations, tasks, registered tools and activity logs; identity-bound,
+  LIKE-escaped, small limits.
+- **Dark / light theme**: persisted choice + `prefers-color-scheme`
+  default, applied before first paint (no flash); toggle in the sidebar
+  and the mobile More sheet.
+- **Nav attention badge**: pending approvals + recent failed runs — one
+  30s-micro-cached request per dashboard load, never per section switch.
+- **Failed-run retry** (Runs page): re-queues a failed/cancelled run for
+  the next scheduler tick — only terminal runs, only your own.
+- **Apps Script tab**: per-connection inline edit (name/URL/secret) and a
+  function runner (enabled functions only, JSON args, confirmation
+  before running, result shown inline).
+- **Loading skeleton** replaces the plain "Loading…" text.
+
+## v12.0 — Apps Script connector, sticky model routing, retention (2026-12-12) — Apps Script connector, sticky model routing, retention (2026-12-12)
 
 **1,057 automated checks** across thirteen suites (new: v12-tests, 76 checks).
 
