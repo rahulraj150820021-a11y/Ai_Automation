@@ -593,7 +593,8 @@ export async function listProviders(env) {
   if (cached) return cached;
   const rows = await env.DB.prepare(
     `SELECT id, display_name, base_url, status, last_checked_at, free_tier, kind,
-            circuit_state, circuit_opened_at
+            circuit_state, circuit_opened_at, daily_request_limit, daily_token_limit,
+            quota_state, quota_resets_at
      FROM ai_providers ORDER BY id`
   ).all();
   const providers = rows.results || [];
