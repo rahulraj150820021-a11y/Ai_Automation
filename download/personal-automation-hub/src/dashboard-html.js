@@ -67,6 +67,25 @@ textarea{width:100%;min-height:3.2rem;padding:.5rem .6rem;border-radius:.5rem;bo
 .pager button{padding:.3rem .8rem;border:0;border-radius:.45rem;background:var(--card);color:var(--text);cursor:pointer;font-size:.8rem}
 .pager button:disabled{opacity:.4;cursor:default}
 .switch{display:inline-flex;align-items:center;gap:.4rem}
+.ai-tabs{display:flex;gap:.4rem;flex-wrap:wrap;margin:0 0 1rem;padding:.35rem;background:var(--card);border:1px solid #26314a;border-radius:.7rem}
+.ai-tab{border:1px solid transparent;border-radius:.5rem;padding:.45rem .8rem;background:transparent;color:var(--muted);font-size:.8rem;cursor:pointer}
+.ai-tab:hover{background:var(--card2);color:var(--text)}
+.ai-tab.active{background:var(--accent);color:#fff}
+.ai-panel{display:grid;gap:.8rem}
+.ai-panel h3{font-size:.95rem;margin:.25rem 0}
+.ai-intro{display:flex;align-items:flex-start;justify-content:space-between;gap:.8rem;flex-wrap:wrap;margin-bottom:.6rem}
+.ai-intro p{color:var(--muted);font-size:.8rem;max-width:58rem}
+.ai-warning{padding:.75rem .9rem;border:1px solid rgba(230,162,60,.35);background:rgba(230,162,60,.08);border-radius:.6rem;color:var(--warn);font-size:.82rem}
+.ai-good{padding:.75rem .9rem;border:1px solid rgba(46,204,113,.25);background:rgba(46,204,113,.07);border-radius:.6rem;color:var(--ok);font-size:.82rem}
+.ai-provider-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.6rem}
+.ai-provider{background:var(--card);border:1px solid #26314a;border-radius:.65rem;padding:.8rem;min-width:0}
+.ai-provider strong{display:block;overflow-wrap:anywhere}
+.ai-provider .note{padding:.2rem 0}
+.ai-section-title{display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin:.7rem 0 .4rem}
+.ai-section-title h3{margin:0}
+.ai-inline{display:flex;gap:.45rem;flex-wrap:wrap;align-items:center}
+.ai-inline .badge{white-space:nowrap}
+@media(max-width:600px){.ai-tabs{overflow-x:auto;flex-wrap:nowrap}.ai-tab{white-space:nowrap;flex:0 0 auto}}
 @media (max-width:900px){
   .layout{flex-direction:column}
   aside{width:100%;height:auto;position:static;padding:.5rem}
@@ -99,7 +118,7 @@ textarea{width:100%;min-height:3.2rem;padding:.5rem .6rem;border-radius:.5rem;bo
 "use strict";
 const SECTIONS = [
   ["overview","Overview"],
-  ["ai","AI Control Center"],
+  ["ai","AI API Control Center"],
   ["keys","API Key Manager"],
   ["provider-health","Provider Health"],
   ["models","Model Manager"],
@@ -131,7 +150,7 @@ const SECTIONS = [
   ["monitoring","System Logs"]
 ];
 const NAV_TARGETS = {
-  overview:"overview", ai:"ai/routing", keys:"ai/keys", "provider-health":"ai/health",
+  overview:"overview", ai:"ai/health", keys:"ai/keys", "provider-health":"ai/health",
   models:"ai/models", automations:"plans", plans:"plans", schedules:"schedules",
   runs:"runs", memory:"memory", knowledge:"knowledge", graph:"graph", goals:"goals", tasks:"tasks",
   research:"research", files:"files", images:"images", voice:"voice/settings",
@@ -142,7 +161,8 @@ const NAV_TARGETS = {
 };
 let current = "overview";
 let page = 1;
-let inflight = null;
+let aiTab = "overview";
+let loadVersion = 0;
 
 const nav = document.getElementById("nav");
 for (const [id, label] of SECTIONS) {
@@ -167,16 +187,14 @@ function toast(text, isError){
   t._timer = setTimeout(() => { t.style.display = "none"; }, 4500);
 }
 async function api(path, options = {}, body){
-  const headers = { "X-Hub-CSRF": "1" };
+  const headers = { ...(options.headers || {}), "X-Hub-CSRF": "1" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (inflight) inflight.abort();
-  inflight = new AbortController();
   const response = await fetch("/dashboard/api/" + path, {
-    ...options, headers, credentials: "same-origin",
-    signal: inflight.signal,
-    body: body !== undefined ? JSON.stringify(body) : undefined
+    ...options,
+    headers,
+    credentials: "same-origin",
+    body: body !== undefined ? JSON.stringify(body) : options.body
   });
-  inflight = null;
   if (response.status === 401) {
     throw Object.assign(new Error("Session expired. Generate a new link with /dashboard in chat."), { unauthorized: true });
   }
@@ -598,21 +616,142 @@ function renderMonitoring(d){
 }
 
 // ---------------------------- forms ----------------------------
-function keysForm(){
+function keysForm(providers = []){
+  const providerOptions = (Array.isArray(providers) ? providers : []).map(provider =>
+    '<option value="' + esc(provider.id) + '">' + esc(provider.display_name || provider.id) +
+    ' (' + esc(provider.kind || "openai") + ')</option>'
+  ).join("");
+  const providerControl = providerOptions
+    ? '<select id="kProvider" required>' + providerOptions + '</select>'
+    : '<select id="kProvider" required disabled><option value="">Add a provider first</option></select>';
   return '<form class="card" id="addKeyForm">' +
+    '<h3>Add an API credential</h3>' +
     '<div class="row">' +
-    '<div><label for="kProvider">Provider</label><select id="kProvider" required><option value="groq">Groq</option><option value="openai">OpenAI</option></select></div>' +
-    '<div><label for="kName">Key name</label><input id="kName" maxlength="60" placeholder="Groq primary" required></div>' +
-    '<div><label for="kKey">API key</label><input id="kKey" type="password" autocomplete="off" placeholder="gsk_…" required></div>' +
-    "</div>" +
+    '<div><label for="kProvider">Provider</label>' + providerControl + '</div>' +
+    '<div><label for="kName">Key name</label><input id="kName" maxlength="60" placeholder="Primary key" required></div>' +
+    '<div><label for="kKey">API key</label><input id="kKey" type="password" autocomplete="new-password" placeholder="Paste API key" required></div>' +
+    '</div>' +
     '<div class="row">' +
-    '<div><label for="kModel">Default model (optional)</label><input id="kModel" maxlength="120" placeholder="openai/gpt-oss-120b"></div>' +
+    '<div><label for="kModel">Default model (optional)</label><input id="kModel" maxlength="120" placeholder="provider/model-id"></div>' +
     '<div><label for="kPriority">Priority (0 = highest)</label><input id="kPriority" type="number" min="0" max="1000" value="100"></div>' +
-    '<div><label for="kTest">Test after saving</label><select id="kTest"><option value="yes">Yes</option><option value="no">No</option></select></div>' +
-    "</div>" +
-    '<button class="submit" type="submit">Add key (encrypted)</button>' +
-    '<p class="note">The key is encrypted with AES-256-GCM before it is stored and never displayed again. Nothing is sent through Telegram.</p>' +
-    "</form>";
+    '<div><label for="kTest">Test after saving</label><select id="kTest"><option value="yes">Yes — one test request</option><option value="no">No — test later</option></select></div>' +
+    '</div>' +
+    '<button class="submit" type="submit"' + (providerOptions ? '' : ' disabled') + '>Encrypt and save key</button>' +
+    '<p class="note">Credentials are encrypted with AES-256-GCM before storage. Secret values are never returned to the browser after saving.</p>' +
+    '</form>';
+}
+function providerForm(){
+  return '<form class="card" id="addProviderForm">' +
+    '<h3>Add a provider or OpenAI-compatible gateway</h3>' +
+    '<div class="row">' +
+    '<div><label for="providerName">Display name</label><input id="providerName" maxlength="40" required placeholder="Kilo Gateway"></div>' +
+    '<div><label for="providerKind">API format</label><select id="providerKind">' +
+    '<option value="openai">OpenAI-compatible</option>' +
+    '<option value="gemini_native">Google Gemini native</option>' +
+    '<option value="cloudflare_native">Cloudflare Workers AI</option>' +
+    '</select></div>' +
+    '<div><label for="providerUrl">HTTPS base URL</label><input id="providerUrl" type="url" maxlength="300" required placeholder="https://api.example.com/v1"></div>' +
+    '</div>' +
+    '<button class="submit" type="submit">Add provider</button>' +
+    '<p class="note">Only public HTTPS endpoints are accepted. Private IPs, localhost, URL credentials and non-standard ports are blocked. Add the provider first, then store its API key.</p>' +
+    '</form>';
+}
+function quotaForm(providers = []){
+  const options = providers.map(p => '<option value="' + esc(p.id) + '">' +
+    esc(p.display_name || p.id) + '</option>').join("");
+  return '<form class="card" id="quotaForm"><h3>Provider quota limits</h3>' +
+    '<div class="row">' +
+    '<div><label for="quotaProvider">Provider</label><select id="quotaProvider" required>' + options + '</select></div>' +
+    '<div><label for="quotaRequests">Daily request limit</label><input id="quotaRequests" type="number" min="0" step="1" value="0"></div>' +
+    '<div><label for="quotaTokens">Daily token limit</label><input id="quotaTokens" type="number" min="0" step="1" value="0"></div>' +
+    '</div><button class="submit" type="submit"' + (providers.length ? '' : ' disabled') + '>Save provider limits</button>' +
+    '<p class="note">Use 0 for unlimited. Limits are enforced by the router with its configured safety margin; upstream provider limits still apply.</p></form>';
+}
+function renderQuotaTable(providers = []){
+  if (!providers.length) return emptyNote("No providers registered.");
+  return table(["Provider","Daily requests","Daily tokens","Quota state","Circuit"], providers.map(p => [
+    "<b>" + esc(p.display_name || p.id) + "</b><br><span class='note'>" + esc(p.id) + "</span>",
+    p.daily_request_limit == null ? "Unlimited" : esc(p.daily_request_limit),
+    p.daily_token_limit == null ? "Unlimited" : esc(p.daily_token_limit),
+    badge(p.quota_state || "ok"),
+    badge(p.circuit_state || p.status || "unknown")
+  ]));
+}
+function renderAiControlCenter(data){
+  const health = data.health || {};
+  const routing = data.routing || {};
+  const metrics = health.metrics || {};
+  const providers = health.providers || [];
+  const keys = health.keys || [];
+  const tabs = [
+    ["overview","Overview"],["providers","Providers & keys"],["models","Model catalog"],
+    ["routing","Routing"],["quotas","Quotas"],["usage","Usage"]
+  ];
+  let html = '<div class="ai-intro"><div><p>Manage every connected AI provider, encrypted credential, discovered model, routing policy and provider quota from one control center. Changes are saved to the hub runtime.</p></div>' +
+    '<div class="ai-inline">' + badge(routing.autoRotationEnabled ? "rotation on" : "rotation off") +
+    (routing.preferFree !== false ? badge("free preferred") : badge("cost preference off")) +
+    '</div></div><div class="ai-tabs" role="tablist" aria-label="AI API sections">' +
+    tabs.map(([id,label]) => '<button type="button" class="ai-tab' + (aiTab === id ? ' active' : '') +
+      '" role="tab" aria-selected="' + (aiTab === id ? 'true' : 'false') + '" data-ai-tab="' + id + '">' + label + '</button>').join("") +
+    '</div><div class="ai-panel">';
+  if (aiTab === "overview") {
+    html += statsGrid([
+      ["Providers", "providerCount"],["Stored keys","totalKeys"],["Enabled keys","enabledKeys"],
+      ["Healthy keys","healthyKeys"],["Models discovered","modelCount"],["Requests today","requestsToday"],
+      ["Tokens today","tokensToday"],["Failovers today","failoversToday"]
+    ], {
+      providerCount: providers.length, totalKeys: metrics.totalKeys || 0,
+      enabledKeys: metrics.enabledKeys || 0, healthyKeys: metrics.healthyKeys || 0,
+      modelCount: data.modelCount || 0, requestsToday: metrics.requestsToday || 0,
+      tokensToday: (metrics.promptTokensToday || 0) + (metrics.completionTokensToday || 0),
+      failoversToday: metrics.failoversToday || 0
+    });
+    if (!metrics.healthyKeys) {
+      html += '<div class="ai-warning"><b>No healthy managed AI keys are available.</b> Add a provider credential and test it. A configured legacy Worker secret is only a fallback, not proof that managed routing is healthy.</div>';
+    } else {
+      html += '<div class="ai-good">At least one managed credential is currently marked healthy.</div>';
+    }
+    html += '<div class="ai-section-title"><h3>Provider status</h3><button class="hbtn" data-ai-tab="providers">Manage providers and keys →</button></div>';
+    html += '<div class="ai-provider-list">' + (providers.length ? providers.map(p =>
+      '<div class="ai-provider"><div class="ai-inline"><strong>' + esc(p.display_name || p.id) + '</strong>' +
+      badge(p.status || "unknown") + '</div><p class="note">' + esc(p.kind || "openai") + ' · ' +
+      esc(p.keyCount || 0) + ' keys · ' + esc(p.healthyKeys || 0) + ' healthy</p><p class="note">' +
+      esc(p.base_url || "") + '</p></div>'
+    ).join("") : '<p class="note">No providers registered yet.</p>') + '</div>';
+    html += '<div class="ai-section-title"><h3>Routing snapshot</h3><button class="hbtn" data-ai-tab="routing">Configure routing →</button></div>';
+    html += '<div class="stat"><div class="num">' + esc(routing.strategy || "priority-rr") +
+      '</div><div class="label">Strategy · next eligible: ' +
+      esc(routing.nextEligibleKey?.name || "none") + '</div></div>';
+  } else if (aiTab === "providers") {
+    html += providerForm() + keysForm(providers);
+    html += '<div class="ai-section-title"><h3>Provider health</h3><button class="hbtn" data-act="test-all-keys">Test all enabled keys</button></div>';
+    html += renderProviderHealth(health);
+    html += '<div class="ai-section-title"><h3>Stored credentials</h3></div>' + renderKeys(keys);
+  } else if (aiTab === "models") {
+    html += '<div class="ai-section-title"><h3>Discovered model catalog</h3></div>' + renderModels(data.models || {});
+    html += emptyNote("The catalog contains models actually returned by providers during credential tests. Model priority and per-role overrides are not exposed here until they have persistent runtime support.");
+  } else if (aiTab === "routing") {
+    html += routingForm(routing);
+    html += '<div class="ai-warning">The strict free-only policy is controlled by the Worker environment setting. This panel does not override that safety boundary.</div>';
+  } else if (aiTab === "quotas") {
+    html += quotaForm(providers) + renderQuotaTable(providers);
+  } else if (aiTab === "usage") {
+    html += statsGrid([
+      ["Requests today","requestsToday"],["Prompt tokens","promptTokensToday"],
+      ["Completion tokens","completionTokensToday"],["Failures","failuresToday"],
+      ["Average latency","avgLatency"]
+    ], {
+      requestsToday: metrics.requestsToday || 0,
+      promptTokensToday: metrics.promptTokensToday || 0,
+      completionTokensToday: metrics.completionTokensToday || 0,
+      failuresToday: metrics.failuresToday || 0,
+      avgLatency: metrics.avgLatencyMs == null ? "—" : Math.round(metrics.avgLatencyMs) + " ms"
+    });
+    html += table(["Provider","Keys","Healthy keys","Status"], providers.map(p => [
+      esc(p.display_name || p.id), esc(p.keyCount || 0), esc(p.healthyKeys || 0), badge(p.status || "unknown")
+    ]));
+  }
+  return html + '</div>';
 }
 function automationForm(){
   return '<form class="card" id="addPlanForm">' +
@@ -674,6 +813,7 @@ function alertsPrefsForm(prefs){
 // ---------------------------- section loader ----------------------------
 async function load(){
   const content = document.getElementById("content");
+  const version = ++loadVersion;
   content.innerHTML = '<div class="loading">Loading…</div>';
   const target = NAV_TARGETS[current];
   try {
@@ -683,13 +823,21 @@ async function load(){
     switch (current) {
       case "overview": html = renderOverview(data.data); break;
       case "ai": {
-        const [health, routing] = await Promise.all([
-          api("ai/health"), api("ai/routing")
+        const [routing, keys, models] = await Promise.all([
+          api("ai/routing"), api("ai/keys"), api("ai/models")
         ]);
-        html = renderAi(health.data.metrics) + routingForm(routing.data);
+        const modelCount = Object.values(models.data.catalog || {}).reduce((sum, rows) => sum + rows.length, 0);
+        html = renderAiControlCenter({
+          health: data.data, routing: routing.data, keys: keys.data,
+          models: models.data, modelCount
+        });
         break;
       }
-      case "keys": html = keysForm() + renderKeys(data.data); break;
+      case "keys": {
+        const providers = await api("ai/health");
+        html = keysForm(providers.data.providers || []) + renderKeys(data.data);
+        break;
+      }
       case "provider-health": html = renderProviderHealth(data.data); break;
       case "models": html = renderModels(data.data); break;
       case "automations": html = automationForm() + renderPlans(data.data, current); break;
@@ -769,6 +917,7 @@ async function load(){
         return;
       }
     }
+    if (version !== loadVersion) return;
     content.innerHTML = html;
     bindSection();
   } catch (error) {
@@ -784,6 +933,28 @@ function bindSection(){
   if (pagerPrev) pagerPrev.onclick = () => { if (page > 1) { page -= 1; load(); } };
   const pagerNext = document.getElementById("nextPage");
   if (pagerNext) pagerNext.onclick = () => { page += 1; load(); };
+
+  const addProviderForm = document.getElementById("addProviderForm");
+  if (addProviderForm) addProviderForm.onsubmit = async event => {
+    event.preventDefault();
+    const result = await post("ai/providers", {
+      name: document.getElementById("providerName").value.trim(),
+      kind: document.getElementById("providerKind").value,
+      baseUrl: document.getElementById("providerUrl").value.trim()
+    });
+    if (result) { toast("Provider added. Add its API key next."); load(); }
+  };
+
+  const quotaFormEl = document.getElementById("quotaForm");
+  if (quotaFormEl) quotaFormEl.onsubmit = async event => {
+    event.preventDefault();
+    const result = await post("ai/quota", {
+      providerId: document.getElementById("quotaProvider").value,
+      dailyRequestLimit: Number(document.getElementById("quotaRequests").value),
+      dailyTokenLimit: Number(document.getElementById("quotaTokens").value)
+    });
+    if (result) { toast(result.message || "Provider quota saved."); load(); }
+  };
 
   const addKeyForm = document.getElementById("addKeyForm");
   if (addKeyForm) addKeyForm.onsubmit = async event => {
@@ -920,6 +1091,12 @@ document.addEventListener("click", async event => {
   const button = event.target.closest("button[data-act], button[data-section]");
   if (!button) return;
 
+  if (button.dataset.aiTab) {
+    aiTab = button.dataset.aiTab;
+    load();
+    return;
+  }
+
   if (button.dataset.section) {
     current = button.dataset.section;
     page = 1;
@@ -940,6 +1117,17 @@ document.addEventListener("click", async event => {
     case "duplicate": {
       const result = await post("automations/duplicate", { planId: id });
       if (result) { toast(result.message); load(); }
+      break;
+    }
+    case "test-all-keys": {
+      if (!confirmDialog("Test every enabled key? This sends one test request per key and may consume provider quota.")) return;
+      toast("Testing enabled keys…");
+      const result = await post("ai/keys/test", { all: true, confirm: true });
+      if (result) {
+        const passed = (result.results || []).filter(item => item.ok || item.result === "valid").length;
+        toast("Key tests finished: " + passed + " healthy of " + (result.results || []).length + ".");
+        load();
+      }
       break;
     }
     case "test": {
