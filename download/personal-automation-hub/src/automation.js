@@ -11,6 +11,7 @@ import { LIMITS, cleanTelegramText, fetchWithTimeout, generateId, logError, logI
 } from "./core.js";
 import { createBackup, getNotificationPref, groqChat, raiseAlert, recordSecurityEvent, recordSystemEvent } from "./gateway.js";
 import { googleNativeFirst } from "./google.js";
+import { APPS_SCRIPT_TIMEOUT_MS, executeAppsScriptFunction, validateAppsScriptCallInput } from "./appsscript.js";
 import { checkWebsiteMonitors, fetchBrowserActionFromService, getEmergencyStop, refreshProviderQuotas, validateBrowserSteps } from "./hardening.js";
 import { adapterFunctionsConfigured, escapeLikePattern, getUserTimezone, saveKnowledgeDocument } from "./memory.js";
 import { processResearchMessage, runResearchPipeline } from "./research.js";
@@ -848,6 +849,15 @@ export async function availableActionTypes(env) {
   if (isAdapterEnabled(env)) {
     types.push("google_drive_save", "google_drive_search", "google_apps_script_run");
   }
+  // v12: Apps Script connector — one universal tool for every
+  // dashboard-managed connection. Listed only when a connection
+  // actually has an enabled function (honest capability listing).
+  if (typeof env?.DB?.prepare === "function") {
+    const enabledFn = await env.DB.prepare(
+      `SELECT 1 AS ok FROM apps_script_functions WHERE enabled = 1 LIMIT 1`
+    ).first().catch(() => null);
+    if (enabledFn) types.push("apps_script_call");
+  }
   // v8: native Google tools when an OAuth account is connected. The
   // planner only lists names; every action still validates server-side.
   if (typeof env?.DB?.prepare === "function") {
@@ -1393,6 +1403,29 @@ export const ACTION_REGISTRY = {
     }
   },
 
+  /**
+   * V12 Apps Script connector tool: calls an allowlisted function on a
+   * dashboard-managed Apps Script connection. The same tool serves the
+   * chat router, agent plans and the dashboard (universal registry).
+   * Allowlisting, HMAC auth, quotas and stats are enforced server-side
+   * in executeAppsScriptFunction — high-risk functions additionally
+   * require an explicit confirmation.
+   */
+  apps_script_call: {
+    risk: "medium",
+    timeoutMs: APPS_SCRIPT_TIMEOUT_MS + 2000,
+    validate(action) {
+      return validateAppsScriptCallInput(action);
+    },
+    async run(env, ctx, action, execution) {
+      return executeAppsScriptFunction(env, execution?.identity, {
+        connectionName: action.connection || null,
+        action: action.action,
+        args: action.args
+      });
+    }
+  },
+
   google_apps_script_run: {
     risk: "high",
     timeoutMs: LIMITS.ADAPTER_TIMEOUT_MS,
@@ -1725,7 +1758,8 @@ export const TOOL_CATALOG_META = {
   research_run: { name: "Run cited research", category: "research" },
   google_drive_save: { name: "Save file to Google Drive", category: "drive" },
   google_drive_search: { name: "Search Google Drive", category: "drive" },
-  google_apps_script_run: { name: "Run allowlisted Apps Script function", category: "documents" },
+  google_apps_script_run: { name: "Run allowlisted Apps Script function (legacy adapter)", category: "documents" },
+  apps_script_call: { name: "Call an Apps Script function (dashboard connections)", category: "custom" },
   condition: { name: "Conditional branch (if/else)", category: "scheduling" },
   backup_create: { name: "Create and verify a backup", category: "productivity" },
   gmail_search: { name: "Search Gmail", category: "email" },

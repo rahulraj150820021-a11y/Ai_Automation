@@ -1,7 +1,7 @@
-# Implementation Status — v11
+# Implementation Status — v12
 
 **Branch:** `feature/v10-control-center` (from `main` @ `801ef00`)
-**Tests:** 981/981 green (12 suites) · **Date:** 2026-12-12
+**Tests:** 1,057/1,057 green (13 suites) · **Date:** 2026-12-12
 
 ## Current state
 
@@ -33,7 +33,7 @@ table; migration-tests verify sequencing, 87→93 checks). `wrangler.toml` now c
 real D1 binding (`personal-automation-db` / `814428cd-…`) instead of placeholders.
 
 **Test totals:** worker 141 · platform 150 · v5 130 · v6 82 · v7 69 · v8 74 · v9 35 ·
-**v9.2 84 · v9.3 25 · v10 55 · v11 39** · migration 97 = **981 passed, 0 failed, 0 skipped**.
+**v9.2 84 · v9.3 25 · v10 55 · v11 39 · v12 76** · migration 97 = **1,057 passed, 0 failed, 0 skipped**.
 
 ## The one blocker
 

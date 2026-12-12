@@ -8,10 +8,17 @@ import { ACTION_REGISTRY, AGENTS, TIME_PATTERN, approvePlanByOwner, backupRestor
 import { buildAgentActivity } from "./commands.js";
 import { LIMITS, checkRateLimit, generateId, logError, nowIso, randomHex } from "./core.js";
 import { dashboardHtml } from "./dashboard-html.js";
-import { ALERT_CATEGORIES, ROUTING_STRATEGIES, SELECTABLE_PROVIDER_KINDS, TASK_PROFILE_KEYS, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, getAiOverview, getAiRequestLogs, getMultiModelConfig, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listModelFavorites, listProviders, listTaskProfiles, loadCredential, monitoringSummary, parseOperatorIds, playgroundRun, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, reencryptAllCredentials, renameCredential, resolveTranscriptionModel, resolveVisionModel, setCredentialStatus, setMultiModelConfig, setNotificationPref, setTaskProfile, testAllEnabledCredentials, testCredential, toggleModelFavorite, updateRoutingConfig } from "./gateway.js";
+import { ALERT_CATEGORIES, ROUTING_STRATEGIES, SELECTABLE_PROVIDER_KINDS, TASK_PROFILE_KEYS, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, getAiOverview, getAiRequestLogs, getMultiModelConfig, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listModelFavorites, listProviders, listTaskProfiles, loadCredential, monitoringSummary, parseOperatorIds, playgroundRun, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, reencryptAllCredentials, renameCredential, resolveTranscriptionModel, resolveVisionModel, clearTaskAssignment, listConversationModelPrefs, listTaskAssignments, setConversationModelPref, setCredentialStatus, setMultiModelConfig, setNotificationPref, setTaskProfile, testAllEnabledCredentials, testCredential, toggleModelFavorite, updateRoutingConfig } from "./gateway.js";
 import { GOOGLE_OAUTH_SCOPES, disconnectGoogleAccount, googleConnectionHealth, listGoogleAccounts, startGoogleOAuth } from "./google.js";
 import { PROVIDER_QUOTA, getEmergencyStop, setEmergencyStop } from "./hardening.js";
 import { INTEGRATION_KINDS, addIntegration, checkIntegrationHealth, deleteIntegration, listIntegrations } from "./integrations.js";
+import {
+  APPS_SCRIPT_STARTER_TEMPLATE, APPS_SCRIPT_STARTER_TEMPLATE_VERSION,
+  addAppsScriptConnection, appsScriptConnectionPublicView, deleteAppsScriptConnection,
+  executeAppsScriptFunction, listAppsScriptConnections, listAppsScriptFunctions,
+  syncAppsScriptFunctions, testAppsScriptConnection, updateAppsScriptConnection
+} from "./appsscript.js";
+import { retentionPreview, runRetentionCleanup, setRetentionPolicy, storageOverview } from "./retention.js";
 import { analyticsSummary, searchKnowledgeGraph } from "./memory.js";
 import { isWhatsAppEnabled, sendChannelMessage } from "./telegram.js";
 
@@ -939,6 +946,95 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
       const result = await disconnectGoogleAccount(env, identity, body.accountId);
       return { status: result.ok ? 200 : 404, body: result };
     }
+    case "appsscript/add": {
+      const added = await addAppsScriptConnection(env, body, identity.platformUserId);
+      if (!added.ok) return { status: 400, body: added };
+      // Add → immediately verify the deployment answers (health) and
+      // sync its function list, so the operator sees a working state.
+      const tested = await testAppsScriptConnection(env, added.id);
+      const synced = tested.ok ? await syncAppsScriptFunctions(env, added.id).catch(() => ({ ok: false })) : null;
+      return { status: 201, body: { ok: true, id: added.id, tested, synced: synced?.ok === true } };
+    }
+    case "appsscript/update": {
+      if (typeof body.id !== "string") return { status: 400, body: { ok: false, error: "id required" } };
+      const updated = await updateAppsScriptConnection(env, body.id, body, identity.platformUserId);
+      return { status: updated.ok ? 200 : 400, body: updated };
+    }
+    case "appsscript/delete": {
+      if (typeof body.id !== "string") return { status: 400, body: { ok: false, error: "id required" } };
+      const removed = await deleteAppsScriptConnection(env, body.id, identity.platformUserId);
+      return { status: removed.ok ? 200 : 404, body: removed };
+    }
+    case "appsscript/test": {
+      if (typeof body.id !== "string") return { status: 400, body: { ok: false, error: "id required" } };
+      const tested = await testAppsScriptConnection(env, body.id);
+      const synced = tested.ok ? await syncAppsScriptFunctions(env, body.id).catch(() => ({ ok: false, error: "sync failed" })) : null;
+      return { status: tested.ok ? 200 : 400, body: { ...tested, synced } };
+    }
+    case "appsscript/function-toggle": {
+      if (typeof body.id !== "string" || typeof body.action !== "string") {
+        return { status: 400, body: { ok: false, error: "id and action required" } };
+      }
+      const functions = await listAppsScriptFunctions(env, body.id);
+      const fn = functions.find(entry => entry.action === body.action);
+      if (!fn) return { status: 404, body: { ok: false, error: "Function not found — run a connection test to sync first." } };
+      await env.DB.prepare(
+        `UPDATE apps_script_functions SET enabled = ? WHERE connection_id = ? AND action = ?`
+      ).bind(body.enabled === false ? 0 : 1, body.id, body.action).run();
+      return { status: 200, body: { ok: true } };
+    }
+    case "appsscript/execute": {
+      if (typeof body.action !== "string") {
+        return { status: 400, body: { ok: false, error: "action required" } };
+      }
+      try {
+        const result = await executeAppsScriptFunction(env, identity, {
+          connectionId: typeof body.id === "string" ? body.id : null,
+          connectionName: typeof body.connection === "string" ? body.connection : null,
+          action: body.action,
+          args: body.args && typeof body.args === "object" ? body.args : {},
+          confirmed: body.confirmed === true
+        });
+        return { status: 200, body: { ok: true, result } };
+      } catch (error) {
+        return { status: 400, body: { ok: false, error: String(error.message || error).slice(0, 300) } };
+      }
+    }
+    case "storage/retention": {
+      if (typeof body.category !== "string") {
+        return { status: 400, body: { ok: false, error: "category required" } };
+      }
+      const result = await setRetentionPolicy(env, body.category, {
+        days: Number(body.days), enabled: body.enabled !== false
+      }, identity.platformUserId);
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+    case "storage/cleanup": {
+      if (!isOperator(env, identity)) {
+        return { status: 403, body: { ok: false, error: "Operator only." } };
+      }
+      const report = await runRetentionCleanup(env, { actor: identity.platformUserId });
+      return { status: 200, body: report };
+    }
+    case "ai/assignments/clear": {
+      if (typeof body.taskId !== "string") {
+        return { status: 400, body: { ok: false, error: "taskId required" } };
+      }
+      await clearTaskAssignment(env, body.taskId, identity.platformUserId);
+      return { status: 200, body: { ok: true } };
+    }
+    case "ai/conversation-pin": {
+      const conversationKey = typeof body.conversationKey === "string" ? body.conversationKey : "";
+      if (!/^\w+:\w+:.+$/.test(conversationKey)) {
+        return { status: 400, body: { ok: false, error: "conversationKey must look like platform:userId:chatId" } };
+      }
+      await setConversationModelPref(env, conversationKey, {
+        providerId: typeof body.providerId === "string" ? body.providerId : null,
+        model: typeof body.model === "string" ? body.model : null,
+        pinned: body.pinned !== false
+      });
+      return { status: 200, body: { ok: true } };
+    }
     case "google/health": {
       const results = await googleConnectionHealth(env, identity);
       return { status: 200, body: { ok: true, results } };
@@ -1172,6 +1268,39 @@ export async function dashboardApiSection(env, identity, section, url) {
       const emergency = await getEmergencyStop(env);
       return { emergency, canControl: isOperator(env, identity) };
     }
+    case "appsscript": {
+      const connections = await listAppsScriptConnections(env);
+      const withFunctions = await Promise.all(connections.map(async connection => ({
+        ...connection,
+        functions: (await listAppsScriptFunctions(env, connection.id)).map(fn => ({
+          action: fn.action,
+          description: fn.description,
+          risk: fn.risk,
+          requiresApproval: fn.requires_approval === 1,
+          enabled: fn.enabled === 1,
+          callCount: fn.call_count,
+          failCount: fn.fail_count,
+          lastExecutedAt: fn.last_executed_at,
+          lastError: fn.last_error
+        }))
+      })));
+      return {
+        connections: withFunctions,
+        starterVersion: APPS_SCRIPT_STARTER_TEMPLATE_VERSION,
+        starterTemplate: APPS_SCRIPT_STARTER_TEMPLATE
+      };
+    }
+    case "storage": {
+      return await storageOverview(env);
+    }
+    case "ai/assignments": {
+      const { assignments, history } = await listTaskAssignments(env, { limit: 30 });
+      return {
+        assignments,
+        history,
+        conversations: await listConversationModelPrefs(env, { limit: 30 })
+      };
+    }
     case "oauth": {
       const accounts = await listGoogleAccounts(env, identity);
       return {
@@ -1216,12 +1345,18 @@ export async function dashboardApiSection(env, identity, section, url) {
     case "ai/routing": {
       const config = await getRoutingConfig(env);
       const preview = await previewNextCredential(env);
+      // v12: sticky task assignments + conversation model prefs live in
+      // the same tab (the routing transparency view).
+      const { assignments, history } = await listTaskAssignments(env, { limit: 15 });
       return {
         ...config,
         nextEligibleKey: preview
           ? { name: preview.name, providerId: preview.provider_id, maskedHint: preview.masked_hint, priority: preview.priority }
           : null,
-        legacySecretActive: Boolean(env.GROQ_API_KEY)
+        legacySecretActive: Boolean(env.GROQ_API_KEY),
+        assignments,
+        assignmentHistory: history,
+        conversations: await listConversationModelPrefs(env, { limit: 15 })
       };
     }
     case "ai/health": {

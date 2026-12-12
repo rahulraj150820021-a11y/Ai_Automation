@@ -125,7 +125,27 @@ export default {
    * scan. Every step is guarded, so one failure never breaks the tick.
    */
   async scheduled(event, env, ctx) {
-    const run = scheduledHandler(event, env);
+    const run = scheduledHandler(event, env)
+      // v12: retention cleanup piggybacks on the daily cron trigger.
+      // Self-guarding (durable ~20h marker; double-runs are harmless
+      // because the deletes are idempotent), and never throws into the
+      // automation tick.
+      .then(async () => {
+        try {
+          const last = await env.DB.prepare(
+            `SELECT created_at FROM system_events
+             WHERE scope = 'retention.cleanup'
+               AND created_at > datetime('now', '-20 hours') LIMIT 1`
+          ).first();
+          if (!last) {
+            const { runRetentionCleanup } = await import("./src/retention.js");
+            await runRetentionCleanup(env, { actor: "cron" });
+          }
+        } catch (error) {
+          console.error(JSON.stringify({ level: "error", scope: "retention.schedule", name: "RetentionPolicyError", message: String(error?.message || error) }));
+        }
+      })
+      .catch(() => {});
     if (ctx?.waitUntil) {
       ctx.waitUntil(run);
       return;

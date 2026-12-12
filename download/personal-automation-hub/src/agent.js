@@ -126,7 +126,9 @@ export async function handleAiMessage(env, ctx, chatId, chatKey, userText, ident
   // 3. Generate the answer (existing model, temperature and error handling).
   let answer;
   try {
-    answer = await askGroq(env, messages);
+    answer = await askGroq(env, messages, {
+      conversationKey: `${identity.platform}:${identity.platformUserId}:${chatKey}`
+    });
   } catch (error) {
     logError("groq.chat", error, { chatId: chatKey, userId: identity.platformUserId });
     // Budget and rate-limit refusals carry a specific, friendly reason.
@@ -602,7 +604,10 @@ export async function generateDataReport(env, identity, sections, topic) {
         (topic ? `FOCUS TOPIC: ${topic}\n` : "") +
         `DATA (current time ${now}):\n${dataBlock}`
     }
-  ], { temperature: 0.3, maxCompletionTokens: 800, purpose: "report" });
+  ], {
+    temperature: 0.3, maxCompletionTokens: 800, purpose: "report",
+    taskId: `briefing:${identity.platform}:${identity.platformUserId}`
+  });
 
   return String(report || "").trim() || "The briefing could not be generated.";
 }
@@ -1164,7 +1169,9 @@ export async function handleVoiceMessage(env, ctx, chatId, chatKey, message, ide
   const messages = await buildConversationContext(env, identity, chatKey, null, userText);
   let answer;
   try {
-    answer = await askGroq(env, messages);
+    answer = await askGroq(env, messages, {
+      conversationKey: `${identity.platform}:${identity.platformUserId}:${chatKey}`
+    });
   } catch (error) {
     logError("groq.voice", error, { chatId: chatKey });
     return sendChannelMessage(

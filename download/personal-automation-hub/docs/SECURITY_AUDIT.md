@@ -81,6 +81,27 @@ All checks below are enforced in code and covered by named test suites (768/768 
 run `node scripts/live-verify.mjs` — 11 areas including the events endpoint's
 fail-closed behaviour and dashboard API auth enforcement over the real internet.
 
+## v12 additions (Apps Script connector, retention)
+
+- **Apps Script protocol security**: per-connection secrets encrypted at
+  rest; HMAC-SHA256 over `ts|action|args` with ±5 min window + monotonic
+  replay guard; signature in the JSON body (Apps Script cannot read
+  headers); action allowlist enforced on BOTH sides (deployment registry
+  + hub `apps_script_functions` rows, discovered functions start
+  disabled); SSRF-safe endpoint validation (https + script.google.com
+  Web App paths only, no credentials in URLs); 25 s / 32 KB / 512 KB
+  bounds; high-risk functions require explicit confirmation; call/fail
+  stats + audit events per execution. Regression-tested with an
+  independent reimplementation of the template verifier (bad signature,
+  replay, stale timestamp, unknown action, cross-deployment secret
+  separation).
+- **Retention safety**: per-category policies with hard floors; security
+  audit events and conversations OFF by default; active jobs, pending
+  approvals and credentials never eligible; bounded batched deletes.
+- **Routing transparency**: sticky task assignments and conversation
+  model pins are visible in the dashboard, and every provider/model
+  switch is recorded with its reason.
+
 ## v11 additions (Google OAuth repair)
 
 - **PKCE fixed end-to-end**: verifier + challenge from ONE generated

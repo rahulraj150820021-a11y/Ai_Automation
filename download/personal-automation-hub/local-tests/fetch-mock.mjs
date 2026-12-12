@@ -17,6 +17,80 @@ const SUMMARY_MARKER = "rolling summary";
  * limits and timeouts. The mock honors AbortController signals so
  * timeout logic can be exercised.
  */
+const APPS_SCRIPT_WINDOW_MS = 5 * 60 * 1000;
+
+const APPS_SCRIPT_ACTIONS = {
+  health: { description: "Connectivity and version check", risk: "low", data: () => ({ ok: true, version: "1.0.0-mock" }) },
+  list_functions: {
+    description: "List the functions this deployment offers", risk: "low",
+    data: () => Object.entries(APPS_SCRIPT_ACTIONS)
+      .filter(([name]) => name !== "list_functions" && name !== "health")
+      .map(([action, def]) => ({ action, description: def.description, risk: def.risk }))
+  },
+  gmail_search: {
+    description: "Search Gmail messages (read-only)", risk: "low",
+    data: (args) => ({ results: [{ threadId: "t1", subject: "Mock " + String(args?.query || "").slice(0, 30), from: "a@b.c", date: "2026-12-12T00:00:00.000Z", snippet: "mock body" }] })
+  },
+  calendar_events: {
+    description: "List calendar events", risk: "low",
+    data: () => ({ events: [{ title: "Mock meeting", start: "2026-12-12T10:00:00.000Z", end: "2026-12-12T11:00:00.000Z" }] })
+  },
+  drive_search: { description: "Search Drive", risk: "low", data: () => ({ files: [{ name: "Mock doc", url: "https://example.com" }] }) },
+  sheets_read: { description: "Read a sheet range", risk: "low", data: (args) => ({ values: [[String(args?.range || "A1"), "mock"]] }) },
+  sheets_write: { description: "Append rows", risk: "medium", data: (args) => ({ appended: Array.isArray(args?.rows) ? args.rows.length : 0 }) },
+  dangerous_delete: { description: "High-risk example", risk: "high", data: () => ({ deleted: true }) }
+};
+
+async function appsScriptHmacHex(secret, message) {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(message));
+  return Array.from(new Uint8Array(signature))
+    .map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Faithful default responder: verifies exactly like the .gs template. */
+async function appsScriptRespond(deployment, options) {
+  const envelope = (ok, payload) => jsonResponse(
+    ok ? { ok: true, version: "1.0.0-mock", data: payload }
+       : { ok: false, version: "1.0.0-mock", error: payload });
+  let body;
+  try {
+    body = JSON.parse(String(options.body || "{}"));
+  } catch {
+    return envelope(false, { code: "bad_json", message: "payload is not JSON" });
+  }
+  if (String(options.body || "").length > 65536) {
+    return envelope(false, { code: "payload_too_large", message: "payload too large" });
+  }
+  const ts = Number(body.ts) || 0;
+  const windowMs = deployment.failMode === "staleWindow" ? -1 : APPS_SCRIPT_WINDOW_MS;
+  if (Math.abs(Date.now() - ts) > windowMs) {
+    return envelope(false, { code: "stale_timestamp", message: "timestamp outside the ±5 min window" });
+  }
+  if (deployment.failMode === "rejectReplay" && ts <= (deployment.lastSeenTs || 0)) {
+    return envelope(false, { code: "replayed_request", message: "replayed request" });
+  }
+  deployment.lastSeenTs = Math.max(deployment.lastSeenTs || 0, ts);
+  const args = (body.args && typeof body.args === "object") ? body.args : {};
+  const expected = await appsScriptHmacHex(deployment.secret, `${body.ts}|${body.action}|${JSON.stringify(args)}`);
+  if (expected !== String(body.sig || "")) {
+    return jsonResponse({ ok: false, version: "1.0.0-mock", error: { code: "bad_signature", message: "signature mismatch" } }, { status: 200 });
+  }
+  if (!APPS_SCRIPT_ACTIONS[body.action] && !deployment.actions?.[body.action]) {
+    return envelope(false, { code: "unknown_action", message: `action "${body.action}" is not registered` });
+  }
+  if (deployment.failMode === "timeout") {
+    return new Promise(() => {}); // never resolves — the caller's timeout fires
+  }
+  if (deployment.failMode === "malformed") {
+    return new Response("<html>not json</html>", { status: 200, headers: { "Content-Type": "text/html" } });
+  }
+  const action = APPS_SCRIPT_ACTIONS[body.action] || deployment.actions[body.action];
+  return envelope(true, action.data(args));
+}
+
 export function installFetchMock() {
   const state = {
     groqChatCalls: [],
@@ -35,8 +109,15 @@ export function installFetchMock() {
     weatherCalls: [],
     searxngCalls: [],
     rendererCalls: [],
-    nativeProviderCalls: []
+    nativeProviderCalls: [],
+    appsScriptCalls: []
   };
+
+  // Apps Script deployments: url -> { secret, actions, lastSeenTs, failMode }.
+  // The default responder is an INDEPENDENT reimplementation of the
+  // starter template's verifier (v12 protocol: HMAC over ts|action|args,
+  // ±5 min window, monotonic replay guard, action allowlist).
+  const appsScriptDeployments = new Map();
 
   let groqHandler = null;
   let telegramHandler = null;
@@ -50,6 +131,7 @@ export function installFetchMock() {
   let rendererHandler = null;
   let nativeProviderHandler = null;
   let adapterHandler = null;
+  let appsScriptHandler = null;
   const realFetch = globalThis.fetch;
 
   globalThis.fetch = (url, options = {}) => {
@@ -184,6 +266,19 @@ export function installFetchMock() {
         }
 
         // Google OAuth + Google API surface (v8).
+        if (href.startsWith("https://script.google.com/")) {
+          state.appsScriptCalls.push({ url: href, method: options.method || "POST", options });
+          const deployment = appsScriptDeployments.get(href);
+          if (!deployment) {
+            return resolve(jsonResponse({ ok: false, error: { code: "deployment_not_found", message: "no mock deployment at this URL" } }, { status: 404 }));
+          }
+          if (appsScriptHandler) {
+            const handled = appsScriptHandler(href, options, deployment);
+            if (handled) return resolve(handled);
+          }
+          return resolve(appsScriptRespond(deployment, options));
+        }
+
         if (href.startsWith("https://oauth2.googleapis.com/") ||
             href.startsWith("https://www.googleapis.com/oauth2/v3/userinfo") ||
             href.startsWith("https://gmail.googleapis.com/") ||
@@ -405,6 +500,16 @@ export function installFetchMock() {
     },
     setNativeProviderHandler(fn) {
       nativeProviderHandler = fn;
+    },
+    setAppsScriptHandler(fn) {
+      appsScriptHandler = fn;
+    },
+    registerAppsScriptDeployment(url, secret, overrides = {}) {
+      appsScriptDeployments.set(url, { secret, lastSeenTs: 0, failMode: null, actions: {}, ...overrides });
+      return appsScriptDeployments.get(url);
+    },
+    appsScriptDeploymentsSeen() {
+      return appsScriptDeployments.size;
     },
     restore() {
       globalThis.fetch = realFetch;

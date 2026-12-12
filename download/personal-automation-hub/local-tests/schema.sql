@@ -386,10 +386,16 @@ CREATE TABLE IF NOT EXISTS ai_usage_events (
   total_tokens INTEGER NOT NULL DEFAULT 0,
   latency_ms INTEGER,
   success INTEGER NOT NULL DEFAULT 1,
-  error_kind TEXT
+  error_kind TEXT,
+  task_id TEXT,
+  conversation_key TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ai_usage_events_day
   ON ai_usage_events (created_at);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_events_task
+  ON ai_usage_events (task_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_events_conversation
+  ON ai_usage_events (conversation_key, created_at);
 CREATE INDEX IF NOT EXISTS idx_ai_usage_events_cred
   ON ai_usage_events (credential_id, created_at);
 
@@ -746,3 +752,81 @@ CREATE TABLE IF NOT EXISTS ai_multi_model_config (
   timeout_ms INTEGER NOT NULL DEFAULT 60000,
   updated_at TEXT NOT NULL
 );
+
+-- ==== v12 ====
+CREATE TABLE IF NOT EXISTS ai_task_assignments (
+  task_id TEXT PRIMARY KEY,
+  provider_id TEXT,
+  model TEXT,
+  assignment_policy TEXT NOT NULL DEFAULT 'sticky',
+  fallback_allowed INTEGER NOT NULL DEFAULT 1,
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_assignment_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL,
+  from_provider_id TEXT,
+  from_model TEXT,
+  to_provider_id TEXT,
+  to_model TEXT,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_assignment_history_task ON ai_assignment_history(task_id, created_at);
+CREATE TABLE IF NOT EXISTS conversation_model_prefs (
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  provider_id TEXT,
+  model TEXT,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (platform, platform_user_id, chat_id)
+);
+CREATE TABLE IF NOT EXISTS apps_script_connections (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  endpoint_url TEXT NOT NULL,
+  secret_encrypted TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'connected',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  deployment_version TEXT,
+  last_check_at TEXT,
+  last_check_ok INTEGER,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  created_by TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_apps_script_connections_name ON apps_script_connections(name);
+CREATE TABLE IF NOT EXISTS apps_script_functions (
+  connection_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  risk TEXT NOT NULL DEFAULT 'medium',
+  requires_approval INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  call_count INTEGER NOT NULL DEFAULT 0,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  last_executed_at TEXT,
+  last_error TEXT,
+  PRIMARY KEY (connection_id, action)
+);
+CREATE TABLE IF NOT EXISTS retention_policies (
+  category TEXT PRIMARY KEY,
+  days INTEGER NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+INSERT OR IGNORE INTO retention_policies (category, days, enabled, updated_at) VALUES
+  ('ai_usage_events', 14, 1, datetime('now')),
+  ('ai_usage', 90, 1, datetime('now')),
+  ('ai_request_failures', 30, 1, datetime('now')),
+  ('inbound_events', 30, 1, datetime('now')),
+  ('system_events', 30, 1, datetime('now')),
+  ('alerts_delivered', 30, 1, datetime('now')),
+  ('automation_executions', 90, 1, datetime('now')),
+  ('security_events', 0, 0, datetime('now')),
+  ('conversations', 0, 0, datetime('now'));

@@ -1,6 +1,51 @@
 # Changelog
 
-## v11.0 — Google OAuth repair (2026-12-12)
+## v12.0 — Apps Script connector, sticky model routing, retention (2026-12-12)
+
+**1,057 automated checks** across thirteen suites (new: v12-tests, 76 checks).
+
+- **Google Apps Script as a first-class integration.** Dashboard-managed
+  connections to your deployed Apps Script Web Apps: per-connection
+  secrets (AES-256-GCM at rest), HMAC-SHA256-signed requests over
+  `timestamp|action|args` with a ±5 min window and monotonic replay
+  guard (the signature travels in the JSON body — Apps Script Web Apps
+  cannot read custom headers), action allowlist synced from each
+  deployment's `list_functions`, health checks, per-function enable /
+  disable, call/fail stats, explicit confirmation for high-risk
+  functions, SSRF-safe endpoint validation (https +
+  script.google.com/macros/s/*/exec only), 25 s timeout / 32 KB args /
+  512 KB response bounds. One universal `apps_script_call` tool serves
+  chat router, agent plans and the dashboard. Ready-to-copy starter
+  template served in the dashboard (health, list_functions, gmail_search,
+  calendar_events, drive_search, sheets_read, sheets_write + your own
+  functions; no eval). The legacy env-var adapter still works.
+- **Sticky task assignments (§3.3).** Recurring tasks keep their
+  assigned provider+model (`ai_task_assignments`); fallback conditions
+  switch the assignment and record WHY in `ai_assignment_history`.
+- **Conversation-level model persistence (§3.4).** Chats remember their
+  selected model; pinned models are respected first and never changed
+  silently — an unavailable pin falls back with a recorded switch +
+  alert.
+- **Usage attribution.** `ai_usage_events` rows carry `task_id` and
+  `conversation_key`; failed attempts record their error kind.
+- **Retention (§7).** Configurable per-category retention with hard
+  floors (security audit events disabled by default with a 365-day
+  floor; conversations disabled by default), a live "deletable now"
+  preview, bounded batched cleanup (portable rowid-subquery deletes —
+  the first `DELETE … LIMIT` draft never runs on stock SQLite and was
+  fixed), daily cron wiring with a self-guarding marker, and a new
+  Storage dashboard tab with honest table counts.
+- **New dashboard tabs**: Apps Script (connect, test, enable functions,
+  manual runs, starter template) and Storage (counts, policies,
+  cleanup). Sticky assignments + conversation models visible in
+  AI Control Center → Advanced.
+- **D1-down resilience fix**: preference lookups that could throw when
+  D1 is unavailable now degrade to un-pinned routing (regression-caught
+  by the existing "chat answers when D1 is down" test).
+- **Docs**: new `docs/APPS_SCRIPT_SETUP.md` and `docs/STORAGE.md`;
+  `docs/AI_ROUTING.md` gains the sticky-routing section.
+
+## v11.0 — Google OAuth repair (2026-12-12) — Google OAuth repair (2026-12-12)
 
 **981 automated checks** across twelve suites (new: v11-tests, 39 checks).
 **Root cause of "cannot connect Google from the dashboard" found and

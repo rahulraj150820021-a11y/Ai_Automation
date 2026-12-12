@@ -174,6 +174,8 @@ const SECTIONS = [
   ["agent-activity","Agent Activity"],
   ["integrations","Integrations"],
   ["oauth","OAuth Connections"],
+  ["appsscript","Apps Script"],
+  ["storage","Storage"],
   ["monitors","Page Monitors"],
   ["settings","Settings"],
   ["monitoring","System Logs"]
@@ -185,6 +187,7 @@ const NAV_TARGETS = {
   usage:"usage", analytics:"analytics", alerts:"alerts", security:"security/overview",
   backup:"backups", skills:"skills", tools:"tools", monitors:"monitors",
   "agent-activity":"agent-activity", integrations:"integrations", oauth:"oauth",
+  appsscript:"appsscript", storage:"storage",
   settings:"settings", monitoring:"monitoring/summary"
 };
 let current = "overview";
@@ -222,7 +225,7 @@ const NAV_GROUPS = [
   ["Automation", ["automations","plans","schedules","runs","skills","tools"]],
   ["Work", ["tasks","goals","research","memory","knowledge","graph","files","images","voice"]],
   ["Monitoring", ["usage","analytics","alerts","monitoring","agent-activity"]],
-  ["System", ["security","backup","integrations","oauth","monitors","settings"]]
+  ["System", ["security","backup","integrations","oauth","appsscript","storage","monitors","settings"]]
 ];
 const bottomnav = document.getElementById("bottomnav");
 for (const [id, label, ico] of BOTTOM_NAV) {
@@ -982,6 +985,64 @@ function renderPlayground(h){
     '<p class="note">One real capped call (300 tokens, temperature 0.2) through the same gateway as every other request — quotas, free-only policy and circuit breakers all apply. No tools are executed. If you selected a provider not flagged free, the call may consume paid quota — check the provider badge first.</p></form>' +
     '<div id="pgResult"></div>';
 }
+function renderAppsScript(d){
+  if (!d || typeof d !== "object") return emptyNote("No Apps Script data.");
+  const connections = d.connections || [];
+  const rows = connections.map(c => {
+    const fns = c.functions || [];
+    const fnRows = fns.map(fn =>
+      "<tr><td><code>" + esc(fn.action) + "</code>" + (fn.requiresApproval ? ' <span class="badge">approval</span>' : "") + "</td>" +
+      "<td>" + esc((fn.description || "").slice(0, 60)) + "</td><td>" + esc(fn.risk) + "</td>" +
+      "<td>" + (fn.enabled ? "✓" : "—") + "</td>" +
+      "<td>" + fn.callCount + (fn.failCount ? " <span class='r-warn'>(" + fn.failCount + " failed)</span>" : "") + "</td>" +
+      "<td>" + when(fn.lastExecutedAt) + "</td>" +
+      '<td><button class="hbtn" data-act="appsscript-toggle-fn" data-id="' + esc(c.id) + '" data-fn="' + esc(fn.action) + '" data-on="' + (fn.enabled ? "1" : "0") + '">' + (fn.enabled ? "Disable" : "Enable") + '</button></td></tr>'
+    ).join("");
+    return "<div class='card'><p><b>" + esc(c.name) + "</b> " +
+      (c.lastCheckOk ? badge("connected") : badge(c.status)) +
+      (c.deploymentVersion ? " <span class='note'>v" + esc(c.deploymentVersion) + "</span>" : "") + "</p>" +
+      "<p class='note'>" + esc(c.functionsEnabled) + "/" + esc(c.functionsTotal) + " functions enabled · endpoint <code>" + esc(c.endpointUrl.slice(0, 60)) + "…</code></p>" +
+      (c.lastError ? "<p class='r-warn' style='margin:.2rem 0'>" + esc(c.lastError.slice(0, 120)) + "</p>" : "") +
+      "<div class='rowbtns'>" +
+      '<button class="hbtn" data-act="appsscript-test" data-id="' + esc(c.id) + '">Test connection</button>' +
+      '<button class="r-warn" data-act="appsscript-delete" data-id="' + esc(c.id) + '">Delete</button></div>' +
+      (fnRows ? "<div class='tablewrap'><table><thead><tr><th>Function</th><th>Description</th><th>Risk</th><th>On</th><th>Calls</th><th>Last run</th><th></th></tr></thead><tbody>" + fnRows + "</tbody></table></div>" : "<p class='note'>No functions synced yet — run Test connection.</p>") +
+      "</div>";
+  }).join("");
+
+  return "<div class='card'><p><b>Google Apps Script</b> — run your own deployed functions as tools</p>" +
+    "<p class='note'>1. Open script.google.com → New project. 2. Paste the starter template below (set the SECRET). 3. Deploy → New deployment → Web app → Execute as: Me, Access: Anyone. 4. Copy the /exec URL. 5. Add it here with the SAME secret. 6. Test connection, then enable the functions you want.</p>" +
+    '<form id="appsscriptForm" class="row"><div><label>Name</label><input id="asName" maxlength="60" placeholder="My scripts"></div>' +
+    '<div><label>Deployment URL</label><input id="asUrl" placeholder="https://script.google.com/macros/s/…/exec"></div>' +
+    '<div><label>Connection secret</label><input id="asSecret" type="password" placeholder="same value as in the template"></div></form>' +
+    '<button class="submit" data-act="appsscript-add">Add connection</button></div>' +
+    (rows || emptyNote("No Apps Script connections yet.")) +
+    "<div class='card'><p><b>Starter template</b> (v" + esc(d.starterVersion || "?") + ") <button class='hbtn' data-act='appsscript-copy-template'>Copy template</button></p>" +
+    "<textarea id='appsscriptTemplate' readonly style='width:100%;min-height:10rem;font-size:.72rem' aria-label='Apps Script starter template'>" + esc(d.starterTemplate || "") + "</textarea>" +
+    "<p class='note'>The template verifies a timestamped HMAC-SHA256 signature and runs ONLY registered functions — no eval. Actions: gmail_search, calendar_events, drive_search, sheets_read, sheets_write + your own.</p></div>";
+}
+
+function renderStorage(d){
+  if (!d || typeof d !== "object") return emptyNote("No storage data.");
+  const tables = (d.tables || []).map(t =>
+    "<tr><td>" + esc(t.label) + "</td><td><code>" + esc(t.table) + "</code></td><td>" + (t.rows === null ? "—" : t.rows) + "</td></tr>").join("");
+  const policies = (d.retention || []).map(r =>
+    "<tr><td>" + esc(r.label) + "</td>" +
+    "<td><input type='number' min='0' max='3650' value='" + r.days + "' style='width:5rem' data-ret-days='" + esc(r.category) + "'" + (r.enabled ? "" : " disabled") + "></td>" +
+    "<td><input type='checkbox' data-ret-enabled='" + esc(r.category) + "'" + (r.enabled ? " checked" : "") + "></td>" +
+    "<td>" + (r.enabled && r.days > 0 ? r.deletable + " rows" : "—") + "</td>" +
+    "<td><span class='note'>min " + r.floorDays + "d</span></td></tr>").join("");
+  return "<div class='card'><p><b>D1 storage overview</b> " +
+    (d.lastCleanupAt ? "<span class='note'>(last cleanup " + when(d.lastCleanupAt) + ", " + ((d.lastCleanup && d.lastCleanup.totalDeleted) || 0) + " rows)</span>" : "<span class='note'>(cleanup has not run yet — it runs daily via cron)</span>") + "</p>" +
+    "<div class='tablewrap'><table><thead><tr><th>What</th><th>Table</th><th>Rows</th></tr></thead><tbody>" + tables + "</tbody></table></div>" +
+    "<p class='note'>Counts are live SELECT COUNT(*) values — no estimates. Binary files live outside D1 by design (see STORAGE.md).</p></div>" +
+    "<div class='card'><p><b>Retention policies</b></p>" +
+    "<div class='tablewrap'><table><thead><tr><th>Data</th><th>Days</th><th>Enabled</th><th>Deletable now</th><th>Floor</th></tr></thead><tbody>" + policies + "</tbody></table></div>" +
+    "<p class='note'>Disabled = kept until you delete it. Security audit events and conversations are OFF by default; audit events have a hard 365-day floor. Active jobs, pending approvals and credentials are never touched.</p>" +
+    '<div class="rowbtns"><button class="submit" data-act="retention-save">Save policies</button>' +
+    '<button class="r-warn" data-act="storage-cleanup">Run cleanup now</button></div></div>';
+}
+
 function renderAdvanced(routing){
   return '<div class="ccard"><h3>Encryption-key rotation</h3>' +
     kv([["Legacy secret", routing && routing.legacySecretActive ? "configured (fallback)" : "not set"],
@@ -992,7 +1053,32 @@ function renderAdvanced(routing){
     kv([["Strict free-only mode", routing && routing.freeOnlyStrict === undefined ? "see AI Routing" : (routing && routing.freeOnlyStrict ? "strict" : "off")],
         ["Daily token budgets", "AI Routing tab"],
         ["Quota enforcement", "per provider — Quotas tab"]]) +
-    '<p class="note">These controls cannot be bypassed from task profiles or the playground. Model capability claims, pricing and quotas are only shown from recorded data — never invented.</p></div>';
+    '<p class="note">These controls cannot be bypassed from task profiles or the playground. Model capability claims, pricing and quotas are only shown from recorded data — never invented.</p></div>' +
+    '<div class="ccard"><h3>Sticky task assignments (v12)</h3>' +
+    ((routing && routing.assignments && routing.assignments.length)
+      ? '<div class="tablewrap"><table><thead><tr><th>Task</th><th>Provider / model</th><th>Policy</th><th>Updated</th><th></th></tr></thead><tbody>' +
+        routing.assignments.map(a =>
+          '<tr><td><code>' + esc(a.task_id.slice(0, 44)) + '</code></td><td>' + esc(a.provider_id || "-") + ' / ' + esc(a.model || "-") +
+          '</td><td>' + esc(a.assignment_policy) + (a.fallback_allowed ? " (fallback ok)" : " (pinned)") + '</td><td>' + when(a.updated_at) +
+          '</td><td><button class="r-warn" data-act="assignment-clear" data-id="' + esc(a.task_id) + '">Reset</button></td></tr>').join("") +
+        '</tbody></table></div>'
+      : '<p class="note">No task assignments yet — the first AI request of each recurring task creates one and keeps it (sticky routing).</p>') +
+    ((routing && routing.assignmentHistory && routing.assignmentHistory.length)
+      ? '<p class="note"><b>Switch history</b> (why routing changed):</p><ul class="plainlist">' +
+        routing.assignmentHistory.slice(0, 8).map(h =>
+          '<li><code>' + esc(String(h.task_id).slice(0, 40)) + '</code> → ' + esc(h.to_provider_id || "-") + '/' + esc(h.to_model || "-") +
+          ' — ' + esc(h.reason || "unknown") + ' <span class="note">(' + when(h.created_at) + ')</span></li>').join("") + '</ul>'
+      : '') +
+    ((routing && routing.conversations && routing.conversations.length)
+      ? '<p class="note"><b>Conversation model selections</b>:</p><div class="tablewrap"><table><thead><tr><th>Chat</th><th>Provider / model</th><th></th><th></th></tr></thead><tbody>' +
+        routing.conversations.map(c =>
+          '<tr><td><code>' + esc(c.platform + ':' + String(c.platform_user_id).slice(0, 8) + ':' + String(c.chat_id).slice(0, 16)) + '</code></td>' +
+          '<td>' + esc(c.provider_id || "-") + ' / ' + esc(c.model || "-") + '</td>' +
+          '<td>' + (c.pinned ? "📌 pinned" : "auto") + '</td>' +
+          '<td>' + (c.pinned ? '<button class="r-warn" data-act="conversation-unpin" data-id="' + esc(c.platform + ':' + c.platform_user_id + ':' + c.chat_id) + '">Unpin</button>' : '') + '</td></tr>').join("") +
+        '</tbody></table></div>'
+      : '<p class="note">Conversations remember their selected model automatically; pinned models are respected first and never changed silently.</p>') +
+    '</div>';
 }
 
 async function loadAi(){
@@ -1123,6 +1209,8 @@ async function load(){
       case "files": html = renderFiles(data.data); break;
       case "tools": html = renderTools(data.data); break;
       case "monitors": html = renderMonitors(data.data); break;
+      case "appsscript": html = renderAppsScript(data.data); break;
+      case "storage": html = renderStorage(data.data); break;
       case "agent-activity": html = renderAgentActivity(data.data); break;
       case "integrations": html = renderIntegrations(data.data); break;
       case "oauth": html = renderOauth(data.data); break;
@@ -1526,6 +1614,78 @@ document.addEventListener("click", async event => {
       if (!confirmDialog("Disconnect this Google account? Its tokens are revoked and deleted.")) return;
       const result = await post("google/disconnect", { accountId: id });
       if (result) { toast(result.message || "Disconnected."); load(); }
+      break;
+    }
+    case "appsscript-add": {
+      const name = (document.getElementById("asName") || {}).value || "";
+      const endpointUrl = (document.getElementById("asUrl") || {}).value || "";
+      const secret = (document.getElementById("asSecret") || {}).value || "";
+      if (!name || !endpointUrl || !secret) { toast("Name, deployment URL and secret are all required."); break; }
+      const result = await post("appsscript/add", { name, endpointUrl, secret });
+      if (result && result.ok) {
+        toast(result.tested && result.tested.ok ? "Connected — functions synced." : "Added, but the test connection failed: " + ((result.tested && result.tested.error) || "unknown error"));
+        load();
+      } else if (result) toast(result.error || "Could not add the connection.");
+      break;
+    }
+    case "appsscript-test": {
+      const result = await post("appsscript/test", { id });
+      toast(result && result.ok ? "Connection healthy — functions synced." : "Test failed: " + ((result && result.error) || "unknown"));
+      load();
+      break;
+    }
+    case "appsscript-delete": {
+      if (!confirmDialog("Delete this Apps Script connection and its allowlist?")) break;
+      const result = await post("appsscript/delete", { id });
+      if (result && result.ok) { toast("Deleted."); load(); }
+      break;
+    }
+    case "appsscript-toggle-fn": {
+      const result = await post("appsscript/function-toggle", { id, action: button.dataset.fn, enabled: button.dataset.on !== "1" });
+      if (result && result.ok) load();
+      else toast((result && result.error) || "Toggle failed.");
+      break;
+    }
+    case "appsscript-copy-template": {
+      const area = document.getElementById("appsscriptTemplate");
+      if (area) { area.select(); try { document.execCommand("copy"); toast("Template copied — paste it into your Apps Script project."); } catch { toast("Select the text and copy manually."); } }
+      break;
+    }
+    case "retention-save": {
+      const updates = [];
+      document.querySelectorAll("[data-ret-days]").forEach(input => {
+        updates.push({ category: input.dataset.retDays, days: Number(input.value) });
+      });
+      document.querySelectorAll("[data-ret-enabled]").forEach(input => {
+        const category = input.dataset.retEnabled;
+        const existing = updates.find(u => u.category === category);
+        if (existing) existing.enabled = input.checked; else updates.push({ category, enabled: input.checked });
+      });
+      let saved = 0, failed = null;
+      for (const update of updates) {
+        const result = await post("storage/retention", update);
+        if (result && result.ok) saved++; else failed = (result && result.error) || "failed";
+      }
+      toast(saved + " policies saved" + (failed ? " — " + failed : "."));
+      load();
+      break;
+    }
+    case "storage-cleanup": {
+      if (!confirmDialog("Run the retention cleanup now? Only rows older than each enabled policy are deleted.")) break;
+      const result = await post("storage/cleanup", {});
+      toast(result && result.ok ? "Cleanup removed " + (result.totalDeleted + result.oauthDeleted) + " rows." : "Cleanup failed: " + ((result && result.error) || "operator only"));
+      load();
+      break;
+    }
+    case "assignment-clear": {
+      const result = await post("ai/assignments/clear", { taskId: id });
+      if (result && result.ok) { toast("Assignment reset — the task re-routes on its next request."); load(); }
+      break;
+    }
+    case "conversation-unpin": {
+      const result = await post("ai/conversation-pin", { conversationKey: id, pinned: false });
+      if (result && result.ok) { toast("Pin removed — automatic routing resumes."); load(); }
+      else toast((result && result.error) || "Could not remove the pin.");
       break;
     }
     case "google-health": {

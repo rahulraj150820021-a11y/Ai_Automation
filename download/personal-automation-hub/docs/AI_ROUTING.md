@@ -65,3 +65,33 @@ displayed as zero (see `AI_MODEL_MANAGEMENT.md`).
 Weighted round-robin, quality-first, capability-based and availability-based
 strategies; per-request cost budgets. The five strategies above are the ones
 with real orderings.
+
+
+## Sticky task assignments + conversation models (v12)
+
+Routing picks the cheapest suitable key per request — but a task should
+not hop models mid-flight. Two persistence layers keep it stable:
+
+**Task assignments (recurring tasks).** The first AI request of a task
+ID (e.g. `briefing:telegram:12345`, a plan run id) records its
+`provider_id` + `model` in `ai_task_assignments` (policy `sticky`).
+Later requests of the SAME task reuse that provider+model first. When
+the assigned provider becomes unavailable (rate limit, auth, outage),
+the request fails over and the switch is recorded in
+`ai_assignment_history` with the reason (`fallback: rate_limited`, …) —
+nothing rotates silently. Reset an assignment from
+AI Control Center → Advanced → Sticky task assignments.
+
+**Conversation models.** Every chat remembers the provider+model that
+answered it (`conversation_model_prefs`). Users can pin a chat to a
+provider; a pin is tried first, and when the pinned provider is down the
+request falls back — the pin itself is never changed silently; the
+fallback is recorded and alerted instead.
+
+Priority order: **pinned conversation model → sticky task assignment →
+task-type profile → strategy rotation.** Free-only policy, quotas,
+circuit breakers and the daily token budget always apply on top.
+
+Usage attribution: every request event in `ai_usage_events` now carries
+`task_id` and `conversation_key`, so per-task and per-chat spend is
+visible in Request Logs.

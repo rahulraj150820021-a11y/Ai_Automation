@@ -14,10 +14,11 @@ import { sendChannelRaw } from "./telegram.js";
 // GROQ AI
 // =====================================================================
 
-export async function askGroq(env, messages) {
+export async function askGroq(env, messages, options = {}) {
   return groqChat(env, messages, {
     temperature: 0.4,
-    maxCompletionTokens: 1200
+    maxCompletionTokens: 1200,
+    ...options
   });
 }
 
@@ -102,6 +103,20 @@ export async function groqChatWithCredentials(env, messages, options) {
   // quotas and circuit breakers always apply.
   const profile = options.purpose ? await getTaskProfile(env, options.purpose) : null;
   const effectiveOptions = { ...options };
+
+  // v12 sticky routing (docs/AI_ROUTING.md): a pinned conversation
+  // model wins, then the task's sticky assignment, then the task-type
+  // profile, then rotation. The pinned provider is tried FIRST; if it
+  // is ineligible the request falls back to normal routing and the
+  // switch is recorded (never silent).
+  const conversationPref = options.conversationKey
+    ? await getConversationModelPref(env, options.conversationKey) : null;
+  const taskAssignment = options.taskId
+    ? await getTaskAssignment(env, options.taskId) : null;
+  const pinned = (conversationPref && (conversationPref.pinned || !taskAssignment))
+    ? conversationPref
+    : (taskAssignment || conversationPref);
+  let pinnedFailureReason = null;
   if (profile) {
     if (!effectiveOptions.model && profile.model) effectiveOptions.model = profile.model;
     if (effectiveOptions.maxCompletionTokens === undefined && profile.maxTokens) {
@@ -114,15 +129,28 @@ export async function groqChatWithCredentials(env, messages, options) {
 
   for (let attempt = 0; attempt < 3; attempt++) {
     let credential = null;
-    if (attempt === 0 && profile?.providerId &&
-        !rateLimitedProviders.includes(profile.providerId) &&
-        !excludeIds.length) {
-      // First attempt: the task's preferred provider, if it has an
-      // eligible key. Falls through to normal routing when it does not.
-      credential = await selectCredential(env, {
-        excludeIds, excludeProviders: rateLimitedProviders,
-        providerId: profile.providerId
-      });
+    if (attempt === 0 && !excludeIds.length) {
+      // First attempt: the pinned model (conversation pin or sticky task
+      // assignment), if its provider has an eligible key. Falls through
+      // to the task profile and then to normal rotation when it does not.
+      if (pinned?.provider_id && !rateLimitedProviders.includes(pinned.provider_id)) {
+        credential = await selectCredential(env, {
+          excludeIds, excludeProviders: rateLimitedProviders,
+          providerId: pinned.provider_id
+        });
+        if (credential && pinned.model) {
+          // A pinned assignment also pins the model: a sticky task must
+          // not drift to the provider's default model between messages.
+          effectiveOptions.model = pinned.model;
+        }
+      }
+      if (!credential && profile?.providerId &&
+          !rateLimitedProviders.includes(profile.providerId)) {
+        credential = await selectCredential(env, {
+          excludeIds, excludeProviders: rateLimitedProviders,
+          providerId: profile.providerId
+        });
+      }
     }
     if (!credential) {
       credential = await selectCredential(env, {
@@ -195,13 +223,62 @@ export async function groqChatWithCredentials(env, messages, options) {
         credentialId: credential.id,
         providerId: credential.provider_id,
         latencyMs: result.latencyMs,
-        success: true
+        success: true,
+        taskId: options.taskId || null,
+        conversationKey: options.conversationKey || null
       });
+
+      // v12: persist what routing actually chose. First success creates
+      // the sticky assignment; a fallback from the pinned provider
+      // switches it (and records why). Conversation prefs follow the
+      // routing but a user pin is never silently changed — only alerted.
+      const reason = pinnedFailureReason
+        ? `fallback: ${pinnedFailureReason}` : "initial assignment";
+      if (options.taskId) {
+        if (taskAssignment &&
+            (taskAssignment.provider_id !== credential.provider_id ||
+             taskAssignment.model !== result.model)) {
+          await switchTaskAssignment(env, options.taskId, {
+            providerId: credential.provider_id, model: result.model, reason
+          }).catch(() => {});
+        } else if (!taskAssignment) {
+          await createTaskAssignment(env, options.taskId, {
+            providerId: credential.provider_id, model: result.model, reason
+          }).catch(() => {});
+        }
+      }
+      if (options.conversationKey) {
+        if (!conversationPref) {
+          await setConversationModelPref(env, options.conversationKey, {
+            providerId: credential.provider_id, model: result.model, pinned: 0
+          }).catch(() => {});
+        } else if (conversationPref.pinned) {
+          if (conversationPref.provider_id !== credential.provider_id) {
+            // The pinned provider was unavailable; the request was served
+            // by a fallback. Record + alert — never silently change the pin.
+            await switchTaskAssignment(env, `conv:${options.conversationKey}`, {
+              providerId: credential.provider_id, model: result.model,
+              reason: `pinned provider unavailable (${pinnedFailureReason || "failure"}); fallback served this request`
+            }).catch(() => {});
+            await raiseAlert(env, "model_fallback", "warning",
+              `Pinned model was unavailable (${pinnedFailureReason || "failure"}); the request was answered by ${result.model || credential.provider_id}. The pin stays for the next message.`,
+              { conversationKey: options.conversationKey }, `conv-fallback:${options.conversationKey}`).catch(() => {});
+          }
+        } else if (conversationPref.provider_id !== credential.provider_id ||
+                   conversationPref.model !== result.model) {
+          await setConversationModelPref(env, options.conversationKey, {
+            providerId: credential.provider_id, model: result.model, pinned: 0
+          }).catch(() => {});
+        }
+      }
       envCacheDelete(env, "ai:tokens:today");
       return result.content;
     } catch (error) {
       lastError = error;
       const kind = error.kind || "network";
+      if (pinned?.provider_id && credential?.provider_id === pinned.provider_id && !pinnedFailureReason) {
+        pinnedFailureReason = kind;
+      }
       await recordCredentialResult(env, credential, {
         ok: false,
         result: kind,
@@ -210,11 +287,13 @@ export async function groqChatWithCredentials(env, messages, options) {
       });
       await recordAiUsage(env, {
         purpose: options.purpose || "chat",
-        model: resolveGroqModel(env),
+        model: effectiveOptions.model || resolveGroqModel(env),
         credentialId: credential.id,
         providerId: credential.provider_id,
         success: false,
-        errorKind: kind
+        errorKind: kind,
+        taskId: options.taskId || null,
+        conversationKey: options.conversationKey || null
       });
       envCacheDelete(env, "ai:tokens:today");
 
@@ -381,7 +460,7 @@ export async function groqChatLegacy(env, messages, { temperature, maxCompletion
  * with credential attribution, latency and success). Best effort: a
  * metrics failure never breaks a response.
  */
-export async function recordAiUsage(env, { purpose, model, usage, credentialId = null, providerId = null, latencyMs = null, success = true, errorKind = null }) {
+export async function recordAiUsage(env, { purpose, model, usage, credentialId = null, providerId = null, latencyMs = null, success = true, errorKind = null, taskId = null, conversationKey = null }) {
   try {
     if (!env?.DB?.prepare) return;
 
@@ -407,8 +486,8 @@ export async function recordAiUsage(env, { purpose, model, usage, credentialId =
     await env.DB.prepare(
       `INSERT INTO ai_usage_events
          (id, created_at, credential_id, provider_id, purpose, model,
-          prompt_tokens, completion_tokens, total_tokens, latency_ms, success, error_kind)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          prompt_tokens, completion_tokens, total_tokens, latency_ms, success, error_kind, task_id, conversation_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       generateId("aue"),
       nowIso(),
@@ -421,7 +500,9 @@ export async function recordAiUsage(env, { purpose, model, usage, credentialId =
       Number(usage?.total_tokens) || 0,
       Number.isFinite(latencyMs) ? Math.round(latencyMs) : null,
       success ? 1 : 0,
-      errorKind ? String(errorKind).slice(0, 40) : null
+      errorKind ? String(errorKind).slice(0, 40) : null,
+      taskId ? String(taskId).slice(0, 120) : null,
+      conversationKey ? String(conversationKey).slice(0, 160) : null
     ).run();
 
     // The daily-token counter just changed: drop its cache so budget
@@ -944,6 +1025,134 @@ export async function toggleModelFavorite(env, providerId, model, actor) {
 // executed, the prompt is capped, and the response reports exactly what
 // happened (latency, tokens, provider, model, cost class).
 // ---------------------------------------------------------------------
+
+// =====================================================================
+// V12 — STICKY TASK ASSIGNMENTS + CONVERSATION MODEL PERSISTENCE
+// =====================================================================
+//
+// A task keeps its assigned provider+model until it completes, the user
+// changes it, or a fallback condition fires — no silent per-message
+// rotation. Every switch is recorded in ai_assignment_history with the
+// reason. Conversations additionally support a user-pinned model; when
+// a pinned provider is unavailable the request falls back but the
+// switch is recorded AND alerted, never silent.
+
+export const ASSIGNMENT_POLICY_VALUES = ["sticky", "rotating"];
+
+/** Reads the sticky assignment for a task (5s micro-cache, D1-optional). */
+export async function getTaskAssignment(env, taskId) {
+  const key = `ai:assign:${taskId}`;
+  const cached = envCacheGet(env, key);
+  if (cached !== undefined) return cached;
+  let row = null;
+  try {
+    row = await env.DB.prepare(
+      "SELECT * FROM ai_task_assignments WHERE task_id = ?"
+    ).bind(taskId).first();
+  } catch {
+    row = null; // D1 unavailable: routing continues without the pin
+  }
+  envCacheSet(env, key, row || null, 5000);
+  return row || null;
+}
+
+/** Persists the initial sticky assignment for a task. */
+export async function createTaskAssignment(env, taskId, { providerId, model, reason = "initial assignment", policy = "sticky" }) {
+  const now = nowIso();
+  await env.DB.prepare(
+    `INSERT INTO ai_task_assignments (task_id, provider_id, model, assignment_policy, fallback_allowed, reason, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+     ON CONFLICT(task_id) DO NOTHING`
+  ).bind(taskId, providerId || null, model || null, policy, String(reason).slice(0, 200), now, now).run();
+  envCacheDelete(env, `ai:assign:${taskId}`);
+}
+
+/** Records a provider/model switch for a task (update + history row). */
+export async function switchTaskAssignment(env, taskId, { providerId, model, reason }) {
+  const now = nowIso();
+  const existing = await getTaskAssignment(env, taskId);
+  await env.DB.prepare(
+    `UPDATE ai_task_assignments
+     SET provider_id = ?, model = ?, reason = ?, updated_at = ? WHERE task_id = ?`
+  ).bind(providerId || null, model || null, String(reason).slice(0, 200), now, taskId).run();
+  await env.DB.prepare(
+    `INSERT INTO ai_assignment_history (task_id, from_provider_id, from_model, to_provider_id, to_model, reason, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    taskId, existing?.provider_id || null, existing?.model || null,
+    providerId || null, model || null, String(reason).slice(0, 200), now
+  ).run();
+  envCacheDelete(env, `ai:assign:${taskId}`);
+}
+
+/** Dashboard: current assignments + their switch history. */
+export async function listTaskAssignments(env, { limit = 50 } = {}) {
+  const assignments = (await env.DB.prepare(
+    `SELECT * FROM ai_task_assignments ORDER BY updated_at DESC LIMIT ?`
+  ).bind(Math.min(limit, 200)).all()).results || [];
+  const history = (await env.DB.prepare(
+    `SELECT * FROM ai_assignment_history ORDER BY created_at DESC, id DESC LIMIT ?`
+  ).bind(Math.min(limit, 200)).all()).results || [];
+  return { assignments, history };
+}
+
+/** Dashboard: drop a sticky assignment so the next request re-routes. */
+export async function clearTaskAssignment(env, taskId, actor) {
+  await env.DB.prepare("DELETE FROM ai_task_assignments WHERE task_id = ?").bind(taskId).run();
+  envCacheDelete(env, `ai:assign:${taskId}`);
+  await credentialAudit(env, actor, "assignment_clear", null, null, { taskId });
+}
+
+/**
+ * Conversation model prefs. conversationKey is the composite
+ * "platform:userId:chatId" (chatId may itself contain colons).
+ */
+export function parseConversationKey(conversationKey) {
+  const parts = String(conversationKey || "").split(":");
+  if (parts.length < 3) return null;
+  return { platform: parts[0], platformUserId: parts[1], chatId: parts.slice(2).join(":") };
+}
+
+export async function getConversationModelPref(env, conversationKey) {
+  const parsed = parseConversationKey(conversationKey);
+  if (!parsed) return null;
+  const key = `ai:convpref:${conversationKey}`;
+  const cached = envCacheGet(env, key);
+  if (cached !== undefined) return cached;
+  let row = null;
+  try {
+    row = await env.DB.prepare(
+      `SELECT provider_id, model, pinned FROM conversation_model_prefs
+       WHERE platform = ? AND platform_user_id = ? AND chat_id = ?`
+    ).bind(parsed.platform, parsed.platformUserId, parsed.chatId).first();
+  } catch {
+    row = null; // D1 unavailable: routing continues without the pref
+  }
+  envCacheSet(env, key, row || null, 5000);
+  return row || null;
+}
+
+export async function setConversationModelPref(env, conversationKey, { providerId, model, pinned = 0 }) {
+  const parsed = parseConversationKey(conversationKey);
+  if (!parsed) return;
+  await env.DB.prepare(
+    `INSERT INTO conversation_model_prefs (platform, platform_user_id, chat_id, provider_id, model, pinned, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(platform, platform_user_id, chat_id) DO UPDATE SET
+       provider_id = excluded.provider_id,
+       model = excluded.model,
+       pinned = excluded.pinned,
+       updated_at = excluded.updated_at`
+  ).bind(parsed.platform, parsed.platformUserId, parsed.chatId, providerId || null, model || null, pinned ? 1 : 0, nowIso()).run();
+  envCacheDelete(env, `ai:convpref:${conversationKey}`);
+}
+
+export async function listConversationModelPrefs(env, { limit = 50 } = {}) {
+  return (await env.DB.prepare(
+    `SELECT platform, platform_user_id, chat_id, provider_id, model, pinned, updated_at
+     FROM conversation_model_prefs ORDER BY updated_at DESC LIMIT ?`
+  ).bind(Math.min(limit, 200)).all()).results || [];
+}
 
 export async function playgroundRun(env, { providerId = null, model = null, prompt = "" } = {}) {
   const trimmed = String(prompt || "").slice(0, 2000).trim();

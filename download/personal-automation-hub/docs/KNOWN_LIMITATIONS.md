@@ -35,3 +35,15 @@ extension point. Statuses reference `docs/MASTER_PROJECT_AUDIT.md`.
 10. **Live verification pending.** All external integrations are mock-tested (942 checks);
     the live checks (`scripts/live-verify.mjs`, 11 areas) are pending deployment
     credentials.
+
+
+## v12 — streaming responses
+
+Chat runs over the Telegram webhook, which cannot stream (one request in,
+one message out); the dashboard's AI interactions (playground, task tools)
+are single-shot JSON. True token streaming would need SSE/ReadableStream
+endpoints plus provider streaming adapters (`stream: true` parsing) and a
+reworked chat UI. Not implemented — the cheapest current behavior is the
+existing bounded-timeout request path with failover, which stays within
+Workers' free tier. Cancellation on the dashboard is client-side abort
+(stale requests are dropped, v10).
