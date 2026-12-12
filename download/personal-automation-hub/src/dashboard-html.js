@@ -1096,7 +1096,7 @@ function bindSection(){
 
 // ---------------------------- action delegation ----------------------------
 document.addEventListener("click", async event => {
-  const button = event.target.closest("button[data-act], button[data-section]");
+  const button = event.target.closest("button[data-act], button[data-section], button[data-ai-tab]");
   if (!button) return;
 
   if (button.dataset.aiTab) {
