@@ -1,6 +1,6 @@
 # Testing Report — v9.2
 
-**Stage 17 branch `feature/stage-17-release-readiness` · Date 2026-12-12 · Result: 1,243 passed, 0 failed, 0 skipped (16 suites: +v17 suite 20 checks, migration suite grew to 102 with v16 data preservation). Plus the first real-browser E2E pass (4 production bugs found and fixed — see DASHBOARD_E2E_REPORT.md).**
+**Stage 18 branch `feature/stage-17-release-readiness` · Date 2026-12-12 · Result: 1,280 passed, 0 failed, 0 skipped (17 suites: +v18 suite 37 checks — serves, EXECUTES and DOM-stub-boots the real dashboard script, proves the defective origin/main fails). Plus the repeatable real-browser E2E suite (`npm run e2e`): 40 passed, 0 failed, 3 honest NOT TESTED across 6 viewports.**
 
 | Suite | Checks | Covers |
 |---|---|---|

@@ -491,6 +491,15 @@ export async function checkRateLimit(env, key) {
   const windowStart = new Date(
     Math.floor(Date.now() / LIMITS.RATE_LIMIT_WINDOW_MS) * LIMITS.RATE_LIMIT_WINDOW_MS
   ).toISOString();
+  // Stage 18: an operator may raise the PER-USER limit for private test
+  // deployments (e.g. the browser E2E, which legitimately walks every
+  // section and tab) via the DASHBOARD_RATE_LIMIT_MAX var. Unset or
+  // invalid → the conservative production default. The global cap and
+  // the D1-failure fallback stay at the fixed constants.
+  const parsedOverride = Number(env?.DASHBOARD_RATE_LIMIT_MAX);
+  const maxMessages = Number.isFinite(parsedOverride) && parsedOverride > 0
+    ? parsedOverride
+    : LIMITS.RATE_LIMIT_MAX_MESSAGES;
 
   try {
     const row = await env.DB.prepare(
@@ -504,7 +513,7 @@ export async function checkRateLimit(env, key) {
 
     if (row === null || row === undefined) return true;
     maybePruneRateLimit(env);
-    return row <= LIMITS.RATE_LIMIT_MAX_MESSAGES;
+    return row <= maxMessages;
   } catch (error) {
     logError("ratelimit.db", error, { key });
     return rateLimitAllow(key);

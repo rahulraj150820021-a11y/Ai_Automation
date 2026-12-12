@@ -81,3 +81,19 @@ Workers' free tier. Cancellation on the dashboard is client-side abort
   resolves DNS on the edge).
 - No CI runs the suite automatically yet (recommended action §5 of the
   release report).
+
+## Stage 18 additions (dashboard loading-screen repair)
+- The dashboard has no URL/history routing: a reload returns to
+  Overview (state is per-visit); the browser back button leaves the app.
+  Adding hash routing is a future enhancement, not a repair.
+- The browser E2E (`npm run e2e`) needs the agent-browser CLI and Chrome
+  locally installed; three scenarios are honestly NOT TESTED in the
+  browser (mocked-AI success, forced 500, hanging endpoint) — each is
+  covered by unit suites (v13/v17/v18) and documented in
+  docs/DASHBOARD_E2E_REPORT.md.
+- `DASHBOARD_RATE_LIMIT_MAX` (new) raises the per-user dashboard rate
+  limit for private test deployments only; production default stays at
+  20/min per user. The global cap and the D1-failure in-memory fallback
+  remain at the fixed constants.
+- Server-side chat cancellation remains best-effort per-isolate (v17):
+  a cancel landing on a different Worker isolate reports an honest miss.

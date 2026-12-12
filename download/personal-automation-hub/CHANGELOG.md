@@ -1,6 +1,51 @@
 # Changelog
 
-## Stage 17 — Release readiness, remote verification & end-to-end QA (2026-12-12)
+## Stage 18 — Emergency dashboard repair: permanent loading-screen fix, browser E2E & deployment readiness (2026-12-12)
+
+- **Root cause confirmed in a real browser and permanently fixed**: the
+  v13 mobile More-sheet builder read `navBadgeCount` before its `let`
+  declaration (TDZ) and the v16 command palette evaluated `AI_TABS` at
+  boot — each aborted the ENTIRE served script at startup, so the
+  dashboard could never render while every parse-only automated check
+  stayed green. Stage 17 fixed the declarations; Stage 18 guarantees the
+  class cannot return: the new v18 suite EXECUTES the real
+  `dashboardHtml(true)` script in a DOM stub and demonstrably FAILS
+  against the defective origin/main (the TDZ error is caught, load()
+  proven never to run).
+- **Request-cancellation architecture rebuilt**: `api()` itself never
+  aborts anything (concurrent `Promise.all()` requests can no longer
+  cancel each other — browser-verified); the section load owns a
+  controller + epoch so a late response from an old section can never
+  overwrite the current one; background badge/health polls, form actions
+  and chat turns are fully independent; every navigation request is
+  bounded by a 30s timeout.
+- **Failure-resistant startup**: distinct user-facing states (network /
+  rate limited / server unavailable / timeout / session expired / API /
+  unexpected exception), directly-bound Retry + Refresh buttons (no
+  inline handlers — the platform CSP rule holds), a 12s startup
+  watchdog, and window `error` / `unhandledrejection` capture that turns
+  silent init failures into actionable states with the preserved
+  message. No more eternal `Loading…`.
+- **`DASHBOARD_RATE_LIMIT_MAX`** (new env var): raises the per-user
+  dashboard rate limit for private test deployments only — production
+  default unchanged (20/min). The browser E2E legitimately walks every
+  section and tab; the first run was deliberately rate-limited (the
+  limiter works).
+- **`npm run e2e`** (new): repeatable real-browser E2E — boots
+  `wrangler dev --local` with a real session and drives headless Chrome
+  through 30 scenarios × 6 viewports (1440/1280/1024/375/390/430).
+  Result this stage: **40 passed, 0 failed, 3 honest NOT TESTED**
+  (mocked-AI success, forced 500, hanging endpoint — each unit-covered
+  and documented). Zero console errors across the run; no horizontal
+  overflow on any mobile viewport.
+- **Docs**: DASHBOARD_TROUBLESHOOTING.md (root cause + diagnosis
+  flow), DASHBOARD_E2E_REPORT.md rewritten with Stage 18 evidence,
+  RELEASE_READINESS_REPORT.md Stage 18 update (incl. the honest
+  deployed-version statement: no Cloudflare auth in the sandbox),
+  KNOWN_LIMITATIONS.md.
+- Battery: 17 suites, 1,280/1,280 green, exit 0.
+
+## Stage 17 — Release readiness, remote verification & end-to-end QA (2026-12-12), remote verification & end-to-end QA (2026-12-12)
 
 - **Pushed to GitHub (approved)**: `origin/main` = `ae31298` — V13
   (`01849af`) and V16 (`42eaa1e`) are now on the remote, both feature
