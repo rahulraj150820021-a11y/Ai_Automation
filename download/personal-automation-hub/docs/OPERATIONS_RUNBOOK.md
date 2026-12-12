@@ -67,6 +67,26 @@ validated step list (≤ 12 steps) through your self-hosted renderer
 as `/screenshot`. Inside automations the same capability is the HIGH-risk,
 approval-gated `browser_action` tool.
 
+## 4d. Rotate the encryption key (v9.3, operator procedure)
+
+When you need to change `AI_CREDENTIAL_ENCRYPTION_KEY`:
+
+1. `npx wrangler secret put AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS` — the OLD secret.
+2. `npx wrangler secret put AI_CREDENTIAL_ENCRYPTION_KEY` — the NEW secret.
+3. `npx wrangler deploy`.
+4. Complete the rotation — re-encrypt every stored key with the new secret:
+   `/rotate_keys confirm` in Telegram, or
+   `POST /dashboard/api/ai/keys/reencrypt {"confirm": true}`.
+   The reply reports total / re-encrypted / already-current / failed. A row
+   neither key can decrypt is reported by name and left in place — re-enter
+   that one key in the dashboard, it is not deleted.
+5. Verify with `/ai_test`, then `npx wrangler secret delete
+   AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS`.
+
+Until step 4, keys decrypt via the previous-key fallback; after step 4 the
+PREVIOUS secret is no longer needed. The migration is idempotent and audited
+(`credentials_reencrypted` in the provider audit log).
+
 ## 5. Cron & queue verification
 
 - Wait ≤5 minutes after a scheduled plan is due, then check `/runs` (or the dashboard

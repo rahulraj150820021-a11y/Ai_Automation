@@ -1,6 +1,6 @@
 # Testing Report — v9.2
 
-**v9.2 branch (from `main` @ `3563cec`) · Date 2026-12-11 · Result: 858 passed, 0 failed, 0 skipped.**
+**v9.3 branch (from `main` @ `6db215f`) · Date 2026-12-11 · Result: 883 passed, 0 failed, 0 skipped.**
 
 | Suite | Checks | Covers |
 |---|---|---|
@@ -12,6 +12,7 @@
 | `v8-tests.mjs` | 74 | Integrations (6), Google tools, OAuth PKCE + token manager, dashboard API, backups, restart recovery, voice |
 | `v9-tests.mjs` | 35 | Smart router, chat windows, memory discipline, SearXNG service, action audit log (incl. "email send audited with recipient, body never logged", "prune removes only rows older than 90 days") |
 | `v9.2-tests.mjs` | 84 | Provider-native adapters (gemini_native/cloudflare_native request + response shapes + mocked end-to-end callProviderChat), cost-aware routing (price classes, prefer-free tiebreak, config toggle), fact-check pipeline (claim extraction, SUPPORTED/PARTIAL/UNSUPPORTED/UNVERIFIABLE, report block), event triggers (normalization, plan validation without timezone, endpoint security 401/405/413/400, dispatch, payloadEquals, client-id idempotency, audit rows), browser actions (step validation, SSRF blocks, service client, registry tool, honest-off) |
+| `v9.3-tests.mjs` | 25 | Encryption-key rotation: previous-key fallback (the fixed v9.2 defect regression), re-encryption migration (counts, plaintext preservation, audit row), idempotency, corrupt-envelope failure isolation (reported, never deleted), dashboard endpoint auth (operator 403, CSRF, confirm), `/rotate_keys` command (operator gate, usage vs confirm, honest failure listing, corrupt row untouched) |
 | `migration-tests.mjs` | 93 | v1→v9.2 upgrade sequencing, idempotency, the one-time ALTER contract (v9 + v9.2 sections added this session) |
 | `benchmark.mjs` (optional) | — | latency profile (dashboard path ~0.54 ms/op at last run) |
 
@@ -22,7 +23,7 @@
 ## Test categories (master-prompt §29 mapping)
 
 - Unit, integration-with-mocks, API-contract (dashboard routes), database, queue,
-  scheduler, security, and regression categories are all covered across the 9 suites.
+  scheduler, security, and regression categories are all covered across the 10 suites.
 - v9.2 additions: every new feature (native adapters, cost routing, fact-check, event
   triggers, browser actions) has its own regression section in `v9.2-tests.mjs`, and the
   full battery re-run proves zero regressions in the eight existing suites.

@@ -1,13 +1,21 @@
-# Implementation Status — v9.2
+# Implementation Status — v9.3
 
-**Branch:** `feature/v9.2-partials` (from `main` @ `3563cec`)
-**Tests:** 858/858 green (9 suites) · **Date:** 2026-12-11
+**Branch:** `feature/v9.3-key-rotation` (from `main` @ `6db215f`)
+**Tests:** 883/883 green (10 suites) · **Date:** 2026-12-11
 
 ## Current state
 
 All 25 master-prompt phases are implemented and locally verified. v9.2 closes the six
-formerly-PARTIAL implementation requirements; what remains blocked is live deployment
-verification only (Cloudflare credentials).
+formerly-PARTIAL implementation requirements; v9.3 completes encryption-key rotation
+(fixes the dead previous-key fallback found in the v9.2 audit review and adds the
+re-encryption migration, `/rotate_keys` command and dashboard endpoint). What remains
+blocked is live deployment verification only (Cloudflare credentials).
+
+**v9.3 changes (this session, all with dedicated tests):**
+
+| Feature | Implementation | Tests |
+|---|---|---|
+| Encryption-key rotation fix + migration | `decryptSecretWithKey` now honors its key argument; `reencryptAllCredentials` in `src/gateway.js`; `/rotate_keys confirm` command (`src/commands.js`); `ai/keys/reencrypt` dashboard endpoint (operator + CSRF + confirm) | v9.3-tests (25 checks) |
 
 **v9.2 changes (this session, all with dedicated tests):**
 
@@ -25,7 +33,7 @@ table; migration-tests verify sequencing, 87→93 checks). `wrangler.toml` now c
 real D1 binding (`personal-automation-db` / `814428cd-…`) instead of placeholders.
 
 **Test totals:** worker 141 · platform 150 · v5 130 · v6 82 · v7 69 · v8 74 · v9 35 ·
-**v9.2 84** · migration 93 = **858 passed, 0 failed, 0 skipped**.
+**v9.2 84 · v9.3 25** · migration 93 = **883 passed, 0 failed, 0 skipped**.
 
 ## The one blocker
 

@@ -7,7 +7,7 @@ import { MEMORY_DISCIPLINE } from "./context-window.js";
 import { IMAGE_LIMITS, getVoiceSettings, handleFileQuestion, isTtsConfigured, setVoiceSettings, synthesizeSpeech, telegramSendVoice } from "./agent.js";
 import { AGENTS, PLAN_STATUS_LABELS, callDriveAdapter, createPlanFromSkill, enqueueExecution, isAdapterEnabled, listSkills, planEventStatementSafe, setSkillEnabled } from "./automation.js";
 import { FORGET_USAGE_MESSAGE, HELP_MESSAGE, LIMITS, MEMORY_SECRET_REFUSED_MESSAGE, REMEMBER_USAGE_MESSAGE, cleanTelegramText, generateId, logError, nowIso } from "./core.js";
-import { ALERT_CATEGORIES, createBackup, getRoutingConfig, isFreeOnlyStrict, isOperator, listBackups, listProviders, monitoringSummary, previewNextCredential, recentSystemEvents, recordSystemEvent, resolveGroqModel, resolveTranscriptionModel, resolveVisionModel, testAllEnabledCredentials } from "./gateway.js";
+import { ALERT_CATEGORIES, createBackup, getRoutingConfig, isFreeOnlyStrict, isOperator, listBackups, listProviders, monitoringSummary, previewNextCredential, recentSystemEvents, recordSystemEvent, reencryptAllCredentials, resolveGroqModel, resolveTranscriptionModel, resolveVisionModel, testAllEnabledCredentials } from "./gateway.js";
 import { GOOGLE_TOOL_DEFS, listGoogleAccounts, resolveGoogleAccount } from "./google.js";
 import { emergencyStopMessage, getEmergencyStop } from "./hardening.js";
 import { WEATHER, fetchWeather, formatWeather, listIntegrations } from "./integrations.js";
@@ -978,6 +978,55 @@ export async function handleAlertsCommand(env, chatId, identity) {
 }
 
 /** /backup confirm — operator only. */
+/**
+ * v9.3 — /rotate_keys: completes an encryption-key rotation. After the
+ * operator changes AI_CREDENTIAL_ENCRYPTION_KEY (with
+ * AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS holding the old secret, per
+ * SECURITY.md), this rewrites every stored API key with the new key so
+ * the PREVIOUS secret can be removed. API key VALUES are never exposed;
+ * the command only reports counts.
+ */
+export async function handleRotateKeysCommand(env, chatId, arg, identity) {
+  if (!isOperator(env, identity)) {
+    return sendChannelMessage(env, identity, chatId, operatorRefusedMessage());
+  }
+
+  if (arg.trim().toLowerCase() !== "confirm") {
+    return sendChannelMessage(
+      env, identity, chatId,
+      "ROTATE KEYS\n\nUse after changing the AI_CREDENTIAL_ENCRYPTION_KEY secret (AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS must hold the old secret). Re-encrypts every stored API key with the new key so the previous secret can be removed.\n\nTo proceed, send:\n\n/rotate_keys confirm"
+    );
+  }
+
+  const result = await reencryptAllCredentials(env, "telegram");
+  if (!result.ok && result.error) {
+    return sendChannelMessage(
+      env, identity, chatId,
+      `KEY ROTATION FAILED\n\n${result.error}`
+    );
+  }
+
+  const lines = [
+    "KEY ROTATION COMPLETE",
+    "",
+    `Total keys: ${result.total}`,
+    `Re-encrypted: ${result.migrated}`,
+    `Already on the current key: ${result.unchanged}`
+  ];
+  if (result.failed && result.failed.length) {
+    lines.push(
+      "",
+      `${result.failed.length} key(s) could not be re-encrypted — neither the current nor the previous key decrypts them. They were left untouched; re-enter them in the dashboard:`
+    );
+    for (const failure of result.failed.slice(0, 5)) {
+      lines.push(`• ${failure.name}: ${failure.reason}`);
+    }
+  } else {
+    lines.push("", "You can now remove AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS.");
+  }
+  return sendChannelMessage(env, identity, chatId, lines.join("\n"));
+}
+
 export async function handleBackupCommand(env, chatId, arg, identity) {
   if (!isOperator(env, identity)) {
     return sendChannelMessage(env, identity, chatId, operatorRefusedMessage());
@@ -1500,6 +1549,7 @@ export const BOT_COMMANDS = [
   ["integrations", "Connected integrations"],
   ["history", "Recent conversation history"],
   ["backup", "Create a data backup (operators)"],
+  ["rotate_keys", "Re-encrypt API keys after key rotation (operators)"],
   ["health", "System health summary"],
   ["emergency_stop", "Pause all AI and automations (operators)"],
   ["resume_all", "Resume after emergency stop (operators)"]

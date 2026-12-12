@@ -8,7 +8,7 @@ import { ACTION_REGISTRY, AGENTS, TIME_PATTERN, approvePlanByOwner, backupRestor
 import { buildAgentActivity } from "./commands.js";
 import { LIMITS, checkRateLimit, generateId, logError, nowIso, randomHex } from "./core.js";
 import { dashboardHtml } from "./dashboard-html.js";
-import { ALERT_CATEGORIES, SELECTABLE_PROVIDER_KINDS, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listProviders, loadCredential, monitoringSummary, parseOperatorIds, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, renameCredential, resolveTranscriptionModel, resolveVisionModel, setCredentialStatus, setNotificationPref, testAllEnabledCredentials, testCredential, updateRoutingConfig } from "./gateway.js";
+import { ALERT_CATEGORIES, SELECTABLE_PROVIDER_KINDS, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listProviders, loadCredential, monitoringSummary, parseOperatorIds, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, reencryptAllCredentials, renameCredential, resolveTranscriptionModel, resolveVisionModel, setCredentialStatus, setNotificationPref, testAllEnabledCredentials, testCredential, updateRoutingConfig } from "./gateway.js";
 import { GOOGLE_OAUTH_SCOPES, disconnectGoogleAccount, googleConnectionHealth, listGoogleAccounts, startGoogleOAuth } from "./google.js";
 import { PROVIDER_QUOTA, getEmergencyStop, setEmergencyStop } from "./hardening.js";
 import { INTEGRATION_KINDS, addIntegration, checkIntegrationHealth, deleteIntegration, listIntegrations } from "./integrations.js";
@@ -420,6 +420,23 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
         };
       }
       const result = await setCredentialStatus(env, body.credentialId, body.status, "dashboard");
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    case "ai/keys/reencrypt": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      if (body.confirm !== true) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            error: "Re-encryption rewrites every stored API key with the current encryption key (run after rotating AI_CREDENTIAL_ENCRYPTION_KEY with AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS set to the old secret). Send { confirm: true } to run the migration."
+          }
+        };
+      }
+      const result = await reencryptAllCredentials(env, "dashboard");
       return { status: result.ok ? 200 : 400, body: result };
     }
 

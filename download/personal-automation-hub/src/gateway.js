@@ -497,11 +497,8 @@ export function isEncryptionConfigured(env) {
     env.AI_CREDENTIAL_ENCRYPTION_KEY.length >= 16;
 }
 
-/** Derives (and caches per isolate) the AES-GCM key from the secret. */
-export async function getCredentialEncryptionKey(env) {
-  if (!isEncryptionConfigured(env)) return null;
-
-  const secret = env.AI_CREDENTIAL_ENCRYPTION_KEY;
+/** Derives (and caches per isolate) the AES-GCM key from a secret string. */
+async function deriveCredentialEncryptionKey(secret) {
   let key = encryptionKeyCache.get(secret);
   if (key) return key;
 
@@ -514,6 +511,11 @@ export async function getCredentialEncryptionKey(env) {
   ]);
   encryptionKeyCache.set(secret, key);
   return key;
+}
+
+export async function getCredentialEncryptionKey(env) {
+  if (!isEncryptionConfigured(env)) return null;
+  return deriveCredentialEncryptionKey(env.AI_CREDENTIAL_ENCRYPTION_KEY);
 }
 
 export async function encryptSecret(env, plaintext) {
@@ -553,10 +555,16 @@ export async function decryptSecretWithKey(env, envelope, encryptionKey) {
     throw new Error("unsupported credential envelope");
   }
 
-  const key = await getCredentialEncryptionKey(env);
-  if (!key) {
+  if (typeof encryptionKey !== "string" || encryptionKey.length < 16) {
     throw new Error("AI_CREDENTIAL_ENCRYPTION_KEY is not configured");
   }
+
+  // v9.3 fix: derive the AES key from the PASSED secret (current or
+  // previous), not from env.AI_CREDENTIAL_ENCRYPTION_KEY — the old
+  // code ignored its argument, so the documented rotation procedure
+  // (AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS) could never decrypt
+  // anything and stored keys became unreadable after rotation.
+  const key = await deriveCredentialEncryptionKey(encryptionKey);
 
   const plaintext = await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: base64ToBytes(match[1]) },
@@ -1279,6 +1287,68 @@ export async function previewNextCredential(env) {
   } catch {
     return null;
   }
+}
+
+/**
+ * v9.3 — bulk re-encryption after an encryption-key rotation.
+ *
+ * SECURITY.md "Rotating the encryption key": set
+ * AI_CREDENTIAL_ENCRYPTION_KEY to the new secret and
+ * AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS to the old one, deploy, then
+ * run this migration. Every stored credential that is not yet
+ * decryptable with the CURRENT key is decrypted via the previous-key
+ * fallback and rewritten with the current key, so the PREVIOUS secret
+ * can be dropped afterwards. Rows already on the current key are left
+ * untouched (the run is idempotent); rows neither key can decrypt are
+ * reported — never guessed at, never deleted.
+ */
+export async function reencryptAllCredentials(env, actor = "dashboard") {
+  if (!isEncryptionConfigured(env)) {
+    return { ok: false, error: "AI_CREDENTIAL_ENCRYPTION_KEY is not configured" };
+  }
+
+  let rows = [];
+  try {
+    const result = await env.DB.prepare(
+      "SELECT id, name, encrypted_key FROM ai_api_credentials ORDER BY id"
+    ).all();
+    rows = result.results || [];
+  } catch (error) {
+    logError("credentials.reencrypt.list", error);
+    return { ok: false, error: "database_unavailable" };
+  }
+
+  let migrated = 0;
+  let unchanged = 0;
+  const failed = [];
+  for (const row of rows) {
+    try {
+      // Already decryptable with the current key → nothing to migrate.
+      await decryptSecretWithKey(env, row.encrypted_key, env.AI_CREDENTIAL_ENCRYPTION_KEY);
+      unchanged += 1;
+      continue;
+    } catch {
+      // Not on the current key: needs the previous key (or is broken).
+    }
+    try {
+      const plaintext = await decryptSecret(env, row.encrypted_key);
+      const freshEnvelope = await encryptSecret(env, plaintext);
+      await env.DB.prepare(
+        "UPDATE ai_api_credentials SET encrypted_key = ?, updated_at = ? WHERE id = ?"
+      ).bind(freshEnvelope, nowIso(), row.id).run();
+      migrated += 1;
+    } catch (error) {
+      failed.push({ id: row.id, name: row.name, reason: String(error?.message || error) });
+    }
+  }
+
+  await credentialAudit(env, actor, "credentials_reencrypted", null, null, {
+    total: rows.length,
+    migrated,
+    unchanged,
+    failed: failed.length
+  });
+  return { ok: failed.length === 0, total: rows.length, migrated, unchanged, failed };
 }
 
 /** Records the outcome of an attempt with a claimed credential. */

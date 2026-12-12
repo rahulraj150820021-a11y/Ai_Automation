@@ -32,6 +32,6 @@ extension point. Statuses reference `docs/MASTER_PROJECT_AUDIT.md`.
    no multi-tenant data isolation (by design).
 9. **Legacy GROQ_API_KEY.** A Worker-secret Groq key works alongside dashboard-managed keys
    but does not participate in D1 key rotation; dashboard-managed keys are recommended.
-10. **Live verification pending.** All external integrations are mock-tested (858 checks);
+10. **Live verification pending.** All external integrations are mock-tested (883 checks);
     the live checks (`scripts/live-verify.mjs`, 11 areas) are pending deployment
     credentials.
