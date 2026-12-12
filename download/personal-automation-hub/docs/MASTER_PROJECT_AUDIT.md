@@ -1,7 +1,7 @@
 # Master Project Audit — Personal Automation Hub
 
 **Date:** 2026-12-11 · **Commit:** v9.2 (feature branch, based on `3563cec`) · **Auditor:** principal-architect session
-**Codebase:** `worker.js` + 16 modules in `src/` (~20,800 lines) · **Tests:** 11 suites, 942/942 green
+**Codebase:** `worker.js` + 16 modules in `src/` (~21,000 lines) · **Tests:** 12 suites, 981/981 green
 
 **Method.** Every checklist item below was traced to its implementation location, its backend
 and frontend status, and its test evidence by direct inspection of the code and by the battery
@@ -18,7 +18,7 @@ run in this session:
 | `local-tests/v9-tests.mjs` | 35 |
 | `local-tests/v9.2-tests.mjs` | 84 |
 | `local-tests/migration-tests.mjs` | 93 |
-| **Total** | **942 passed, 0 failed** |
+| **Total** | **981 passed, 0 failed** |
 
 **Verdicts.** `COMPLETE` — implemented with local test evidence. `PARTIAL` — implemented, a
 named sub-aspect missing. `BLOCKED` — implemented and locally tested, live verification
@@ -257,7 +257,7 @@ filling were each implemented with dedicated tests in this session).
 
 ## Key findings
 
-1. **Two high-severity latent defects found and fixed (v9.3 + v10).** `decryptSecretWithKey`
+1. **Three high-severity latent defects found and fixed (v9.3 + v10 + v11).** `decryptSecretWithKey`
    ignored its key argument, so the documented encryption-key rotation
    (`AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS`) was dead code — rotating the secret
    would have made every stored API key unreadable. Fixed with a regression test

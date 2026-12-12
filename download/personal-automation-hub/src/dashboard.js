@@ -1176,6 +1176,7 @@ export async function dashboardApiSection(env, identity, section, url) {
       const accounts = await listGoogleAccounts(env, identity);
       return {
         configured: Boolean(env.GOOGLE_OAUTH_CLIENT_ID),
+        clientSecretConfigured: Boolean(env.GOOGLE_OAUTH_CLIENT_SECRET),
         redirectUri: env.GOOGLE_OAUTH_REDIRECT_URI ||
           `${new URL(url).origin}/dashboard/oauth/google/callback`,
         scopes: GOOGLE_OAUTH_SCOPES,

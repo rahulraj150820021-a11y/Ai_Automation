@@ -650,10 +650,22 @@ function renderOauth(d){
     '<span class="rowbtns"><button class="hbtn" data-act="google-health">Health</button>' +
     '<button class="r-warn" data-act="google-disconnect" data-id="' + esc(a.id) + '">Disconnect</button></span>'
   ]);
+  const checklist = [
+    ["Google OAuth Client ID (GOOGLE_OAUTH_CLIENT_ID)", Boolean(d.configured)],
+    ["Google OAuth Client Secret (GOOGLE_OAUTH_CLIENT_SECRET)", Boolean(d.clientSecretConfigured)],
+    ["Redirect URI registered in Google Cloud Console (shown below)", null],
+    ["Google account connected", accounts.length > 0],
+    ["All required scopes granted", accounts.some(a => (a.scopes || []).length >= 10)]
+  ].map(([label, state]) =>
+    "<div><span>" + esc(label) + "</span><div>" +
+    (state === null ? "see below" : (state ? "✓ done" : "— pending")) + "</div></div>"
+  ).join("");
   return "<div class='card'><p><b>Google Workspace — native OAuth 2.0</b></p>" +
+    "<div class='kv' style='padding:.4rem 0'>" + checklist + "</div>" +
     (d.configured
-      ? "<p class='note'>Client configured. Redirect URI to register in Google Cloud: <code>" + esc(d.redirectUri) + "</code></p>" +
-        "<button class='hbtn r-ok' data-act='google-connect'>Connect a Google account</button>"
+      ? "<p class='note'>Register this EXACT redirect URI in Google Cloud Console → APIs & Services → Credentials → your OAuth client → Authorized redirect URIs: <code>" + esc(d.redirectUri) + "</code></p>" +
+        "<button class='hbtn r-ok' data-act='google-connect'>Connect a Google account</button>" +
+        (d.clientSecretConfigured ? "" : "<p class='note'>GOOGLE_OAUTH_CLIENT_ID is set but GOOGLE_OAUTH_CLIENT_SECRET is not — the consent screen would start but the token exchange would always fail. Set it as a Worker secret (see INTEGRATIONS.md).</p>")
       : "<p class='note'>GOOGLE_OAUTH_CLIENT_ID is not set — see INTEGRATIONS.md for the one-time Google Cloud setup (free).</p>") +
     "</div>" +
     (accountRows.length

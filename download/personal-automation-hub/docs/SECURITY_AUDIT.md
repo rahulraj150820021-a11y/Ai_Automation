@@ -81,6 +81,27 @@ All checks below are enforced in code and covered by named test suites (768/768 
 run `node scripts/live-verify.mjs` — 11 areas including the events endpoint's
 fail-closed behaviour and dashboard API auth enforcement over the real internet.
 
+## v11 additions (Google OAuth repair)
+
+- **PKCE fixed end-to-end**: verifier + challenge from ONE generated
+  pair, `S256` method, single-use state (10-min TTL, bound to the
+  platform user), replay and expiry rejected — all regression-tested.
+- **Callback HTML escaping**: the attacker-controlled `error` parameter
+  (and every dynamic value) is escaped at a single point; XSS regression
+  test posts a script payload and asserts the escaped form.
+- **Exact scope matching**: substring matching that could let
+  `calendar.readonly` satisfy `auth/calendar` is replaced by normalized
+  exact-token comparison; missing scopes are reported canonically.
+- **No token leakage**: access/refresh tokens are AES-256-GCM encrypted
+  at rest, never returned to the dashboard (masked views only), never
+  logged; tested at every response.
+- **Structured secret-free errors**: stage-based OAuth error codes with
+  actionable text; connection attempts audited.
+- **Refresh hardening**: concurrent refreshes deduplicated per account
+  (in-flight guard); refresh responses never overwrite the stored
+  refresh token; invalid_grant marks the account expired and raises a
+  reconnection alert.
+
 ## v10 additions (AI Control Center)
 
 - **Operator + CSRF on every new mutation**: task profiles, favorites,

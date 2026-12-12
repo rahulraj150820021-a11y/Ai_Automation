@@ -53,6 +53,50 @@ export async function generatePkcePair() {
   return { verifier, challenge: base64UrlEncode(digest) };
 }
 
+/** Escapes untrusted values before they enter OAuth callback HTML. */
+export function escapeHtmlText(value) {
+  return String(value ?? "").replace(/[&<>"']/g, c => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+  ));
+}
+
+/**
+ * Scope normalization (v11): internal tool defs use short aliases like
+ * "auth/gmail.readonly"; Google returns canonical space-separated URLs.
+ * Matching is EXACT TOKEN comparison after normalization — never the
+ * substring matching that let e.g. calendar.readonly satisfy auth/calendar.
+ */
+const GOOGLE_SCOPE_PREFIX = "https://www.googleapis.com/auth/";
+const GOOGLE_BARE_SCOPES = new Set(["openid", "email", "profile"]);
+
+export function normalizeGoogleScope(scope) {
+  const token = String(scope || "").trim();
+  if (!token) return "";
+  if (GOOGLE_BARE_SCOPES.has(token)) return token;
+  if (token.startsWith("https://www.googleapis.com/auth/")) return token;
+  if (token.startsWith("auth/")) return GOOGLE_SCOPE_PREFIX + token.slice(5);
+  if (!token.includes(":") && !token.includes("//") && !token.includes("@")) {
+    return GOOGLE_SCOPE_PREFIX + token;
+  }
+  return token;
+}
+
+/** True only when every required scope is an EXACT granted token. */
+export function googleScopesGranted(storedScopes, requiredScopes) {
+  const granted = new Set(
+    String(storedScopes || "").split(/[\s,]+/).filter(Boolean).map(normalizeGoogleScope)
+  );
+  return [requiredScopes].flat().filter(Boolean).every(scope => granted.has(normalizeGoogleScope(scope)));
+}
+
+/**
+ * Structured, safe OAuth error codes (v11) — stage, recoverability and
+ * the user-facing action, never the raw provider response or secrets.
+ */
+export function oauthError(code, stage, message, action, recoverable = true) {
+  return Object.assign(new Error(message), { code, stage, action, recoverable, oauth: true });
+}
+
 /**
  * Starts the OAuth flow: creates a single-use state bound to the
  * dashboard user with the PKCE verifier, and returns Google's consent
@@ -63,9 +107,18 @@ export async function startGoogleOAuth(env, identity, redirectOrigin) {
   if (!env.GOOGLE_OAUTH_CLIENT_ID) {
     return { ok: false, error: "GOOGLE_OAUTH_CLIENT_ID is not configured (see INTEGRATIONS.md for the one-time Google Cloud setup)." };
   }
+  if (!env.GOOGLE_OAUTH_CLIENT_SECRET) {
+    return { ok: false, error: "GOOGLE_OAUTH_CLIENT_SECRET is not configured (a Worker secret — see INTEGRATIONS.md). The consent screen would start, but the token exchange would always fail." };
+  }
   const state = Array.from(crypto.getRandomValues(new Uint8Array(24)),
     byte => byte.toString(16).padStart(2, "0")).join("");
-  const { verifier } = await generatePkcePair();
+  // PKCE: verifier and challenge MUST come from the SAME generated
+  // pair. The v8 bug generated two pairs — the verifier stored in
+  // oauth_states never matched the code_challenge sent to Google, so
+  // every live token exchange failed with invalid_grant (the consent
+  // screen worked, the connection then always failed). Regression
+  // tested in v11-tests.
+  const { verifier, challenge } = await generatePkcePair();
   await env.DB.prepare(
     `INSERT INTO oauth_states (state, platform, platform_user_id, code_verifier, created_at, expires_at)
      VALUES (?, ?, ?, ?, ?, ?)`
@@ -82,7 +135,8 @@ export async function startGoogleOAuth(env, identity, redirectOrigin) {
     access_type: "offline",
     prompt: "consent",
     state,
-    code_challenge: (await generatePkcePair()).challenge
+    code_challenge: challenge,
+    code_challenge_method: "S256"
   });
   return { ok: true, url: `https://accounts.google.com/o/oauth2/v2/auth?${params}` };
 }
@@ -105,8 +159,28 @@ export async function exchangeGoogleCode(env, code, verifier, redirectOrigin) {
   }, 15000);
 
   const data = await response.json().catch(() => null);
-  if (!response.ok || !data?.refresh_token || !data?.access_token) {
-    throw new Error(`Google token exchange failed (${response.status})`);
+  if (!response.ok || !data?.access_token) {
+    const reason = String(data?.error || response.status);
+    // Structured, diagnosable, secret-free classification of the three
+    // classic exchange failures (stage: token_exchange).
+    if (reason === "invalid_grant") {
+      throw oauthError("GOOGLE_OAUTH_INVALID_GRANT", "token_exchange",
+        "Google rejected the authorization code (PKCE mismatch, expired code, or a redirect-URI change).",
+        "Start the connection again from the dashboard.");
+    }
+    if (reason === "redirect_uri_mismatch" || reason.includes("redirect")) {
+      throw oauthError("GOOGLE_OAUTH_REDIRECT_MISMATCH", "token_exchange",
+        "The redirect URI this worker sent does not exactly match the authorized redirect URI in Google Cloud Console.",
+        "Copy the redirect URI shown in the dashboard OAuth Connections into Google Cloud Console → Credentials → your OAuth client.");
+    }
+    if (reason === "invalid_client") {
+      throw oauthError("GOOGLE_OAUTH_CLIENT_CONFIG", "token_exchange",
+        "Google rejected the OAuth client credentials.",
+        "Check GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET worker secrets.");
+    }
+    throw oauthError("GOOGLE_OAUTH_CALLBACK_FAILED", "token_exchange",
+      `Google token exchange failed (${String(reason).slice(0, 60)}).`,
+      "Check the worker secrets and Google Cloud Console configuration.");
   }
   return data;
 }
@@ -130,16 +204,23 @@ export async function handleGoogleOAuthCallback(env, request) {
   const code = url.searchParams.get("code") || "";
   const errorParam = url.searchParams.get("error") || "";
 
-  const done = (ok, message) => new Response(
+  // Every dynamic value is escaped — the callback URL is attacker
+  // controllable, so nothing untrusted ever enters the HTML raw.
+  const done = (ok, message, code = null) => new Response(
     `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Google connection</title>` +
     `<style>body{font-family:system-ui;max-width:34rem;margin:4rem auto;padding:0 1rem;line-height:1.5}h1{font-size:1.2rem}</style>` +
     `</head><body><h1>${ok ? "Google account connected" : "Connection failed"}</h1>` +
-    `<p>${message}</p><p><a href="/dashboard">Back to the dashboard</a></p></body></html>`,
+    `<p>${escapeHtmlText(message)}</p>` +
+    (code ? `<p><small>Code: ${escapeHtmlText(code)}</small></p>` : "") +
+    `<p><a href="/dashboard">Back to the dashboard</a></p></body></html>`,
     { status: ok ? 200 : 400, headers: { "Content-Type": "text/html; charset=utf-8" } }
   );
 
-  if (errorParam) return done(false, `Google returned: ${errorParam}. Nothing was connected.`);
-  if (!state || !code) return done(false, "Missing state or authorization code.");
+  if (errorParam) {
+    return done(false, `Google returned an authorization error (${errorParam}). Nothing was connected — you can start again from the dashboard.`,
+      "GOOGLE_OAUTH_CONSENT_DENIED");
+  }
+  if (!state || !code) return done(false, "Missing state or authorization code.", "GOOGLE_OAUTH_CALLBACK_INVALID");
 
   // State validation: single-use, bound to the user, TTL 10 minutes.
   const stateRow = await env.DB.prepare(
@@ -196,7 +277,15 @@ export async function handleGoogleOAuthCallback(env, request) {
     return done(true, `${user.email} is now connected with least-privilege scopes (see OAuth Connections for details).`);
   } catch (error) {
     logError("google.oauthCallback", error);
-    return done(false, "The token exchange failed. Check the client secret and the exact redirect URI registered in Google Cloud.");
+    await recordSecurityEvent(env, "google_connect_failed", {
+      stage: error.stage || "callback",
+      code: error.code || "GOOGLE_OAUTH_CALLBACK_FAILED"
+    }).catch(() => {});
+    return done(false,
+      error.oauth
+        ? `${error.message} ${error.action || ""}`.trim()
+        : "The connection could not be completed. Nothing was connected — start again from the dashboard.",
+      error.code || "GOOGLE_OAUTH_CALLBACK_FAILED");
   }
 }
 
@@ -237,12 +326,24 @@ export async function refreshGoogleAccessToken(env, account) {
   return data.access_token;
 }
 
-/** Valid access token, refreshing when older than the 60s margin. */
+/**
+ * Valid access token, refreshing when older than the 60s margin.
+ * Concurrent callers share ONE in-flight refresh per account (within
+ * the isolate) so parallel requests never race token refreshes; the
+ * refresh response is stored without ever overwriting the stored
+ * refresh token.
+ */
+const refreshInFlight = new Map();
 export async function getGoogleAccessToken(env, account) {
   if (Date.parse(account.token_expires_at) - Date.now() > 60000) {
     return decryptSecret(env, account.access_token_encrypted);
   }
-  return refreshGoogleAccessToken(env, account);
+  const existing = refreshInFlight.get(account.id);
+  if (existing) return existing;
+  const pending = refreshGoogleAccessToken(env, account)
+    .finally(() => refreshInFlight.delete(account.id));
+  refreshInFlight.set(account.id, pending);
+  return pending;
 }
 
 /**
@@ -331,8 +432,13 @@ export async function resolveGoogleAccount(env, identity, requiredScope, account
     ? usable.find(entry => entry.email.toLowerCase() === String(accountEmail).toLowerCase())
     : (usable.find(entry => entry.is_primary) || usable[0]);
   if (!account) return null;
-  if (requiredScope && !account.scopes.includes(requiredScope)) {
-    return { missingScope: requiredScope, email: account.email };
+  // Exact token match after normalization (v11): substring matching
+  // previously let e.g. calendar.readonly satisfy auth/calendar.
+  if (requiredScope && !googleScopesGranted(account.scopes, requiredScope)) {
+    return {
+      missingScope: normalizeGoogleScope(requiredScope),
+      email: account.email
+    };
   }
   return account;
 }

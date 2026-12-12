@@ -1,6 +1,54 @@
 # Changelog
 
-## v10.0 — AI API Control Center + mobile dashboard (2026-12-12)
+## v11.0 — Google OAuth repair (2026-12-12)
+
+**981 automated checks** across twelve suites (new: v11-tests, 39 checks).
+**Root cause of "cannot connect Google from the dashboard" found and
+fixed** — plus four more confirmed bugs, each with a regression test.
+
+- **PKCE pair mismatch (FATAL — the login failure).**
+  `startGoogleOAuth` generated TWO PKCE pairs: the verifier persisted in
+  `oauth_states` came from pair #1 while the `code_challenge` sent to
+  Google came from pair #2. Every live token exchange therefore failed
+  with `invalid_grant` — the consent screen worked, the connection never
+  completed. Mocked tests never caught it because the mocked token
+  endpoint accepted any verifier. Fixed: verifier and challenge now come
+  from the SAME pair (`code_challenge_method=S256` declared); regression
+  test derives the challenge from the stored verifier and compares it to
+  the sent one (this test fails against the v8 code).
+- **Callback HTML XSS**: the untrusted `error` query parameter was
+  interpolated into the callback page unescaped. All dynamic values are
+  now escaped at a single point; regression test posts
+  `<script>alert(1)</script>` and asserts the escaped form.
+- **Unsafe substring scope matching**: `account.scopes.includes(...)`
+  let e.g. a granted `calendar.readonly` satisfy a tool requiring
+  `auth/calendar`. Replaced with exact token matching after normalization
+  (alias map + canonical URLs; space/comma separated stored scopes);
+  missing scopes are reported canonically. Regression test asserts the
+  substring trap is closed.
+- **No refresh-race protection**: concurrent calls could fire parallel
+  token refreshes. In-flight refresh is now deduplicated per account.
+  Regression test runs two parallel refreshes and counts token-endpoint
+  calls (exactly one). Refresh responses without a `refresh_token` still
+  never overwrite the stored one (tested).
+- **Structured, secret-free OAuth errors**: stage-based codes
+  (`GOOGLE_OAUTH_INVALID_GRANT`, `GOOGLE_OAUTH_REDIRECT_MISMATCH`,
+  `GOOGLE_OAUTH_CLIENT_CONFIG`, …) with actionable messages and no
+  provider payloads or secrets; connect attempts are audited
+  (`google_connected` / `google_connect_failed`).
+- **Setup precheck**: missing `GOOGLE_OAUTH_CLIENT_SECRET` is now
+  reported BEFORE the consent screen (previously it surfaced as an
+  exchange failure). The OAuth Connections page gained a live setup
+  checklist (client ID, client secret, redirect URI to register, account
+  connected, scopes granted).
+- **Full mocked lifecycle covered end-to-end**: start → consent URL →
+  callback → encrypted D1 persistence → account discovery → dashboard
+  status → token refresh — plus replayed-state rejection, expired-state
+  rejection, and no-token-leak assertions on every response.
+- **Docs**: new `docs/GOOGLE_OAUTH_SETUP.md` (console setup, redirect
+  URI, scope matching, error-code table, troubleshooting).
+
+## v10.0 — AI API Control Center + mobile dashboard (2026-12-12) — AI API Control Center + mobile dashboard (2026-12-12)
 
 **942 automated checks** across eleven suites (new: v10-tests, 55 checks;
 migration 93 → 97). **Mobile-verified** in a real browser at 320/375/390/430/
