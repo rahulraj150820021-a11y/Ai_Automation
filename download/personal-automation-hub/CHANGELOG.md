@@ -1,6 +1,55 @@
 # Changelog
 
-## v9.3 — encryption-key rotation, completed (2026-12-11)
+## v10.0 — AI API Control Center + mobile dashboard (2026-12-12)
+
+**942 automated checks** across eleven suites (new: v10-tests, 55 checks;
+migration 93 → 97). **Mobile-verified** in a real browser at 320/375/390/430/
+768/1280 px: no horizontal overflow, bottom navigation, grouped More sheet,
+44px touch targets, 16px inputs (no iOS zoom), collapsible panels.
+
+- **Fixed a HIGH-severity pre-existing defect**: the served dashboard's inline
+  script has been a SyntaxError since v6 (a `\"` escape inside the backtick
+  template served a bare quote) — the whole dashboard rendered as static,
+  non-interactive HTML. Fixed, and a regression test now parses the served
+  script on every run.
+- **AI Control Center** (dashboard → AI Control Center): 15 tabs — Overview,
+  Providers, API Keys, Model Explorer, Model Config, AI Routing, Task Models,
+  Free Models, Quotas, Usage Analytics, Request Logs, Multi-Model, Provider
+  Health, Playground, Advanced. Every tab is backed by real endpoints; the
+  former AI Routing / Key Manager / Provider Health / Model Manager sections
+  are consolidated into it (no duplicates, no removed functionality).
+- **Routing strategies** (runtime): `free-first` (cost split before priority,
+  implies free preference even with Prefer-free OFF), `lowest-latency`
+  (recorded average, untested keys last), `lowest-cost`, beside the existing
+  `priority-rr` and `strict-priority`. The read-only next-key preview now uses
+  the exact eligibility + ordering of the real claim.
+- **Task model profiles** (new table `ai_task_profiles`, 18 tasks): per-task
+  preferred provider/model, task-scoped free-only, max tokens, temperature —
+  CONSUMED by the real router (bias on first claim, never an override;
+  falls back to normal routing when ineligible; audits every change).
+- **Testing playground** (`POST ai/playground`, operator-only): one capped
+  real call (300 tokens, temperature 0.2, prompt ≤ 2000 chars) through the
+  same gateway — quotas, free-only policy and circuit breakers apply; no
+  tools are executed; latency, tokens, provider, model and cost class
+  reported; usage recorded.
+- **Request logs** (`GET ai/logs`): filterable (provider, model, task,
+  status), paginated, joined key names — tested to never expose envelopes.
+- **Model favorites** (`ai_model_favorites`, audited, UI-only).
+- **Multi-model config** (`ai_multi_model_config`): enable + caps for the
+  compare/consensus research modes, clamped to hard ceilings and consumed at
+  runtime (disabled or <2 models refuses honestly).
+- **Overview aggregate** (`GET ai/overview`): real-record metrics with
+  honestly-null cost ("Not available", never invented).
+- **Mobile overhaul**: bottom navigation (Overview, AI Center, Automations,
+  Tasks, Activity, More), grouped full-section sheet, responsive cards,
+  collapsible `<details>` panels, 320px-safe layout, safe-area insets.
+- **Docs**: 7 new AI docs (`AI_API_CONTROL_CENTER`, `AI_PROVIDER_SETUP`,
+  `AI_ROUTING`, `AI_MODEL_MANAGEMENT`, `AI_QUOTA_MANAGEMENT`, `AI_SECURITY`,
+  `AI_TROUBLESHOOTING`).
+- **Migration** `schema-upgrades-v10.sql` (three CREATE-only tables, fully
+  idempotent; no ALTERs, no data touched).
+
+## v9.3 — encryption-key rotation, completed (2026-12-11) — encryption-key rotation, completed (2026-12-11)
 
 **883 automated checks** across ten suites (new: v9.3-tests, 25 checks).
 

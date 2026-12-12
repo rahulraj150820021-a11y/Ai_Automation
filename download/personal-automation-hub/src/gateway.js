@@ -94,12 +94,54 @@ export async function groqChatWithCredentials(env, messages, options) {
   let sawEligibleCredential = false;
   let lastError = null;
 
+  // v10 task profile (docs/AI_ROUTING.md): a per-task preference that
+  // BIASES routing — preferred provider first, preferred model, and
+  // task-scoped free-only / token / temperature limits. It is never an
+  // override: if the preferred key is ineligible the request continues
+  // with normal routing, and the global strict free-only policy,
+  // quotas and circuit breakers always apply.
+  const profile = options.purpose ? await getTaskProfile(env, options.purpose) : null;
+  const effectiveOptions = { ...options };
+  if (profile) {
+    if (!effectiveOptions.model && profile.model) effectiveOptions.model = profile.model;
+    if (effectiveOptions.maxCompletionTokens === undefined && profile.maxTokens) {
+      effectiveOptions.maxCompletionTokens = profile.maxTokens;
+    }
+    if (effectiveOptions.temperature === undefined && profile.temperature !== null) {
+      effectiveOptions.temperature = profile.temperature;
+    }
+  }
+
   for (let attempt = 0; attempt < 3; attempt++) {
-    const credential = await selectCredential(env, {
-      excludeIds,
-      excludeProviders: rateLimitedProviders
-    });
+    let credential = null;
+    if (attempt === 0 && profile?.providerId &&
+        !rateLimitedProviders.includes(profile.providerId) &&
+        !excludeIds.length) {
+      // First attempt: the task's preferred provider, if it has an
+      // eligible key. Falls through to normal routing when it does not.
+      credential = await selectCredential(env, {
+        excludeIds, excludeProviders: rateLimitedProviders,
+        providerId: profile.providerId
+      });
+    }
+    if (!credential) {
+      credential = await selectCredential(env, {
+        excludeIds,
+        excludeProviders: rateLimitedProviders
+      });
+    }
     if (!credential) break;
+
+    // Task-scoped free-only: a profile may refuse paid providers for
+    // its task even when the global strict policy is off. Paid-class
+    // providers are skipped; nothing is retried against them.
+    if (profile?.freeOnly) {
+      const provider = await getProviderById(env, credential.provider_id).catch(() => null);
+      if (provider && provider.free_tier === "paid") {
+        excludeIds.push(credential.id);
+        continue;
+      }
+    }
     sawEligibleCredential = true;
     excludeIds.push(credential.id);
 
@@ -143,7 +185,7 @@ export async function groqChatWithCredentials(env, messages, options) {
     }
 
     try {
-      const result = await callProviderChat(env, credential, apiKey, messages, options);
+      const result = await callProviderChat(env, credential, apiKey, messages, effectiveOptions);
       await recordCredentialResult(env, credential, { ok: true, latencyMs: result.latencyMs });
       await recordProviderCircuitOutcome(env, credential.provider_id, true);
       await recordAiUsage(env, {
@@ -461,6 +503,42 @@ export function envCacheDelete(env, key) {
 }
 
 // ---------------------------------------------------------------------
+// Task model profiles + routing strategies + control-center queries
+// (v10 — AI API Control Center)
+// ---------------------------------------------------------------------
+
+/** Routing strategies the engine understands (see docs/AI_ROUTING.md). */
+export const ROUTING_STRATEGIES = [
+  "priority-rr",       // priority tiers, round-robin within a tier (default)
+  "strict-priority",   // best key reused until ineligible — never rotated
+  "free-first",        // known-free models before priority tiers
+  "lowest-latency",    // priority tier, then fastest recorded avg latency
+  "lowest-cost"        // free/unknown cost split first, then priority+latency
+];
+
+/** Task keys with per-task model overrides consumed by the router. */
+export const TASK_PROFILE_KEYS = [
+  ["chat", "Normal chat"],
+  ["research", "Research"],
+  ["web_search", "Web search synthesis"],
+  ["summarization", "Summarization"],
+  ["document", "Document analysis"],
+  ["coding", "Coding"],
+  ["code_review", "Code review"],
+  ["planning", "Planning"],
+  ["goal_decomposition", "Goal decomposition"],
+  ["translation", "Translation"],
+  ["classification", "Classification"],
+  ["fact_check", "Fact checking"],
+  ["vision", "Image understanding"],
+  ["transcription", "Voice transcription"],
+  ["tts", "Voice generation"],
+  ["image_gen", "Image generation"],
+  ["data_analysis", "Data analysis"],
+  ["multi_eval", "Multi-model evaluation"]
+];
+
+// ---------------------------------------------------------------------
 // Credential encryption (AES-256-GCM, versioned envelope)
 // ---------------------------------------------------------------------
 //
@@ -629,7 +707,7 @@ export async function getRoutingConfig(env) {
     const config = row
       ? {
           autoRotationEnabled: row.auto_rotation_enabled === 1,
-          strategy: row.strategy === "strict-priority" ? "strict-priority" : "priority-rr",
+          strategy: ROUTING_STRATEGIES.includes(row.strategy) ? row.strategy : "priority-rr",
           // Cost-aware routing (v9.2): free-model preference is ON unless
           // the operator explicitly turned it off (0). Absent/null → ON.
           preferFree: row.prefer_free_models === 0 ? false : true,
@@ -651,7 +729,7 @@ export async function updateRoutingConfig(env, updates) {
     autoRotationEnabled: typeof updates.autoRotationEnabled === "boolean"
       ? updates.autoRotationEnabled
       : current.autoRotationEnabled,
-    strategy: ["priority-rr", "strict-priority"].includes(updates.strategy)
+    strategy: ROUTING_STRATEGIES.includes(updates.strategy)
       ? updates.strategy
       : current.strategy,
     preferFree: typeof updates.preferFree === "boolean"
@@ -688,6 +766,478 @@ export async function updateRoutingConfig(env, updates) {
     dailyHardTokenLimit: next.dailyHardTokenLimit
   });
   return next;
+}
+
+// ---------------------------------------------------------------------
+// Task model profiles (v10) — per-task provider/model preferences that
+// the REAL router consumes. A profile biases selection; it never
+// bypasses the free-only policy, quotas or circuit breakers: if the
+// preferred key is ineligible the request falls back to normal
+// routing (documented in docs/AI_ROUTING.md).
+// ---------------------------------------------------------------------
+
+const TASK_PROFILE_CACHE_MS = 4000;
+
+function normalizeTaskProfileRow(row) {
+  let fallbackModels = [];
+  try {
+    const parsed = JSON.parse(row.fallback_models_json || "[]");
+    if (Array.isArray(parsed)) fallbackModels = parsed.filter(m => typeof m === "string").slice(0, 3);
+  } catch { /* keep [] */ }
+  return {
+    task: row.task,
+    providerId: row.provider_id || null,
+    model: row.model || null,
+    fallbackModels,
+    freeOnly: row.free_only === 1,
+    maxTokens: row.max_tokens ?? null,
+    temperature: row.temperature ?? null,
+    timeoutMs: row.timeout_ms ?? null,
+    updatedAt: row.updated_at
+  };
+}
+
+export async function listTaskProfiles(env) {
+  try {
+    const rows = await env.DB.prepare("SELECT * FROM ai_task_profiles").all();
+    const byTask = new Map((rows.results || []).map(row => [row.task, normalizeTaskProfileRow(row)]));
+    // Every defined task key is returned, filled in with defaults where
+    // unset — the UI never invents a profile that is not stored.
+    return TASK_PROFILE_KEYS.map(([task, label]) => ({
+      label,
+      ...(byTask.get(task) || {
+        task, providerId: null, model: null, fallbackModels: [],
+        freeOnly: false, maxTokens: null, temperature: null, timeoutMs: null, updatedAt: null
+      })
+    }));
+  } catch (error) {
+    logError("taskProfiles.list", error);
+    return TASK_PROFILE_KEYS.map(([task, label]) => ({
+      label, task, providerId: null, model: null, fallbackModels: [],
+      freeOnly: null, maxTokens: null, temperature: null, timeoutMs: null, updatedAt: null
+    }));
+  }
+}
+
+/** Runtime lookup used on every routed request (cached briefly). */
+export async function getTaskProfile(env, task) {
+  if (typeof task !== "string" || !TASK_PROFILE_KEYS.some(([key]) => key === task)) return null;
+  const cached = envCacheGet(env, `ai:taskProfile:${task}`);
+  if (cached !== undefined) return cached;
+  try {
+    const row = await env.DB.prepare(
+      "SELECT * FROM ai_task_profiles WHERE task = ?"
+    ).bind(task).first();
+    const profile = row ? normalizeTaskProfileRow(row) : null;
+    envCacheSet(env, `ai:taskProfile:${task}`, profile, TASK_PROFILE_CACHE_MS);
+    return profile;
+  } catch {
+    return null;
+  }
+}
+
+export async function setTaskProfile(env, task, input, actor) {
+  if (!TASK_PROFILE_KEYS.some(([key]) => key === task)) {
+    return { ok: false, error: "Unknown task. Use one of the defined task profiles." };
+  }
+  const providerId = typeof input.providerId === "string" && input.providerId
+    ? input.providerId : null;
+  if (providerId) {
+    const provider = await getProviderById(env, providerId);
+    if (!provider) return { ok: false, error: "Unknown provider." };
+  }
+  const model = typeof input.model === "string" && input.model.trim()
+    ? input.model.trim().slice(0, 120) : null;
+  if (model && !MODEL_NAME_PATTERN.test(model)) {
+    return { ok: false, error: "Invalid model name." };
+  }
+  const fallbackModels = Array.isArray(input.fallbackModels)
+    ? input.fallbackModels.filter(m => typeof m === "string" && m.trim()).map(m => m.trim().slice(0, 120)).slice(0, 3)
+    : [];
+  const maxTokens = Number.isInteger(input.maxTokens) && input.maxTokens >= 0 && input.maxTokens <= 8192
+    ? (input.maxTokens === 0 ? null : input.maxTokens) : null;
+  const temperature = typeof input.temperature === "number" && input.temperature >= 0 && input.temperature <= 2
+    ? input.temperature : null;
+  const timeoutMs = Number.isInteger(input.timeoutMs) && input.timeoutMs >= 1000 && input.timeoutMs <= 120000
+    ? input.timeoutMs : null;
+
+  // "Clear" (all null) deletes the override so routing falls back to
+  // the global strategy — there is no way to store a no-op profile.
+  const empty = !providerId && !model && fallbackModels.length === 0 && !input.freeOnly &&
+    !maxTokens && !temperature && !timeoutMs;
+  if (empty) {
+    await env.DB.prepare("DELETE FROM ai_task_profiles WHERE task = ?").bind(task).run();
+    envCacheDelete(env, `ai:taskProfile:${task}`);
+    await credentialAudit(env, actor, "task_profile_cleared", null, null, { task });
+    return { ok: true, cleared: true };
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO ai_task_profiles
+       (task, provider_id, model, fallback_models_json, free_only, max_tokens,
+        temperature, timeout_ms, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(task) DO UPDATE SET
+       provider_id = excluded.provider_id, model = excluded.model,
+       fallback_models_json = excluded.fallback_models_json,
+       free_only = excluded.free_only, max_tokens = excluded.max_tokens,
+       temperature = excluded.temperature, timeout_ms = excluded.timeout_ms,
+       updated_at = excluded.updated_at`
+  ).bind(
+    task, providerId, model, JSON.stringify(fallbackModels),
+    input.freeOnly === true ? 1 : 0, maxTokens, temperature, timeoutMs, nowIso()
+  ).run();
+  envCacheDelete(env, `ai:taskProfile:${task}`);
+  await credentialAudit(env, actor, "task_profile_set", null, providerId, {
+    task, model, fallbackModels, freeOnly: input.freeOnly === true, maxTokens
+  });
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------
+// Model favorites (v10) — quick-access pinning in the Model Explorer.
+// Favorites never influence routing; they are a UI affordance only.
+// ---------------------------------------------------------------------
+
+export async function listModelFavorites(env) {
+  try {
+    const rows = await env.DB.prepare(
+      "SELECT provider_id, model FROM ai_model_favorites ORDER BY provider_id, model LIMIT 200"
+    ).all();
+    return (rows.results || []).map(row => ({ providerId: row.provider_id, model: row.model }));
+  } catch (error) {
+    logError("favorites.list", error);
+    return [];
+  }
+}
+
+export async function toggleModelFavorite(env, providerId, model, actor) {
+  if (typeof providerId !== "string" || typeof model !== "string" || !model || model.length > 120) {
+    return { ok: false, error: "providerId and model are required." };
+  }
+  try {
+    const existing = await env.DB.prepare(
+      "SELECT 1 AS present FROM ai_model_favorites WHERE provider_id = ? AND model = ?"
+    ).bind(providerId, model).first();
+    if (existing) {
+      await env.DB.prepare(
+        "DELETE FROM ai_model_favorites WHERE provider_id = ? AND model = ?"
+      ).bind(providerId, model).run();
+      await credentialAudit(env, actor, "model_unfavorited", null, providerId, { model });
+      return { ok: true, favorite: false };
+    }
+    await env.DB.prepare(
+      "INSERT INTO ai_model_favorites (provider_id, model) VALUES (?, ?)"
+    ).bind(providerId, model).run();
+    await credentialAudit(env, actor, "model_favorited", null, providerId, { model });
+    return { ok: true, favorite: true };
+  } catch (error) {
+    logError("favorites.toggle", error);
+    return { ok: false, error: "The favorite could not be saved." };
+  }
+}
+
+// ---------------------------------------------------------------------
+// Testing playground (v10) — one real, capped model call through the
+// SAME gateway as every other request: quotas, free-only policy,
+// circuit breakers and usage recording all apply. No tools are
+// executed, the prompt is capped, and the response reports exactly what
+// happened (latency, tokens, provider, model, cost class).
+// ---------------------------------------------------------------------
+
+export async function playgroundRun(env, { providerId = null, model = null, prompt = "" } = {}) {
+  const trimmed = String(prompt || "").slice(0, 2000).trim();
+  if (!trimmed) return { ok: false, error: "A prompt is required (max 2000 characters)." };
+
+  const freeOnly = isFreeOnlyStrict(env);
+  const credential = await selectCredential(env, { providerId });
+  if (!credential) {
+    return {
+      ok: false,
+      error: freeOnly
+        ? "No eligible credential is available right now (strict free-only policy active: paid providers are excluded)."
+        : "No eligible credential is available right now. Add or enable a key first."
+    };
+  }
+
+  const provider = await getProviderById(env, credential.provider_id).catch(() => null);
+  const costClass = provider?.free_tier === "free" ? "free" : "unknown";
+  let apiKey;
+  try {
+    apiKey = await decryptSecret(env, credential.encrypted_key);
+  } catch {
+    return { ok: false, error: "The selected key could not be decrypted (encryption misconfigured)." };
+  }
+
+  const messages = [{ role: "user", content: trimmed }];
+  const started = Date.now();
+  try {
+    const result = await callProviderChat(env, credential, apiKey, messages, {
+      purpose: "playground",
+      model: typeof model === "string" && model.trim() ? model.trim().slice(0, 120) : undefined,
+      maxCompletionTokens: 300,
+      temperature: 0.2
+    });
+    const latencyMs = Date.now() - started;
+    await recordCredentialResult(env, credential, { ok: true, latencyMs });
+    await recordAiUsage(env, {
+      purpose: "playground",
+      model: result.model,
+      usage: result.usage,
+      credentialId: credential.id,
+      providerId: credential.provider_id,
+      latencyMs,
+      success: true
+    });
+    return {
+      ok: true,
+      response: String(result.content || "").slice(0, 4000),
+      model: result.model,
+      providerId: credential.provider_id,
+      keyName: credential.name,
+      latencyMs,
+      tokens: result.usage || null,
+      costClass,
+      freeOnlyStrict: freeOnly
+    };
+  } catch (error) {
+    const latencyMs = Date.now() - started;
+    const kind = error.kind || "network";
+    await recordCredentialResult(env, credential, {
+      ok: false, result: kind, latencyMs: null,
+      rateLimitResetAt: error.rateLimitResetAt || null
+    });
+    await recordAiUsage(env, {
+      purpose: "playground",
+      model: model || credential.default_model || "unknown",
+      credentialId: credential.id,
+      providerId: credential.provider_id,
+      latencyMs, success: false, errorKind: kind
+    });
+    return {
+      ok: false,
+      error: `The call failed (${kind}). No tools were executed.`,
+      latencyMs
+    };
+  }
+}
+
+// ---------------------------------------------------------------------
+// Control-center overview + request logs (v10) — every number comes
+// from real records; unavailable metrics are null, never invented.
+// ---------------------------------------------------------------------
+
+export async function getAiOverview(env) {
+  const dayStart = new Date();
+  dayStart.setUTCHours(0, 0, 0, 0);
+  const monthStart = new Date();
+  monthStart.setUTCDate(1);
+  monthStart.setUTCHours(0, 0, 0, 0);
+
+  try {
+    const [providers, keys, models, today, month, failovers, config] = await Promise.all([
+      env.DB.prepare(
+        "SELECT id, status, free_tier, circuit_state, quota_state FROM ai_providers"
+      ).all(),
+      env.DB.prepare(
+        "SELECT status, enabled, rate_limit_reset_at FROM ai_api_credentials"
+      ).all(),
+      env.DB.prepare(
+        `SELECT provider_id, model FROM ai_model_catalog LIMIT 500`
+      ).all(),
+      env.DB.prepare(
+        `SELECT COUNT(*) AS requests,
+                COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
+                COALESCE(SUM(completion_tokens), 0) AS completionTokens,
+                SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END) AS failures,
+                AVG(latency_ms) AS avgLatencyMs
+         FROM ai_usage_events WHERE created_at >= ?`
+      ).bind(dayStart.toISOString()).first(),
+      env.DB.prepare(
+        `SELECT COUNT(*) AS requests,
+                COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
+                COALESCE(SUM(completion_tokens), 0) AS completionTokens,
+                SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END) AS failures
+         FROM ai_usage_events WHERE created_at >= ?`
+      ).bind(monthStart.toISOString()).first(),
+      env.DB.prepare(
+        "SELECT COUNT(*) AS failovers FROM ai_provider_failovers WHERE created_at >= ?"
+      ).bind(dayStart.toISOString()).first(),
+      getRoutingConfig(env)
+    ]);
+
+    const providerRows = providers.results || [];
+    const keyRows = keys.results || [];
+    const modelRows = models.results || [];
+    const now = nowIso();
+    const freeProviders = new Set(
+      providerRows.filter(p => p.free_tier === "free").map(p => p.id)
+    );
+
+    return {
+      providers: {
+        total: providerRows.length,
+        healthy: providerRows.filter(p => p.circuit_state !== "open" && p.quota_state !== "exhausted").length,
+        quotaExhausted: providerRows.filter(p => p.quota_state === "exhausted").length,
+        circuitOpen: providerRows.filter(p => p.circuit_state === "open").length
+      },
+      keys: {
+        total: keyRows.length,
+        valid: keyRows.filter(k => k.status === "valid" && k.enabled === 1).length,
+        invalid: keyRows.filter(k => k.status === "invalid").length,
+        disabled: keyRows.filter(k => k.enabled === 0).length,
+        quarantined: keyRows.filter(k => k.status === "quarantined").length,
+        untested: keyRows.filter(k => k.status === "untested").length,
+        rateLimitedNow: keyRows.filter(k => k.rate_limit_reset_at && k.rate_limit_reset_at > now).length
+      },
+      models: {
+        total: modelRows.length,
+        freeKnown: modelRows.filter(m => freeProviders.has(m.provider_id) || m.model.includes(":free")).length,
+        unknownCost: modelRows.filter(m => !freeProviders.has(m.provider_id) && !m.model.includes(":free")).length
+      },
+      usage: {
+        today: {
+          requests: today?.requests ?? 0,
+          promptTokens: today?.promptTokens ?? 0,
+          completionTokens: today?.completionTokens ?? 0,
+          failures: today?.failures ?? 0,
+          avgLatencyMs: today?.avgLatencyMs ?? null
+        },
+        month: {
+          requests: month?.requests ?? 0,
+          promptTokens: month?.promptTokens ?? 0,
+          completionTokens: month?.completionTokens ?? 0,
+          failures: month?.failures ?? 0
+        }
+      },
+      failoversToday: failovers?.failovers ?? 0,
+      routing: {
+        strategy: config.strategy,
+        autoRotationEnabled: config.autoRotationEnabled,
+        preferFree: config.preferFree,
+        freeOnlyStrict: isFreeOnlyStrict(env),
+        legacySecretActive: Boolean(env.GROQ_API_KEY)
+      },
+      // Cost estimate: honestly null until verified per-model pricing
+      // exists (docs/AI_ROUTING.md "Cost accounting").
+      estimatedCost: null
+    };
+  } catch (error) {
+    logError("aiOverview", error);
+    return null;
+  }
+}
+
+/** Filtered, paginated request log from ai_usage_events (secret-free). */
+export async function getAiRequestLogs(env, { providerId, model, purpose, success, page = 1 } = {}) {
+  const pageNum = Number.isInteger(page) && page > 0 ? Math.min(page, 50) : 1;
+  const where = [];
+  const params = [];
+  if (typeof providerId === "string" && providerId) { where.push("e.provider_id = ?"); params.push(providerId); }
+  if (typeof model === "string" && model) { where.push("e.model LIKE ?"); params.push(`%${model.slice(0, 80)}%`); }
+  if (typeof purpose === "string" && purpose) { where.push("e.purpose = ?"); params.push(purpose.slice(0, 40)); }
+  if (success === true || success === false) { where.push("e.success = ?"); params.push(success ? 1 : 0); }
+  const whereClause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+
+  try {
+    const [rows, total] = await Promise.all([
+      env.DB.prepare(
+        `SELECT e.id, e.created_at, e.purpose, e.provider_id, e.model,
+                e.prompt_tokens, e.completion_tokens, e.total_tokens,
+                e.latency_ms, e.success, e.error_kind, e.credential_id,
+                k.name AS credential_name, k.masked_hint
+         FROM ai_usage_events e
+         LEFT JOIN ai_api_credentials k ON k.id = e.credential_id
+         ${whereClause}
+         ORDER BY e.created_at DESC
+         LIMIT 25 OFFSET ?`
+      ).bind(...params, (pageNum - 1) * 25).all(),
+      env.DB.prepare(
+        `SELECT COUNT(*) AS total FROM ai_usage_events e ${whereClause}`
+      ).bind(...params).first()
+    ]);
+    const count = total?.total ?? 0;
+    return {
+      rows: (rows.results || []).map(row => ({
+        id: row.id,
+        createdAt: row.created_at,
+        purpose: row.purpose,
+        providerId: row.provider_id,
+        model: row.model,
+        promptTokens: row.prompt_tokens,
+        completionTokens: row.completion_tokens,
+        totalTokens: row.total_tokens,
+        latencyMs: row.latency_ms,
+        success: row.success === 1,
+        errorKind: row.error_kind,
+        credentialName: row.credential_name || null,
+        maskedHint: row.masked_hint || null
+      })),
+      total: count,
+      page: pageNum,
+      pages: Math.max(1, Math.ceil(count / 25))
+    };
+  } catch (error) {
+    logError("aiLogs", error);
+    return { rows: [], total: 0, page: 1, pages: 1 };
+  }
+}
+
+// ---------------------------------------------------------------------
+// Multi-model collaboration config (v10) — caps for the multi-model
+// research modes (compare/consensus). The stored values are clamped by
+// the hard per-task ceiling when consumed; the config can only lower
+// the limit, never lift the ceiling.
+// ---------------------------------------------------------------------
+
+export const MULTI_MODEL_HARD_LIMITS = { maxModels: 3, maxRounds: 2, maxTokens: 24000, timeoutMs: 120000 };
+
+export async function getMultiModelConfig(env) {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT * FROM ai_multi_model_config WHERE id = 'global'"
+    ).first();
+    if (!row) {
+      return {
+        enabled: true, maxModels: 2, maxRounds: 1, maxTokens: 12000, timeoutMs: 60000,
+        updatedAt: null, defaults: true
+      };
+    }
+    return {
+      enabled: row.enabled === 1,
+      maxModels: row.max_models, maxRounds: row.max_rounds,
+      maxTokens: row.max_tokens, timeoutMs: row.timeout_ms,
+      updatedAt: row.updated_at, defaults: false
+    };
+  } catch {
+    return { enabled: true, maxModels: 2, maxRounds: 1, maxTokens: 12000, timeoutMs: 60000, updatedAt: null, defaults: true };
+  }
+}
+
+export async function setMultiModelConfig(env, input, actor) {
+  // True clamping: out-of-range values are brought INTO range, not
+  // silently dropped — the config can never exceed the hard ceiling.
+  const clamp = (value, min, max, fallback) =>
+    !Number.isInteger(value) ? fallback : Math.max(min, Math.min(max, value));
+  const current = await getMultiModelConfig(env);
+  const next = {
+    enabled: typeof input.enabled === "boolean" ? input.enabled : current.enabled,
+    maxModels: clamp(input.maxModels, 1, MULTI_MODEL_HARD_LIMITS.maxModels, current.maxModels),
+    maxRounds: clamp(input.maxRounds, 1, MULTI_MODEL_HARD_LIMITS.maxRounds, current.maxRounds),
+    maxTokens: clamp(input.maxTokens, 500, MULTI_MODEL_HARD_LIMITS.maxTokens, current.maxTokens),
+    timeoutMs: clamp(input.timeoutMs, 5000, MULTI_MODEL_HARD_LIMITS.timeoutMs, current.timeoutMs)
+  };
+  await env.DB.prepare(
+    `INSERT INTO ai_multi_model_config
+       (id, enabled, max_models, max_rounds, max_tokens, timeout_ms, updated_at)
+     VALUES ('global', ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       enabled = excluded.enabled, max_models = excluded.max_models,
+       max_rounds = excluded.max_rounds, max_tokens = excluded.max_tokens,
+       timeout_ms = excluded.timeout_ms, updated_at = excluded.updated_at`
+  ).bind(next.enabled ? 1 : 0, next.maxModels, next.maxRounds, next.maxTokens, next.timeoutMs, nowIso()).run();
+  await credentialAudit(env, actor, "multi_model_config_set", null, null, next);
+  return { ok: true, ...next };
 }
 
 // ---------------------------------------------------------------------
@@ -1196,38 +1746,57 @@ export async function testAllEnabledCredentials(env, actor) {
  * Ordering: priority first, then least-recently-used (round-robin
  * within a priority tier), then least-used, then id for determinism.
  */
+/**
+ * Shared ordering for credential selection (v10). Used by the real
+ * claim (selectCredential) AND the read-only preview so the preview
+ * always shows what the router would actually pick.
+ */
+function routingOrderClause(strategy, preferFree, autoRotation) {
+  // The free-first and lowest-cost strategies imply the cost split —
+  // choosing them means free-class keys go first even when the
+  // separate preferFree toggle is OFF (docs/AI_ROUTING.md).
+  const costAware = preferFree || strategy === "free-first" || strategy === "lowest-cost";
+  const costClause = costAware
+    ? `CASE WHEN p.free_tier = 'free' OR c.default_model LIKE '%:free'
+              THEN 0 ELSE 1 END ASC, `
+    : "";
+  const lru = "COALESCE(c.last_used_at, c.created_at) ASC, c.request_count ASC, c.id ASC";
+  const latency = "(c.avg_latency_ms IS NULL) ASC, c.avg_latency_ms ASC, c.id ASC";
+  const rotationLive = strategy !== "strict-priority" && autoRotation;
+  return {
+    "priority-rr": `c.priority ASC, ${costClause}${rotationLive ? lru : "c.id ASC"}`,
+    "strict-priority": `c.priority ASC, ${costClause}c.id ASC`,
+    "free-first": `${costClause}c.priority ASC, ${rotationLive ? lru : "c.id ASC"}`,
+    "lowest-latency": `c.priority ASC, ${costClause}${latency}`,
+    "lowest-cost": `${costClause}c.priority ASC, ${latency}`
+  }[strategy] || `c.priority ASC, ${costClause}${lru}`;
+}
+
 export async function selectCredential(env, { excludeIds = [], excludeProviders = [], providerId = null } = {}) {
   const excludeIdList = excludeIds.filter(id => typeof id === "string");
   const excludeProviderList = excludeProviders.filter(id => typeof id === "string");
 
-  // Rotation switch + strategy: round-robin only when automatic
-  // rotation is ON and the strategy allows it (priority-rr). With
-  // rotation OFF or strict-priority, the best key is reused until it
-  // becomes ineligible — never rotated blindly.
-  let roundRobin = true;
+  // Strategy + free-preference (v10): the five supported strategies map
+  // to different ORDER BY shapes below. Cost-aware routing (v9.2): when
+  // free-model preference is ON, keys whose model is KNOWN free are
+  // tried before cost-unknown keys. A model is known-free only by an
+  // explicit signal — the operator-flagged provider (free_tier =
+  // 'free') or OpenRouter's "<model>:free" naming convention.
+  // Everything else is honestly "unknown cost" and never guessed.
+  let strategy = "priority-rr";
   let preferFree = true;
+  let autoRotation = true;
   try {
     const config = await getRoutingConfig(env);
-    roundRobin = config.autoRotationEnabled && config.strategy === "priority-rr";
+    strategy = ROUTING_STRATEGIES.includes(config.strategy) ? config.strategy : "priority-rr";
     preferFree = config.preferFree !== false;
+    autoRotation = config.autoRotationEnabled !== false;
   } catch {
-    roundRobin = true;
+    strategy = "priority-rr";
   }
 
-  const tiebreak = roundRobin
-    ? "COALESCE(c.last_used_at, c.created_at) ASC, c.request_count ASC, c.id ASC"
-    : "c.id ASC";
-
-  // Cost-aware routing (v9.2): when free-model preference is ON, keys
-  // whose model is KNOWN free are tried before cost-unknown keys of the
-  // same priority. A model is known-free only by an explicit signal —
-  // the operator-flagged provider (free_tier = 'free') or OpenRouter's
-  // "<model>:free" naming convention. Everything else is honestly
-  // "unknown cost" and never guessed as free.
-  const costClause = preferFree
-    ? `CASE WHEN p.free_tier = 'free' OR c.default_model LIKE '%:free'
-              THEN 0 ELSE 1 END ASC, `
-    : "";
+  // Shared with the read-only preview so both always agree.
+  const ordering = routingOrderClause(strategy, preferFree, autoRotation);
 
   // Free-only policy: in strict mode, paid providers never serve a
   // request. Circuit breakers: a provider that failed repeatedly is
@@ -1253,8 +1822,7 @@ export async function selectCredential(env, { excludeIds = [], excludeProviders 
            AND c.provider_id NOT IN (${excludeProviderList.map(() => "?").join(",") || "''"})
            ${excludeIdList.length ? `AND c.id NOT IN (${excludeIdList.map(() => "?").join(",")})` : ""}
            ${providerId ? "AND c.provider_id = ?" : ""}
-         ORDER BY c.priority ASC,
-                  ${costClause}${tiebreak}
+         ORDER BY ${ordering}
          LIMIT 1
        )
        RETURNING *`
@@ -1274,16 +1842,31 @@ export async function selectCredential(env, { excludeIds = [], excludeProviders 
 
 /** Read-only preview of the next eligible key (no claim). */
 export async function previewNextCredential(env) {
+  // v10: the preview mirrors the REAL router — same eligibility
+  // (free-only strict, circuit breakers, quotas, rate-limit cooldown)
+  // and the same strategy ordering — so "next eligible key" is what
+  // the router would actually claim next, never a simplified guess.
   try {
+    const config = await getRoutingConfig(env);
+    const strategy = ROUTING_STRATEGIES.includes(config.strategy) ? config.strategy : "priority-rr";
+    const ordering = routingOrderClause(
+      strategy, config.preferFree !== false, config.autoRotationEnabled !== false);
+    const freeOnlyClause = isFreeOnlyStrict(env)
+      ? "AND (p.free_tier IS NULL OR p.free_tier != 'paid')" : "";
+    const circuitCutoff = new Date(Date.now() - CIRCUIT_BREAKER.COOLDOWN_MS).toISOString();
     return await env.DB.prepare(
-      `SELECT id, name, provider_id, masked_hint, priority, status
-       FROM ai_api_credentials
-       WHERE enabled = 1 AND status IN ('valid', 'untested')
-         AND (rate_limit_reset_at IS NULL OR rate_limit_reset_at <= ?)
-       ORDER BY priority ASC, COALESCE(last_used_at, created_at) ASC,
-                request_count ASC, id ASC
+      `SELECT c.id, c.name, c.provider_id, c.masked_hint, c.priority, c.status
+       FROM ai_api_credentials c
+       JOIN ai_providers p ON p.id = c.provider_id
+       WHERE c.enabled = 1 AND c.status IN ('valid', 'untested')
+         AND (c.rate_limit_reset_at IS NULL OR c.rate_limit_reset_at <= ?)
+         ${freeOnlyClause}
+         AND (p.circuit_state IS NULL OR p.circuit_state != 'open'
+              OR p.circuit_opened_at IS NULL OR p.circuit_opened_at <= ?)
+         AND (p.quota_state IS NULL OR p.quota_state != 'exhausted')
+       ORDER BY ${ordering}
        LIMIT 1`
-    ).bind(nowIso()).first();
+    ).bind(nowIso(), circuitCutoff).first();
   } catch {
     return null;
   }

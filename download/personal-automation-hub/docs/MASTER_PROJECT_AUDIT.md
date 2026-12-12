@@ -1,7 +1,7 @@
 # Master Project Audit — Personal Automation Hub
 
 **Date:** 2026-12-11 · **Commit:** v9.2 (feature branch, based on `3563cec`) · **Auditor:** principal-architect session
-**Codebase:** `worker.js` + 16 modules in `src/` (~19,900 lines) · **Tests:** 10 suites, 883/883 green
+**Codebase:** `worker.js` + 16 modules in `src/` (~20,800 lines) · **Tests:** 11 suites, 942/942 green
 
 **Method.** Every checklist item below was traced to its implementation location, its backend
 and frontend status, and its test evidence by direct inspection of the code and by the battery
@@ -18,7 +18,7 @@ run in this session:
 | `local-tests/v9-tests.mjs` | 35 |
 | `local-tests/v9.2-tests.mjs` | 84 |
 | `local-tests/migration-tests.mjs` | 93 |
-| **Total** | **883 passed, 0 failed** |
+| **Total** | **942 passed, 0 failed** |
 
 **Verdicts.** `COMPLETE` — implemented with local test evidence. `PARTIAL` — implemented, a
 named sub-aspect missing. `BLOCKED` — implemented and locally tested, live verification
@@ -257,13 +257,16 @@ filling were each implemented with dedicated tests in this session).
 
 ## Key findings
 
-1. **One high-severity latent defect found and fixed (v9.3).** `decryptSecretWithKey`
+1. **Two high-severity latent defects found and fixed (v9.3 + v10).** `decryptSecretWithKey`
    ignored its key argument, so the documented encryption-key rotation
    (`AI_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS`) was dead code — rotating the secret
    would have made every stored API key unreadable. Fixed with a regression test
    plus the missing re-encryption migration (`reencryptAllCredentials`,
-   `/rotate_keys`, dashboard `ai/keys/reencrypt`). The battery is 883/883 green
-   on the v9.3 branch (10 suites, up from 768 across 8 at v9.1).
+   `/rotate_keys`, dashboard `ai/keys/reencrypt`). v10 then found the served
+   dashboard script had been a SyntaxError since v6 (template-escaping bug —
+   the dashboard was non-interactive HTML); fixed with a served-script
+   regression test, browser-verified at six widths. The battery is 942/942
+   green on the v10 branch (11 suites, up from 768 across 8 at v9.1).
 2. **The single blocker to 100% is deployment credentials.** All 5 BLOCKED items and the 3
    remaining PARTIAL items (deployment/rollback live exercises, remote migration apply)
    resolve by deploying v9.2 and running `scripts/live-verify.mjs` — no further code changes

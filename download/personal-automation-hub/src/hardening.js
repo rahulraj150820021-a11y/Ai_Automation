@@ -7,7 +7,7 @@
 import { safeJsonParse } from "./automation.js";
 import { LIMITS, fetchWithTimeout, generateId, logError, logInfo, nowIso } from "./core.js";
 import { decodeXmlEntities } from "./files-engine.js";
-import { envCacheDelete, groqChat, isOperator, raiseAlert, recordSecurityEvent, recordSystemEvent, resolveGroqModel } from "./gateway.js";
+import { envCacheDelete, getMultiModelConfig, groqChat, isOperator, raiseAlert, recordSecurityEvent, recordSystemEvent, resolveGroqModel } from "./gateway.js";
 import { fetchTavily } from "./research.js";
 import { sendChannelMessage, telegramSendPhoto } from "./telegram.js";
 
@@ -671,7 +671,20 @@ export async function multiModelResearch(env, identity, topic, mode, sources, pr
     };
   }
 
-  const analysts = mode === "consensus" ? distinct.slice(0, 3) : distinct.slice(0, 2);
+  // v10: the control-center multi-model config caps how many models
+  // collaborate. The stored config can only LOWER the limit — the hard
+  // per-task ceiling (LIMITS.AGENT_MAX_MODEL_CALLS) always applies on
+  // top, so the dashboard can never raise it past the safe maximum.
+  const mmConfig = await getMultiModelConfig(env);
+  if (!mmConfig.enabled) {
+    return { ok: false, message: "Multi-model research is currently disabled in the AI Control Center (Advanced Settings). Use fast mode." };
+  }
+  const modeCeiling = mode === "consensus" ? 3 : 2;
+  const allowed = Math.min(mmConfig.maxModels, modeCeiling, LIMITS.AGENT_MAX_MODEL_CALLS);
+  if (allowed < 2) {
+    return { ok: false, message: "Multi-model research is configured for fewer than 2 models. Raise max models in the AI Control Center (Multi-Model tab) or use fast mode." };
+  }
+  const analysts = distinct.slice(0, allowed);
   const totalCalls = analysts.length + (mode === "consensus" ? 1 : 0);
   if (totalCalls > LIMITS.AGENT_MAX_MODEL_CALLS) {
     return { ok: false, message: `This mode needs ${totalCalls} model calls, above the per-task budget of ${LIMITS.AGENT_MAX_MODEL_CALLS}. Use fast mode or raise the budget in settings.` };

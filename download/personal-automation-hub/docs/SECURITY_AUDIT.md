@@ -81,6 +81,21 @@ All checks below are enforced in code and covered by named test suites (768/768 
 run `node scripts/live-verify.mjs` — 11 areas including the events endpoint's
 fail-closed behaviour and dashboard API auth enforcement over the real internet.
 
+## v10 additions (AI Control Center)
+
+- **Operator + CSRF on every new mutation**: task profiles, favorites,
+  playground, multi-model config, provider add, key update, quota updates —
+  same gate as the existing key endpoints (tested: non-operator 403).
+- **Served-script integrity**: the v6 template-escaping bug that shipped a
+  SyntaxError in the dashboard's inline JS (dead, non-interactive UI) is
+  fixed, and a regression test now parses the exact served script on every
+  run — a whole class of silent frontend breakage is now caught.
+- **Playground safety**: one capped real call through the same gateway and
+  eligibility checks as production (strict free-only, quotas, circuit
+  breakers); no tools execute; secrets never returned (masked hints only).
+- **Request logs leak guard**: the log API is tested to contain no
+  credential envelope or plaintext key material.
+
 ## v9.3 additions (encryption-key rotation, completed)
 
 - **Fixed (HIGH, latent):** `decryptSecretWithKey` ignored its `encryptionKey`

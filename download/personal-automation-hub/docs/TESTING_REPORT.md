@@ -1,6 +1,6 @@
 # Testing Report — v9.2
 
-**v9.3 branch (from `main` @ `6db215f`) · Date 2026-12-11 · Result: 883 passed, 0 failed, 0 skipped.**
+**v10 branch (from `main` @ `801ef00`) · Date 2026-12-12 · Result: 942 passed, 0 failed, 0 skipped.**
 
 | Suite | Checks | Covers |
 |---|---|---|
@@ -23,7 +23,7 @@
 ## Test categories (master-prompt §29 mapping)
 
 - Unit, integration-with-mocks, API-contract (dashboard routes), database, queue,
-  scheduler, security, and regression categories are all covered across the 10 suites.
+  scheduler, security, and regression categories are all covered across the 11 suites.
 - v9.2 additions: every new feature (native adapters, cost routing, fact-check, event
   triggers, browser actions) has its own regression section in `v9.2-tests.mjs`, and the
   full battery re-run proves zero regressions in the eight existing suites.

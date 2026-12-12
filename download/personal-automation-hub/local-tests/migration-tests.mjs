@@ -24,6 +24,7 @@ const MIGRATION_V7 = readFileSync(join(HERE, "..", "schema-upgrades-v7.sql"), "u
 const MIGRATION_V8 = readFileSync(join(HERE, "..", "schema-upgrades-v8.sql"), "utf8");
 const MIGRATION_V9 = readFileSync(join(HERE, "..", "schema-upgrades-v9.sql"), "utf8");
 const MIGRATION_V9_2 = readFileSync(join(HERE, "..", "schema-upgrades-v9.2.sql"), "utf8");
+const MIGRATION_V10 = readFileSync(join(HERE, "..", "schema-upgrades-v10.sql"), "utf8");
 
 let passed = 0;
 let failed = 0;
@@ -783,6 +784,42 @@ check(
 if (v92RerunError && !/duplicate column/i.test(String(v92RerunError?.message))) {
   throw v92RerunError;
 }
+
+// ---------------------------------------------------------------------
+console.log("\n=== Migration: v10 control center ===");
+
+let v10Error = null;
+try {
+  db.exec(MIGRATION_V10);
+} catch (error) {
+  v10Error = error;
+}
+check("v10 applies cleanly (three new tables, no ALTERs)", v10Error === null, String(v10Error?.message));
+if (v10Error) throw v10Error;
+
+const [v10Tables, v10Columns] = await Promise.all([
+  db.prepare(
+    "SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('ai_task_profiles','ai_model_favorites','ai_multi_model_config')"
+  ).first(),
+  db.prepare("PRAGMA table_info(ai_task_profiles)").all()
+]);
+check("ai_task_profiles, ai_model_favorites, ai_multi_model_config created", v10Tables?.c === 3);
+const columnNames = (v10Columns.results || []).map(row => row.name);
+check(
+  "ai_task_profiles has the full profile contract",
+  ["task", "provider_id", "model", "fallback_models_json", "free_only", "max_tokens", "temperature", "timeout_ms", "updated_at"]
+    .every(name => columnNames.includes(name)),
+  columnNames.join(",")
+);
+
+// v10 is CREATE-only: re-running must be a clean no-op.
+let v10RerunError = null;
+try {
+  db.exec(MIGRATION_V10);
+} catch (error) {
+  v10RerunError = error;
+}
+check("v10 re-run is a clean no-op (fully idempotent)", v10RerunError === null, String(v10RerunError?.message));
 
 console.log("\n=== Migration: re-run behavior ===");
 

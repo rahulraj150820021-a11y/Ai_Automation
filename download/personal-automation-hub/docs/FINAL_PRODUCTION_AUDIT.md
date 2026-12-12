@@ -1,6 +1,6 @@
 # Final Production Audit — v9.2
 
-**v9.3 branch (from `main` @ `6db215f`) · 883/883 checks green (10 suites) · Date 2026-12-11.**
+**v10 branch (from `main` @ `801ef00`) · 942/942 checks green (11 suites) · Date 2026-12-12.**
 Evidence per item: `docs/MASTER_PROJECT_AUDIT.md` (146-item traceability matrix),
 `docs/TESTING_REPORT.md` (suite coverage), `docs/SECURITY_AUDIT.md`.
 
@@ -65,7 +65,7 @@ remaining step and needs only deployment credentials.
 ## Separation of verification levels (master-prompt §33)
 
 - **Implemented:** all 25 phases (above).
-- **Locally tested:** everything — 883/883 across 10 suites.
+- **Locally tested:** everything — 942/942 across 11 suites; the mobile dashboard additionally verified in a real browser (320→1280 px, no overflow, no console errors).
 - **Mock tested:** external integrations, Telegram, providers (incl. native adapters),
   Google OAuth, the renderer service.
 - **Staging verified:** n/a (single-environment personal project).

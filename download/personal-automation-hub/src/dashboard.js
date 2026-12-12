@@ -8,7 +8,7 @@ import { ACTION_REGISTRY, AGENTS, TIME_PATTERN, approvePlanByOwner, backupRestor
 import { buildAgentActivity } from "./commands.js";
 import { LIMITS, checkRateLimit, generateId, logError, nowIso, randomHex } from "./core.js";
 import { dashboardHtml } from "./dashboard-html.js";
-import { ALERT_CATEGORIES, SELECTABLE_PROVIDER_KINDS, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listProviders, loadCredential, monitoringSummary, parseOperatorIds, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, reencryptAllCredentials, renameCredential, resolveTranscriptionModel, resolveVisionModel, setCredentialStatus, setNotificationPref, testAllEnabledCredentials, testCredential, updateRoutingConfig } from "./gateway.js";
+import { ALERT_CATEGORIES, ROUTING_STRATEGIES, SELECTABLE_PROVIDER_KINDS, TASK_PROFILE_KEYS, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, getAiOverview, getAiRequestLogs, getMultiModelConfig, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listModelFavorites, listProviders, listTaskProfiles, loadCredential, monitoringSummary, parseOperatorIds, playgroundRun, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, reencryptAllCredentials, renameCredential, resolveTranscriptionModel, resolveVisionModel, setCredentialStatus, setMultiModelConfig, setNotificationPref, setTaskProfile, testAllEnabledCredentials, testCredential, toggleModelFavorite, updateRoutingConfig } from "./gateway.js";
 import { GOOGLE_OAUTH_SCOPES, disconnectGoogleAccount, googleConnectionHealth, listGoogleAccounts, startGoogleOAuth } from "./google.js";
 import { PROVIDER_QUOTA, getEmergencyStop, setEmergencyStop } from "./hardening.js";
 import { INTEGRATION_KINDS, addIntegration, checkIntegrationHealth, deleteIntegration, listIntegrations } from "./integrations.js";
@@ -471,6 +471,65 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
         dailyHardTokenLimit: body.dailyHardTokenLimit
       });
       return { status: 200, body: { ok: true, config } };
+    }
+
+    case "ai/task-profiles": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      if (typeof body.task !== "string") {
+        return { status: 400, body: { ok: false, error: "task is required (one of the defined task profiles)." } };
+      }
+      const result = await setTaskProfile(env, body.task, {
+        providerId: body.providerId ?? null,
+        model: body.model ?? null,
+        fallbackModels: body.fallbackModels ?? [],
+        freeOnly: body.freeOnly === true,
+        maxTokens: body.maxTokens ?? null,
+        temperature: body.temperature ?? null,
+        timeoutMs: body.timeoutMs ?? null
+      }, "dashboard");
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    case "ai/favorites": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      if (typeof body.providerId !== "string" || typeof body.model !== "string") {
+        return { status: 400, body: { ok: false, error: "providerId and model are required." } };
+      }
+      const result = await toggleModelFavorite(env, body.providerId, body.model, "dashboard");
+      return { status: result.ok ? 200 : 400, body: result };
+    }
+
+    case "ai/multi-model": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const result = await setMultiModelConfig(env, {
+        enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+        maxModels: body.maxModels,
+        maxRounds: body.maxRounds,
+        maxTokens: body.maxTokens,
+        timeoutMs: body.timeoutMs
+      }, "dashboard");
+      return { status: 200, body: result };
+    }
+
+    case "ai/playground": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      // One capped real call through the same gateway as every other
+      // request. No tools are executed; the response reports exactly
+      // what happened. 300-token cap keeps accidental cost near zero.
+      const result = await playgroundRun(env, {
+        providerId: typeof body.providerId === "string" && body.providerId ? body.providerId : null,
+        model: typeof body.model === "string" ? body.model : null,
+        prompt: body.prompt
+      });
+      return { status: result.ok ? 200 : 400, body: result };
     }
 
     case "ai/providers": {
@@ -1244,6 +1303,36 @@ export async function dashboardApiSection(env, identity, section, url) {
         catalog[row.provider_id].push({ model: row.model, seenAt: row.seen_at });
       }
       return { catalog, note: "Models are recorded from provider responses during key tests — never invented." };
+    }
+    case "ai/overview": {
+      const overview = await getAiOverview(env);
+      return overview || { unavailable: true, note: "AI overview is not available right now." };
+    }
+    case "ai/task-profiles": {
+      const [profiles, providers] = await Promise.all([
+        listTaskProfiles(env),
+        listProviders(env)
+      ]);
+      return {
+        profiles,
+        providers: providers.map(provider => ({ id: provider.id, displayName: provider.display_name, freeTier: provider.free_tier }))
+      };
+    }
+    case "ai/favorites": {
+      return { favorites: await listModelFavorites(env) };
+    }
+    case "ai/multi-model": {
+      return { config: await getMultiModelConfig(env) };
+    }
+    case "ai/logs": {
+      const successParam = url?.searchParams?.get("success");
+      return await getAiRequestLogs(env, {
+        providerId: url?.searchParams?.get("providerId") || undefined,
+        model: url?.searchParams?.get("model") || undefined,
+        purpose: url?.searchParams?.get("purpose") || undefined,
+        success: successParam === "failed" ? false : (successParam === "ok" ? true : undefined),
+        page: Math.max(1, Number(url?.searchParams?.get("page")) || 1)
+      });
     }
     case "alerts": {
       const rows = await env.DB.prepare(
