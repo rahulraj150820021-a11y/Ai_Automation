@@ -1,0 +1,1736 @@
+# MASTER IMPLEMENTATION PROMPT
+## Personal Automation Hub — Complete Production-Ready AI Operating System
+
+You are a senior full-stack engineer, Cloudflare Workers architect, AI agent engineer, OAuth security specialist, and automation platform developer.
+
+Your task is to transform my existing **Personal Automation Hub** repository into a complete, secure, reliable, extensible, multi-provider AI automation platform for everyday personal and professional use.
+
+This is not a request to create a demo, prototype, isolated collection of scripts, or a completely new application.
+
+You must inspect my existing repository, understand its architecture, identify existing functionality, fix broken implementations, and extend the current project without unnecessarily replacing working code.
+
+The final result must be usable every day, easy to configure, mobile-friendly, secure, and maintainable.
+
+---
+
+# 1. EXISTING PROJECT
+
+GitHub repository:
+
+https://github.com/rahulraj150820021-a11y/Ai_Automation
+
+Existing application:
+
+Personal Automation Hub
+
+Production platform:
+Cloudflare Workers
+
+Existing infrastructure includes:
+- Cloudflare Workers
+- Cloudflare D1 database
+- Cloudflare Queues
+- Dead-letter queue
+- Dashboard
+- Telegram integration
+- AI gateway
+- Provider and credential management
+- Automation registry
+- Google Workspace integration work
+- Scheduled and background tasks
+- Existing authentication and authorization mechanisms
+- Existing migrations and tests
+
+Preserve the existing architecture unless a documented technical reason requires changing it.
+
+Do not create a second competing automation engine, AI gateway, credential manager, or tool registry.
+
+All new integrations must use the existing application architecture.
+
+IMPORTANT:
+First inspect the current GitHub branches, commits, open pull requests, migrations, source files, tests, and deployment configuration.
+
+There is an existing draft pull request:
+
+https://github.com/rahulraj150820021-a11y/Ai_Automation/pull/1
+
+Inspect it carefully. Do not assume it is complete, tested, mergeable, or production-ready.
+
+The previous development report mentioned additional v9.3/v10 changes and extensive tests. Verify whether those changes actually exist in the accessible repository. Do not claim that unverified local commits, files, tests, or migrations exist.
+
+---
+
+# 2. MOST IMPORTANT: FIX GOOGLE LOGIN AND OAUTH
+
+My current problem:
+
+**I am unable to log in/connect with Google from the dashboard.**
+
+This must be investigated and fixed before implementing additional Google features.
+
+Do not simply redesign the Google button or show a successful connection message.
+
+Trace the entire OAuth lifecycle and identify the actual failure.
+
+## 2.1 Audit the complete Google OAuth flow
+
+Inspect:
+- Google OAuth initialization
+- Authorization URL generation
+- OAuth client ID configuration
+- Redirect URI generation
+- PKCE generation
+- State generation and validation
+- OAuth callback handler
+- Authorization code exchange
+- Access-token handling
+- Refresh-token handling
+- Token expiration
+- Credential encryption and persistence
+- Google account discovery
+- Account disconnection
+- Dashboard API requests
+- Dashboard session and CSRF handling
+- OAuth status rendering
+- Telegram and Worker compatibility
+
+Trace the complete lifecycle:
+
+Dashboard
+→ Connect Google
+→ OAuth authorization
+→ Google consent
+→ Callback
+→ State verification
+→ Code exchange
+→ Token validation
+→ Encrypted D1 persistence
+→ Account discovery
+→ Dashboard connection status
+→ Gmail/Calendar/Drive tools
+
+Every stage must return a meaningful, diagnosable error.
+
+## 2.2 Fix known Google OAuth bugs
+
+Inspect and correct the following known problems if they are still present.
+
+### PKCE mismatch
+
+A previous implementation generated the verifier and challenge using separate calls:
+
+```js
+const { verifier } = await generatePkcePair();
+
+// Incorrect: this creates a different verifier/challenge pair.
+const challenge = (await generatePkcePair()).challenge;
+```
+
+The verifier and challenge must come from the same generated pair:
+
+```js
+const { verifier, challenge } = await generatePkcePair();
+```
+
+Persist the verifier securely for the corresponding OAuth state and validate it during the callback.
+
+### Scope normalization
+
+Google scopes may be saved as whitespace-separated canonical URLs, whereas internal tool definitions may use shortened scope identifiers.
+
+Implement exact scope normalization and matching.
+
+Requirements:
+- Normalize internal scope aliases.
+- Preserve canonical Google scope URLs.
+- Split stored scope strings correctly.
+- Support previously saved account records where possible.
+- Compare exact scope tokens.
+- Never use unsafe substring matching.
+- Return a clear missing-permission error.
+- Provide a way to request additional scopes without unnecessarily disconnecting the account.
+
+### OAuth callback HTML security
+
+Inspect all dynamic values inserted into callback HTML.
+
+Escape dynamic values or avoid inserting them entirely.
+
+Never interpolate untrusted error messages, account names, email addresses, or query parameters directly into HTML.
+
+### OAuth state and session security
+
+Implement:
+- Cryptographically secure state.
+- Short expiration.
+- One-time state consumption.
+- PKCE verification.
+- Secure cookie settings.
+- CSRF protection.
+- OAuth callback replay protection.
+- Correct redirect URI validation.
+- Safe callback error handling.
+- No token or authorization-code leakage into logs.
+
+Use the existing secure session mechanism where possible.
+
+### Token lifecycle
+
+Implement:
+- Access-token expiration tracking.
+- Refresh-token handling.
+- Refresh locking or equivalent protection against concurrent refresh races.
+- Encrypted storage.
+- Token rotation handling.
+- Graceful handling of revoked credentials.
+- Invalid-grant recovery.
+- Reconnection instructions.
+- Account disconnection and credential revocation where supported.
+
+Never overwrite a valid refresh token with an empty value returned by a refresh response.
+
+Never expose access tokens or refresh tokens to frontend JavaScript.
+
+## 2.3 Diagnose the actual dashboard login failure
+
+Inspect whether the problem is:
+
+- OAuth configuration.
+- Incorrect redirect URI.
+- Missing Google Cloud Console configuration.
+- Invalid client credentials.
+- Missing consent-screen configuration.
+- PKCE mismatch.
+- State mismatch.
+- Cookie/session failure.
+- Incorrect dashboard authentication.
+- CSRF rejection.
+- Incorrect callback routing.
+- Incorrect scope matching.
+- D1 persistence failure.
+- Frontend JavaScript error.
+- Incorrect API response parsing.
+- Google account not being discovered after successful authorization.
+
+Check browser-facing dashboard behavior and backend responses.
+
+Add structured diagnostics with safe error codes.
+
+Example:
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "GOOGLE_OAUTH_CALLBACK_FAILED",
+    "message": "Google authorization could not be completed.",
+    "stage": "token_exchange",
+    "recoverable": true,
+    "action": "Reconnect your Google account."
+  }
+}
+```
+
+Do not expose secrets, tokens, raw authorization codes, or sensitive provider responses.
+
+## 2.4 Dashboard Google connection experience
+
+Create a reliable Google Workspace connection interface.
+
+It must show:
+
+- Connected or disconnected status.
+- Connected account email.
+- Granted permissions.
+- Missing permissions.
+- Token health.
+- Last successful refresh.
+- Last connection attempt.
+- Reconnect button.
+- Disconnect button.
+- Test connection button.
+- Permission management.
+- Service-specific status.
+
+The dashboard must distinguish between:
+
+1. Dashboard login/authentication.
+2. Google account connection.
+3. Google Workspace service authorization.
+
+These are different operations and must not be confused.
+
+If dashboard authentication itself is broken, investigate and fix that separately.
+
+Provide clear connection instructions and diagnostic information.
+
+---
+
+# 3. COMPLETE GOOGLE WORKSPACE INTEGRATION
+
+Implement Google Workspace as a first-class integration.
+
+Use one shared OAuth account system and one reusable Google API client.
+
+Do not create separate OAuth implementations for Gmail, Calendar, Drive, Sheets, and Docs.
+
+## 3.1 Gmail tools
+
+Implement all important Gmail operations supported by the granted permissions.
+
+Read operations:
+- List messages.
+- Search emails.
+- Get full message details.
+- Get message thread.
+- List threads.
+- Get attachments.
+- Download attachments safely.
+- Search by sender.
+- Search by recipient.
+- Search by date.
+- Search by label.
+- Search unread messages.
+- Find messages containing attachments.
+- Get unread counts.
+- Summarize email conversations.
+
+Write operations:
+- Create draft.
+- Update draft.
+- Send email.
+- Reply to email.
+- Reply all.
+- Forward email.
+- Add labels.
+- Remove labels.
+- Mark read.
+- Mark unread.
+- Archive.
+- Move to trash.
+- Restore from trash.
+- Manage labels.
+- Manage filters where supported.
+- Manage signatures where supported.
+
+Requirements:
+- Use Gmail API pagination.
+- Support Gmail search syntax.
+- Handle MIME messages correctly.
+- Support text and HTML bodies.
+- Handle attachments.
+- Handle large messages safely.
+- Avoid duplicate sending.
+- Validate recipients.
+- Preserve threading headers when replying.
+- Require explicit confirmation before sending or deleting messages.
+- Provide preview-before-send.
+- Support draft-first workflows.
+
+Example tool names:
+
+```text
+gmail_search
+gmail_get_message
+gmail_get_thread
+gmail_list_threads
+gmail_get_attachment
+gmail_create_draft
+gmail_update_draft
+gmail_send
+gmail_reply
+gmail_reply_all
+gmail_forward
+gmail_archive
+gmail_trash
+gmail_mark_read
+gmail_mark_unread
+gmail_add_label
+gmail_remove_label
+gmail_list_labels
+gmail_create_label
+gmail_unread_count
+```
+
+## 3.2 Gmail AI assistant
+
+Build a Gmail assistant capable of:
+
+- Summarizing unread emails.
+- Summarizing long threads.
+- Extracting action items.
+- Identifying deadlines.
+- Finding important emails.
+- Drafting replies.
+- Categorizing emails.
+- Creating daily inbox summaries.
+- Finding unanswered conversations.
+- Finding follow-up opportunities.
+- Identifying newsletters.
+- Extracting invoice and receipt information.
+- Preparing meeting-related summaries.
+
+Do not automatically send generated messages without approval.
+
+## 3.3 Google Calendar
+
+Implement:
+
+- List calendars.
+- List events.
+- Get event details.
+- Create event.
+- Update event.
+- Delete event.
+- Search events.
+- Find free time.
+- Daily agenda.
+- Weekly agenda.
+- Meeting preparation.
+- Event reminders.
+- Attendee management.
+- Recurring events.
+- Time-zone-aware scheduling.
+
+Correctly handle IANA time zones and daylight-saving transitions.
+
+Never assume UTC is the user's working time zone.
+
+Ask for confirmation before creating, modifying, or deleting important events.
+
+## 3.4 Google Drive
+
+Implement:
+
+- Search files.
+- List files.
+- Get metadata.
+- Download supported files.
+- Upload files.
+- Create folders.
+- Move files.
+- Copy files.
+- Rename files.
+- Trash files.
+- Restore files.
+- Share files.
+- Manage permissions.
+- Export Google Docs, Sheets and Slides.
+- Search file content where supported.
+
+Apply permission and sharing confirmation safeguards.
+
+## 3.5 Google Docs
+
+Implement:
+- Create documents.
+- Read documents.
+- Append content.
+- Replace text.
+- Insert content.
+- Format documents.
+- Export documents.
+- Create reports from research results.
+
+## 3.6 Google Sheets
+
+Implement:
+- Read spreadsheet ranges.
+- Write cell values.
+- Append rows.
+- Create spreadsheets.
+- Create sheets.
+- Update cells.
+- Format ranges.
+- Search spreadsheet data.
+- Generate summaries and reports.
+- Export CSV.
+
+Validate A1 ranges, cell counts and payload sizes.
+
+Reject invalid or reversed ranges.
+
+## 3.7 Google Tasks and Contacts
+
+Where supported by official APIs and authorized scopes, implement:
+- Create tasks.
+- Update tasks.
+- Complete tasks.
+- List tasks.
+- Search contacts.
+- Get contact details.
+- Create or update contacts only when supported and authorized.
+
+Do not pretend an API operation exists if Google does not support it.
+
+---
+
+# 4. UNIVERSAL TOOL REGISTRY
+
+Every integration must use one consistent tool architecture.
+
+Create or improve the existing tool registry rather than creating isolated endpoints.
+
+Each tool should have:
+
+```js
+{
+  name: "gmail_search",
+  description: "Search Gmail messages.",
+  category: "google",
+  provider: "google",
+  inputSchema: {},
+  requiredScopes: [],
+  permissions: [],
+  riskLevel: "low",
+  requiresApproval: false,
+  handler: async (args, context) => {},
+  timeout: 15000,
+  retryPolicy: {},
+  enabled: true
+}
+```
+
+Use the project's actual conventions and schema validation library.
+
+The registry must support:
+
+- Tool registration.
+- Tool discovery.
+- Input validation.
+- Output validation.
+- Permission checks.
+- Scope checks.
+- Timeout.
+- Retry policy.
+- Rate limits.
+- Approval policy.
+- Audit logs.
+- Tool enable/disable.
+- Provider health.
+- Tool versioning.
+- Execution history.
+
+The dashboard and Telegram must use the same registered tools.
+
+Do not implement separate versions of the same tool for different interfaces.
+
+## 4.1 Tool categories
+
+Organize tools into categories:
+
+1. Google Workspace.
+2. Email.
+3. Calendar.
+4. Cloud storage.
+5. Documents.
+6. Research.
+7. Search.
+8. Web and browser.
+9. AI models.
+10. Image generation.
+11. Video generation.
+12. Audio and transcription.
+13. Translation.
+14. Productivity.
+15. Developer tools.
+16. Data extraction.
+17. Notifications.
+18. Scheduling.
+19. File processing.
+20. Custom HTTP APIs.
+21. MCP tools.
+22. Internal platform management.
+
+Each tool must have documentation, validation, error handling and tests.
+
+---
+
+# 5. EASY INTEGRATION OF NEW TOOLS AND APIS
+
+Make adding integrations simple.
+
+Build a reusable connector architecture.
+
+A developer should be able to add a new integration by implementing a small connector module and registering its tools.
+
+Support:
+
+- Native API connectors.
+- OAuth connectors.
+- API-key connectors.
+- OpenAI-compatible APIs.
+- Webhook integrations.
+- MCP-compatible tools.
+- Custom REST APIs.
+- Public APIs without authentication.
+- Optional external adapters.
+
+Each connector should declare:
+
+- Name.
+- Description.
+- Provider.
+- Authentication type.
+- Base URL.
+- Required permissions.
+- Supported operations.
+- Input schemas.
+- Output schemas.
+- Rate limits.
+- Timeouts.
+- Retry behavior.
+- Cost or quota characteristics.
+- Data sensitivity.
+- Documentation URL.
+
+Create a connector installation and configuration interface.
+
+The user should be able to:
+1. Enable a connector.
+2. Configure credentials securely.
+3. Test the connection.
+4. Select available tools.
+5. Set permissions.
+6. Configure quotas.
+7. Enable or disable individual actions.
+8. View execution history.
+
+Do not expose raw credentials in the browser.
+
+---
+
+# 6. FREEAPI.PRO INTEGRATION
+
+Inspect the current official API documentation before implementing.
+
+Reference:
+
+https://freeapi.pro/#apis
+
+Integrate relevant APIs through the universal connector and tool registry.
+
+Potential services include:
+
+- WebSnap.
+- TempSter.
+- CineSter.
+- SpeechSter.
+- PixelSter.
+- AllDL.
+- TranScribe.
+- VisionSter.
+- WebZip.
+- CertSter.
+- WikSter.
+- HandSter.
+- n8nSter.
+- MedSter.
+- NovelSter.
+- MangaSter.
+- YumeAnime.
+- UNovelSter.
+- Free Courses.
+- Other verified services.
+
+Do not blindly trust old example snippets.
+
+For every endpoint verify:
+
+- Official URL.
+- HTTP method.
+- Query parameters.
+- Request body.
+- Response schema.
+- Error behavior.
+- Authentication.
+- Rate limits.
+- File and binary response behavior.
+- Current availability.
+
+Do not implement unverified endpoints as working features.
+
+DriveUp or similar Google OAuth applications must reuse the existing Google integration when appropriate.
+
+Implement security controls for public APIs:
+- Timeouts.
+- Response size limits.
+- Rate limiting.
+- URL validation.
+- SSRF protection.
+- Safe redirects.
+- Content-type validation.
+- Permission checks.
+- Audit logs.
+
+No-key does not mean unlimited or guaranteed free.
+
+Do not create an unrestricted public HTTP proxy.
+
+---
+
+# 7. MULTI-PROVIDER AI GATEWAY
+
+Improve the existing AI gateway.
+
+Support configurable providers such as:
+
+- Groq.
+- OpenAI.
+- Gemini.
+- Cloudflare AI.
+- OpenRouter.
+- Requesty.
+- Kilo AI Gateway.
+- Free.ai.
+- Other OpenAI-compatible providers.
+- Custom providers.
+
+Verify current official API documentation before integrating each provider.
+
+Support:
+
+- Custom API base URLs.
+- API keys.
+- Model IDs.
+- Provider-specific authentication.
+- Model discovery.
+- Health checks.
+- Usage tracking.
+- Cost tracking.
+- Request logs.
+- Error normalization.
+- Timeout.
+- Retries.
+- Fallback.
+- Rate limits.
+- Streaming where supported.
+- Tool calling where supported.
+- Structured JSON output where supported.
+- Vision and multimodal input where supported.
+
+Never assume that every OpenAI-compatible provider supports all OpenAI features.
+
+Implement capability-aware compatibility checks.
+
+## 7.1 Model capability registry
+
+Track:
+
+```text
+provider
+model
+supports_chat
+supports_streaming
+supports_tools
+supports_json
+supports_vision
+supports_audio
+supports_image_generation
+supports_video_generation
+context_window
+max_output_tokens
+input_price
+output_price
+free_tier
+availability
+last_verified
+```
+
+Use verified information only.
+
+Do not invent model capabilities, prices or free quotas.
+
+## 7.2 Intelligent routing
+
+Implement routing based on:
+
+- Task type.
+- Required capabilities.
+- Quality.
+- Cost.
+- Free-tier availability.
+- Latency.
+- Provider health.
+- Context size.
+- Token limits.
+- User preferences.
+- Remaining quota.
+
+Create task profiles for:
+
+- General chat.
+- Research.
+- Summarization.
+- Coding.
+- Debugging.
+- Planning.
+- Data extraction.
+- Translation.
+- Classification.
+- Vision.
+- Image generation.
+- Audio.
+- Document processing.
+- Complex reasoning.
+- Multi-model review.
+
+The task profile must influence the complete routing process, including fallback attempts.
+
+Do not allow fallback to bypass free-only policy, budget constraints or model capability requirements.
+
+## 7.3 Protect free and paid credits
+
+Implement:
+
+- Daily budget.
+- Monthly budget.
+- Per-provider limits.
+- Per-model limits.
+- Per-task limits.
+- Free-provider priority.
+- Paid-provider fallback restrictions.
+- Usage alerts.
+- Budget warnings.
+- Estimated cost before execution.
+- Hard stop at configured budget limits.
+
+Do not silently consume paid credits.
+
+---
+
+# 8. AUTONOMOUS AI AGENT ENGINE
+
+Implement a controlled agent loop using the existing tool registry and AI gateway.
+
+Expected workflow:
+
+User request
+→ Understand intent
+→ Classify task and risk
+→ Build plan
+→ Select model
+→ Discover tools
+→ Validate tool permissions
+→ Execute tools
+→ Inspect results
+→ Continue or replan
+→ Verify completion
+→ Return final response
+
+Implement:
+
+- Intent classification.
+- Task planning.
+- Tool discovery.
+- Tool selection.
+- Tool execution.
+- Multi-step execution.
+- Result verification.
+- Agent memory.
+- Model fallback.
+- Checkpoints.
+- Execution limits.
+- Loop detection.
+- Deadline enforcement.
+- Token limits.
+- Cost limits.
+- Error recovery.
+- Human approval.
+- Final response generation.
+
+Use provider-native tool-call formats and normalize them internally.
+
+Never allow the model to invoke arbitrary URLs, SQL, shell commands or unregistered tools.
+
+All tool execution must be validated server-side.
+
+## 8.1 Multi-model collaboration
+
+For complex tasks, support multiple models:
+
+- Planner.
+- Researcher.
+- Executor.
+- Reviewer.
+- Final synthesizer.
+
+Allow configurable parallel research and independent evaluation.
+
+Do not call multiple models for every simple request.
+
+Avoid duplicate work and excessive API costs.
+
+## 8.2 Human approval
+
+Require confirmation for:
+
+- Sending emails.
+- Deleting files.
+- Sharing documents.
+- Modifying important calendar events.
+- External publishing.
+- Financial operations.
+- Destructive actions.
+- Paid API operations above configured thresholds.
+- Any operation marked high risk.
+
+Approvals must be persisted and bound to the exact action and arguments.
+
+An approval for one action must not authorize a modified action.
+
+Support approve, reject, expire and cancel.
+
+---
+
+# 9. DURABLE AUTOMATION ENGINE
+
+Improve the existing Cloudflare Queue and D1 architecture.
+
+Implement:
+
+- Persistent execution state.
+- Job lifecycle.
+- Retry with exponential backoff.
+- Maximum retry count.
+- Dead-letter queue management.
+- Idempotency keys.
+- Execution leases.
+- Stale job recovery.
+- Timeout enforcement.
+- Cancellation.
+- Pause and resume.
+- Checkpointing.
+- Scheduled jobs.
+- Recurring jobs.
+- Event triggers.
+- Webhook triggers.
+- Execution replay.
+- Concurrency controls.
+- Rate limits.
+- Audit logs.
+
+Suggested execution states:
+
+```text
+queued
+running
+waiting_for_approval
+waiting_for_external_result
+paused
+retrying
+completed
+failed
+cancelled
+expired
+```
+
+Do not rely on in-memory state for long-running tasks.
+
+Persist enough information to recover after Worker restarts.
+
+Make side-effecting actions idempotent where possible.
+
+Never claim a task succeeded when its external operation failed or its result is unknown.
+
+---
+
+# 10. WORKFLOW BUILDER
+
+Build a simple workflow system inspired by n8n and Activepieces.
+
+Do not introduce a heavy visual framework unless it is compatible with the existing lightweight dashboard.
+
+Support:
+
+- Trigger.
+- Schedule.
+- Webhook.
+- Manual execution.
+- AI step.
+- Tool step.
+- Condition.
+- Branch.
+- Loop.
+- Delay.
+- Approval.
+- Transform.
+- Notification.
+- Output.
+
+Support:
+- Workflow creation.
+- Editing.
+- Enabling/disabling.
+- Versioning.
+- Import/export.
+- Execution history.
+- Retry.
+- Run now.
+- Template gallery.
+- Validation before activation.
+
+Create practical templates:
+
+1. Daily email summary.
+2. Important email alerts.
+3. Daily agenda.
+4. Weekly planning.
+5. Research report.
+6. Website monitoring.
+7. Document summarization.
+8. Meeting preparation.
+9. Follow-up reminders.
+10. Daily AI briefing.
+
+---
+
+# 11. MCP AND SKILLS
+
+Add optional MCP client support.
+
+Support compatible MCP servers with:
+
+- Explicit server configuration.
+- Tool discovery.
+- Tool schemas.
+- Permission controls.
+- Authentication.
+- Timeouts.
+- Error handling.
+- Audit logs.
+- Server health.
+
+MCP tools must be registered through the same permission and execution system.
+
+Also implement reusable agent skills.
+
+A skill should define:
+- Name.
+- Description.
+- Instructions.
+- Available tools.
+- Required permissions.
+- Input schema.
+- Output expectations.
+- Version.
+- Enabled state.
+
+Do not execute arbitrary instructions from untrusted skill files.
+
+---
+
+# 12. KNOWLEDGE BASE AND MEMORY
+
+Implement a safe memory system.
+
+Separate:
+
+1. User preferences.
+2. Project context.
+3. Task memory.
+4. Conversation summaries.
+5. Knowledge documents.
+6. Temporary execution state.
+
+Support:
+- File uploads.
+- PDF and document extraction.
+- Text chunking.
+- Metadata.
+- Search.
+- Retrieval.
+- Citations.
+- Deletion.
+- Retention controls.
+- Source tracking.
+
+Use Cloudflare-compatible storage and indexing choices.
+
+Do not store sensitive information unnecessarily.
+
+Do not send unrelated private information to external AI providers.
+
+Allow the user to inspect and delete stored application memory.
+
+---
+
+# 13. RESEARCH AND BROWSER AUTOMATION
+
+Create a research agent capable of:
+
+1. Understanding a research question.
+2. Searching multiple sources.
+3. Retrieving relevant pages.
+4. Extracting facts.
+5. Comparing claims.
+6. Identifying conflicting information.
+7. Summarizing findings.
+8. Producing cited reports.
+9. Saving results to Google Docs or Drive with approval.
+
+Implement browser automation only through supported, controlled tools.
+
+Use an allowlist and explicit permissions.
+
+Do not allow unrestricted browsing or arbitrary network access from agent-generated code.
+
+---
+
+# 14. DASHBOARD REDESIGN AND FUNCTIONALITY
+
+Improve the existing dashboard.
+
+Design principles:
+
+- Mobile-first.
+- Clean and modern.
+- Fast.
+- Responsive.
+- Minimal by default.
+- Advanced options when needed.
+- Consistent navigation.
+- Clear status indicators.
+- Accessible forms and controls.
+
+Test at:
+
+```text
+320px
+360px
+375px
+390px
+430px
+768px
+1024px
+1280px
+1440px
+```
+
+## 14.1 Dashboard sections
+
+Create or improve:
+
+1. Overview.
+2. AI Control Center.
+3. Providers.
+4. API Keys.
+5. Models.
+6. Routing.
+7. Quotas.
+8. Usage.
+9. Automations.
+10. Workflow Builder.
+11. Agents.
+12. Tools.
+13. Google Workspace.
+14. Approvals.
+15. Tasks.
+16. Activity.
+17. Files.
+18. Knowledge Base.
+19. Integrations.
+20. Settings.
+
+Avoid overwhelming the mobile interface.
+
+Use expandable sections and searchable tool lists.
+
+## 14.2 Overview
+
+Show:
+- Active automations.
+- Running jobs.
+- Failed jobs.
+- Pending approvals.
+- Connected services.
+- AI usage.
+- Remaining budget.
+- Provider health.
+- Recent activity.
+- Scheduled tasks.
+
+## 14.3 Google Workspace dashboard
+
+Provide dedicated Gmail, Calendar, Drive, Docs and Sheets panels.
+
+Include account connection status, permissions, tool testing and execution history.
+
+## 14.4 Tool management
+
+Provide:
+- Tool search.
+- Category filters.
+- Enable/disable.
+- Credential configuration.
+- Test tool.
+- Permissions.
+- Approval requirements.
+- Execution history.
+- Error diagnostics.
+
+## 14.5 Fix dashboard loading and JavaScript problems
+
+Audit all rendered HTML and inline scripts.
+
+Compile extracted inline JavaScript during tests.
+
+Fix:
+- Template-literal escaping.
+- Broken quote escaping.
+- Invalid JavaScript.
+- Missing event handlers.
+- Race conditions.
+- Stale requests.
+- Incorrect API response parsing.
+- Authentication errors.
+- CSRF errors.
+- Mobile overflow.
+- Missing loading states.
+- Broken error states.
+
+Preserve existing authentication and CSRF protection.
+
+Do not remove security controls to make the dashboard load.
+
+---
+
+# 15. SECURITY REQUIREMENTS
+
+Treat this as a personal system containing private email, documents and credentials.
+
+Implement:
+
+- Encrypted credentials at rest.
+- Secure encryption-key rotation.
+- Secret redaction.
+- Least-privilege OAuth scopes.
+- CSRF protection.
+- Session expiration.
+- Secure cookies.
+- Authorization on every sensitive endpoint.
+- Rate limiting.
+- Input validation.
+- Output validation.
+- SSRF protection.
+- Safe redirect validation.
+- URL allowlisting where appropriate.
+- Response size limits.
+- Request timeouts.
+- Audit logs.
+- Approval gates.
+- Tool permissions.
+- Data retention controls.
+
+Prevent:
+- Prompt injection.
+- Tool injection.
+- Arbitrary URL execution.
+- Credential disclosure.
+- Cross-user data access.
+- Unauthorized account switching.
+- Duplicate side effects.
+- Unapproved email sending.
+- Unapproved file sharing.
+- Unapproved destructive actions.
+
+Never trust model output as authorization.
+
+Never expose:
+- API keys.
+- OAuth access tokens.
+- OAuth refresh tokens.
+- Session cookies.
+- Encryption keys.
+- Internal secrets.
+
+Do not place secrets in frontend HTML, JavaScript, logs, Git history or documentation.
+
+---
+
+# 16. DATABASE AND MIGRATIONS
+
+Inspect the current D1 schema before proposing changes.
+
+Create only the tables and indexes that are genuinely required.
+
+Potential logical entities:
+
+```text
+provider_configs
+model_capabilities
+provider_usage
+provider_budgets
+tool_registry
+tool_permissions
+tool_executions
+agent_runs
+agent_steps
+agent_checkpoints
+agent_memory
+workflow_definitions
+workflow_versions
+workflow_executions
+approval_requests
+scheduled_jobs
+webhook_subscriptions
+connector_configs
+integration_accounts
+knowledge_documents
+knowledge_chunks
+audit_events
+```
+
+Reuse existing tables where appropriate.
+
+Migration requirements:
+
+- Forward-only safe migrations.
+- Idempotency where appropriate.
+- Explicit schema versioning.
+- Foreign keys where appropriate.
+- Useful indexes.
+- No accidental data loss.
+- Backward compatibility.
+- Migration tests.
+- Rollback or recovery documentation.
+
+Do not run production migrations without explicit authorization.
+
+Do not invent successful migration results.
+
+---
+
+# 17. TESTING REQUIREMENTS
+
+Testing is mandatory.
+
+Do not claim production readiness based only on syntax checks.
+
+## Unit tests
+
+Test:
+- OAuth state.
+- PKCE.
+- Scope matching.
+- Token encryption.
+- Token refresh.
+- Gmail parsing.
+- Calendar timezone calculations.
+- Sheets range validation.
+- Tool registration.
+- Tool authorization.
+- Approval validation.
+- Routing.
+- Quotas.
+- Idempotency.
+- Retry policies.
+- Agent loop limits.
+- SSRF protection.
+
+## Integration tests
+
+Test:
+- Google OAuth callback using mocks.
+- Gmail API with mocked responses.
+- Calendar API with mocked responses.
+- Drive API with mocked responses.
+- AI providers with mocked responses.
+- Tool execution.
+- Queue processing.
+- D1 persistence.
+- Failed job recovery.
+- Dashboard API.
+- Authentication and CSRF.
+
+## Dashboard tests
+
+Verify:
+- Initial load.
+- Login.
+- Google connection.
+- OAuth callback handling.
+- Connected account display.
+- Tool configuration.
+- Provider configuration.
+- Approval flow.
+- Mobile layout.
+- No JavaScript syntax errors.
+- No uncaught console errors.
+
+## Security tests
+
+Test:
+- Unauthorized access.
+- CSRF rejection.
+- Invalid OAuth state.
+- Replayed OAuth callback.
+- Missing scopes.
+- Token leakage.
+- SSRF attempts.
+- Prompt injection.
+- Invalid tool arguments.
+- Unauthorized tool invocation.
+- Expired approval.
+- Duplicate execution.
+
+Use mocks for external services.
+
+Never send real emails or modify real Google data during automated tests.
+
+Clearly distinguish mocked tests from live provider tests.
+
+---
+
+# 18. DOCUMENTATION
+
+Create or update:
+
+```text
+README.md
+docs/ARCHITECTURE.md
+docs/GOOGLE_OAUTH_SETUP.md
+docs/GOOGLE_WORKSPACE.md
+docs/AI_PROVIDER_SETUP.md
+docs/TOOL_REGISTRY.md
+docs/AGENT_ENGINE.md
+docs/AUTOMATIONS.md
+docs/WORKFLOW_BUILDER.md
+docs/SECURITY.md
+docs/DATABASE.md
+docs/MIGRATIONS.md
+docs/TESTING.md
+docs/DEPLOYMENT.md
+docs/TROUBLESHOOTING.md
+```
+
+Documentation must explain:
+
+- Google Cloud Console setup.
+- OAuth redirect URI configuration.
+- Required Google APIs.
+- Consent-screen configuration.
+- OAuth scopes.
+- Worker environment variables.
+- Secret configuration.
+- D1 migrations.
+- Queue configuration.
+- AI provider setup.
+- Adding new tools.
+- Creating workflows.
+- Configuring agents.
+- Troubleshooting login.
+- Reconnecting Google accounts.
+- Recovering failed jobs.
+
+Never include real secrets.
+
+---
+
+# 19. GOOGLE SETUP EXPERIENCE
+
+Make initial setup simple enough for a non-developer.
+
+Create a setup checklist in the dashboard.
+
+Example:
+
+```text
+Google Workspace Setup
+
+[ ] Google OAuth Client ID configured
+[ ] Google OAuth Client Secret configured
+[ ] Redirect URI configured
+[ ] Gmail API enabled
+[ ] Calendar API enabled
+[ ] Drive API enabled
+[ ] OAuth consent screen configured
+[ ] Google account connected
+[ ] Required scopes granted
+[ ] Connection test passed
+```
+
+Show the exact redirect URI generated by the application.
+
+Explain where it must be entered in Google Cloud Console.
+
+Never ask the user to paste OAuth secrets into ordinary dashboard text fields or chat messages.
+
+Provide a secure setup method using Cloudflare secrets or the project's existing secure credential mechanism.
+
+---
+
+# 20. IMPLEMENTATION PROCESS
+
+Do not attempt an uncontrolled rewrite.
+
+Work in clearly separated phases.
+
+## Phase 0 — Repository audit
+
+Before editing:
+1. Inspect repository branches.
+2. Inspect open pull requests.
+3. Inspect main.
+4. Inspect feature branches.
+5. Inspect project files.
+6. Inspect migrations.
+7. Inspect tests.
+8. Inspect deployment configuration.
+9. Map existing functionality.
+10. Identify duplicated implementations.
+11. Identify incomplete features.
+12. Identify security problems.
+
+Create an evidence-backed audit.
+
+For every finding include:
+- File path.
+- Function or route.
+- Existing behavior.
+- Problem.
+- Impact.
+- Recommended correction.
+- Test needed.
+
+Do not guess based on filenames.
+
+## Phase 1 — Google login repair
+
+Fix Google OAuth and dashboard connection first.
+
+Add regression tests for all known OAuth issues.
+
+Do not move to additional Google integrations until the OAuth flow passes mocked integration tests.
+
+## Phase 2 — Google Workspace
+
+Implement Gmail first, then Calendar, Drive, Docs and Sheets.
+
+Reuse the shared OAuth and tool registry.
+
+## Phase 3 — Universal connector framework
+
+Make new API integrations easy to add.
+
+Integrate verified FreeAPI.pro endpoints.
+
+## Phase 4 — AI gateway
+
+Finish model capability discovery, routing, quota protection and provider fallback.
+
+## Phase 5 — Agent engine
+
+Implement planning, controlled tool execution, approval, checkpointing and recovery.
+
+## Phase 6 — Automation engine
+
+Implement durable jobs, workflows, scheduling, retry, replay and monitoring.
+
+## Phase 7 — Dashboard
+
+Complete responsive dashboard functionality and usability.
+
+## Phase 8 — Security and testing
+
+Run the complete suite and fix every confirmed issue.
+
+## Phase 9 — Documentation and release preparation
+
+Prepare a release report with exact evidence.
+
+Do not merge, push, deploy, change production secrets, or run production migrations without explicit approval.
+
+---
+
+# 21. QUALITY RULES
+
+These rules are mandatory.
+
+1. Inspect existing code before editing.
+2. Reuse working implementations.
+3. Do not duplicate the tool registry.
+4. Do not create fake APIs.
+5. Do not fabricate test results.
+6. Do not claim a feature works if it has only been mocked.
+7. Do not swallow errors silently.
+8. Do not return success after failed external operations.
+9. Do not expose secrets.
+10. Do not weaken authentication.
+11. Do not bypass CSRF.
+12. Do not allow arbitrary agent tool execution.
+13. Do not silently consume paid AI credits.
+14. Do not send emails without approval.
+15. Do not delete or share user files without approval.
+16. Do not introduce unnecessary infrastructure.
+17. Keep Cloudflare Workers compatibility.
+18. Keep D1 and Queue compatibility.
+19. Preserve Telegram functionality.
+20. Preserve existing working dashboard features.
+21. Write regression tests for every bug fixed.
+22. Update documentation alongside implementation.
+23. Keep migrations safe.
+24. Verify every API against official documentation.
+25. Report incomplete work honestly.
+
+Prefer small, reviewable commits grouped by implementation phase.
+
+If repository access or a missing local file prevents an operation, report the exact limitation rather than pretending the work was completed.
+
+---
+
+# 22. FINAL ACCEPTANCE CRITERIA
+
+The project is not complete until all applicable criteria are verified.
+
+### Google
+- Google connection works from the dashboard.
+- OAuth state and PKCE are correct.
+- Callback succeeds.
+- Tokens are encrypted.
+- Account is persisted.
+- Gmail connection test succeeds with authorized credentials.
+- Calendar and Drive connection tests work.
+- Missing scopes are explained.
+- Reconnection works.
+- Disconnection works.
+- No tokens are exposed to the frontend.
+
+### AI
+- Multiple providers can be configured.
+- Model capabilities are tracked.
+- Routing respects task requirements.
+- Free and paid budgets are respected.
+- Fallback works.
+- Usage is recorded.
+- Multi-model review is controllable.
+
+### Tools
+- One universal tool registry.
+- All interfaces use the same registry.
+- Tools are validated.
+- Permissions are enforced.
+- Approval policies work.
+- New connectors can be added without modifying unrelated modules.
+
+### Agents
+- Agents can plan.
+- Agents can execute registered tools.
+- Agents can inspect results.
+- Agents can continue multi-step work.
+- Agents can pause for approval.
+- Agents can resume after interruption.
+- Agents have strict execution and budget limits.
+
+### Automations
+- Scheduled tasks work.
+- Webhooks work.
+- Queues recover failed jobs.
+- Retries are controlled.
+- Duplicate actions are prevented where possible.
+- Execution history is available.
+
+### Dashboard
+- Dashboard loads reliably.
+- Google setup is understandable.
+- Mobile layouts work.
+- No JavaScript syntax errors.
+- No broken API calls.
+- Errors are visible and actionable.
+
+### Security
+- Authentication works.
+- CSRF works.
+- Credentials remain encrypted.
+- Authorization is enforced.
+- Sensitive actions require approval.
+- SSRF and prompt-injection protections are tested.
+
+### Release
+- Tests pass.
+- Migrations are documented.
+- Deployment instructions are complete.
+- No production secrets are committed.
+- All unverified features are explicitly listed.
+
+---
+
+# 23. REQUIRED FINAL REPORT
+
+At the end, provide:
+
+1. Repository state before implementation.
+2. Confirmed bugs.
+3. Google OAuth root cause.
+4. Exact Google login fix.
+5. Files changed.
+6. New files created.
+7. Database migrations.
+8. New tools.
+9. New integrations.
+10. AI gateway improvements.
+11. Agent capabilities.
+12. Automation capabilities.
+13. Dashboard changes.
+14. Security improvements.
+15. Test results.
+16. Mocked versus live test coverage.
+17. Remaining limitations.
+18. Deployment steps.
+19. Required Google Cloud Console configuration.
+20. Required Cloudflare secrets and bindings by variable name only.
+21. Recommended next steps.
+
+For every completed feature, provide evidence:
+- File path.
+- Relevant function or endpoint.
+- Test name.
+- Test result.
+
+Use these statuses:
+
+```text
+IMPLEMENTED
+TESTED
+MOCKED
+LIVE VERIFIED
+BLOCKED
+NOT IMPLEMENTED
+```
+
+Never use LIVE VERIFIED unless an actual live provider test was performed successfully.
+
+---
+
+# FINAL OBJECTIVE
+
+Transform Personal Automation Hub into a secure, intelligent, everyday AI operating system.
+
+I want to be able to use one dashboard or Telegram interface and ask:
+
+- Summarize my unread Gmail messages.
+- Find important emails and draft replies.
+- Prepare my daily calendar.
+- Find free meeting times.
+- Research a topic using multiple AI models.
+- Compare results and generate a report.
+- Save the report to Google Drive.
+- Extract information from documents.
+- Monitor websites.
+- Create recurring automations.
+- Search and organize files.
+- Run multi-step tasks using registered tools.
+- Configure different AI providers.
+- Protect free AI credits.
+- Schedule recurring agents.
+- Review pending approvals.
+- Inspect and recover failed tasks.
+- Add new integrations easily.
+
+The platform should choose the appropriate model, discover the necessary tools, execute tasks safely, verify results, and report what it actually accomplished.
+
+**Build a reliable system first, then make it intelligent, then make it autonomous.**
+
+Do not sacrifice security, correctness, maintainability or reliability for the number of features.
+
+Start with the repository audit and the Google login failure. Fix the root cause, prove it with regression tests, and then proceed phase by phase.
