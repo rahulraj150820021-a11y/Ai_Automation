@@ -650,6 +650,11 @@ function providerForm(){
     '<option value="gemini_native">Google Gemini native</option>' +
     '<option value="cloudflare_native">Cloudflare Workers AI</option>' +
     '</select></div>' +
+    '<div><label for="providerFreeTier">Cost classification</label><select id="providerFreeTier">' +
+    '<option value="unknown">Unknown — verify before routing</option>' +
+    '<option value="free">Free tier verified</option>' +
+    '<option value="paid">Paid</option>' +
+    '</select></div>' +
     '<div><label for="providerUrl">HTTPS base URL</label><input id="providerUrl" type="url" maxlength="300" required placeholder="https://api.example.com/v1"></div>' +
     '</div>' +
     '<button class="submit" type="submit">Add provider</button>' +
@@ -669,8 +674,9 @@ function quotaForm(providers = []){
 }
 function renderQuotaTable(providers = []){
   if (!providers.length) return emptyNote("No providers registered.");
-  return table(["Provider","Daily requests","Daily tokens","Quota state","Circuit"], providers.map(p => [
+  return table(["Provider","Cost class","Daily requests","Daily tokens","Quota state","Circuit"], providers.map(p => [
     "<b>" + esc(p.display_name || p.id) + "</b><br><span class='note'>" + esc(p.id) + "</span>",
+    badge(p.free_tier || "unknown"),
     p.daily_request_limit == null ? "Unlimited" : esc(p.daily_request_limit),
     p.daily_token_limit == null ? "Unlimited" : esc(p.daily_token_limit),
     badge(p.quota_state || "ok"),
@@ -714,7 +720,7 @@ function renderAiControlCenter(data){
     html += '<div class="ai-section-title"><h3>Provider status</h3><button class="hbtn" data-ai-tab="providers">Manage providers and keys →</button></div>';
     html += '<div class="ai-provider-list">' + (providers.length ? providers.map(p =>
       '<div class="ai-provider"><div class="ai-inline"><strong>' + esc(p.display_name || p.id) + '</strong>' +
-      badge(p.status || "unknown") + '</div><p class="note">' + esc(p.kind || "openai") + ' · ' +
+      badge(p.status || "unknown") + badge(p.free_tier || "unknown") + '</div><p class="note">' + esc(p.kind || "openai") + ' · ' +
       esc(p.keyCount || 0) + ' keys · ' + esc(p.healthyKeys || 0) + ' healthy</p><p class="note">' +
       esc(p.base_url || "") + '</p></div>'
     ).join("") : '<p class="note">No providers registered yet.</p>') + '</div>';
@@ -940,6 +946,7 @@ function bindSection(){
     const result = await post("ai/providers", {
       name: document.getElementById("providerName").value.trim(),
       kind: document.getElementById("providerKind").value,
+      freeTier: document.getElementById("providerFreeTier").value,
       baseUrl: document.getElementById("providerUrl").value.trim()
     });
     if (result) { toast("Provider added. Add its API key next."); load(); }
