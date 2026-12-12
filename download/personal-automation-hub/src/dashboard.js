@@ -10,7 +10,7 @@ import { LIMITS, checkRateLimit, generateId, logError, nowIso, randomHex } from 
 import { dashboardHtml } from "./dashboard-html.js";
 import { ALERT_CATEGORIES, SELECTABLE_PROVIDER_KINDS, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listProviders, loadCredential, monitoringSummary, parseOperatorIds, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, renameCredential, resolveTranscriptionModel, resolveVisionModel, setCredentialStatus, setNotificationPref, testAllEnabledCredentials, testCredential, updateRoutingConfig } from "./gateway.js";
 import { GOOGLE_OAUTH_SCOPES, disconnectGoogleAccount, googleConnectionHealth, listGoogleAccounts, startGoogleOAuth } from "./google.js";
-import { PROVIDER_QUOTA, getEmergencyStop, setEmergencyStop } from "./hardening.js";
+import { PROVIDER_QUOTA, assertSafeExternalUrl, getEmergencyStop, setEmergencyStop } from "./hardening.js";
 import { INTEGRATION_KINDS, addIntegration, checkIntegrationHealth, deleteIntegration, listIntegrations } from "./integrations.js";
 import { analyticsSummary, searchKnowledgeGraph } from "./memory.js";
 import { isWhatsAppEnabled, sendChannelMessage } from "./telegram.js";
@@ -463,8 +463,18 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
       const name = typeof body.name === "string" ? body.name.trim() : "";
       const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
       const kind = typeof body.kind === "string" ? body.kind.trim() : "openai";
-      if (!/^[\w -]{2,40}$/.test(name) || !/^https:\/\/[^\s]+$/i.test(baseUrl) || baseUrl.length > 300) {
-        return { status: 400, body: { ok: false, error: "A name (2-40 chars) and an https base URL are required." } };
+      if (!/^[\w -]{2,40}$/.test(name) || baseUrl.length > 300) {
+        return { status: 400, body: { ok: false, error: "A valid provider name (2-40 chars) and HTTPS base URL are required." } };
+      }
+      let safeBaseUrl;
+      try {
+        const parsed = assertSafeExternalUrl(baseUrl);
+        if (parsed.protocol !== "https:" || parsed.search || parsed.hash) {
+          throw new Error("provider URL must use HTTPS and must not contain a query or fragment");
+        }
+        safeBaseUrl = parsed.toString().replace(/\/$/, "");
+      } catch (error) {
+        return { status: 400, body: { ok: false, error: "Unsafe provider URL: " + String(error.message || "invalid URL") } };
       }
       if (!SELECTABLE_PROVIDER_KINDS.includes(kind)) {
         return { status: 400, body: { ok: false, error: `kind must be one of: ${SELECTABLE_PROVIDER_KINDS.join(", ")}.` } };
@@ -481,7 +491,7 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
       await env.DB.prepare(
         `INSERT INTO ai_providers (id, display_name, base_url, status, kind, created_at)
          VALUES (?, ?, ?, 'unknown', ?, ?)`
-      ).bind(providerId, name, baseUrl.replace(/\/$/, ""), kind, nowIso()).run();
+      ).bind(providerId, name, safeBaseUrl, kind, nowIso()).run();
       envCacheDelete(env, "ai:providers");
       await credentialAudit(env, "dashboard", "provider_added", null, providerId, { name, kind });
 
