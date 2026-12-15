@@ -1247,14 +1247,25 @@ async function testResearch() {
   const env = makeEnv(freshDb());
   const user = { chatId: 6001, userId: 6001 };
 
-  // 8a: no provider -> honest refusal, no model calls, no fabrication.
+  // 8a: v20 contract — with no configured provider the keyless floor
+  // (Wikipedia/OpenAlex/arXiv/…) is still attempted; in this sandbox the
+  // keyless endpoints are unreachable, so the honest outcome is
+  // "no results", never a fabricated report. The query planner model
+  // call MAY run before the searches (it runs before source retrieval);
+  // the synthesizer must NOT run — no fabrication path executes.
   const groqBefore = mock.state.groqChatCalls.length;
   await sendTelegramMessage(env, { ...user, text: "research fusion energy developments" });
   const refusal = mock.state.telegramCalls.at(-1).body.text;
+  const groqSystemCalls = mock.state.groqChatCalls
+    .slice(groqBefore)
+    .map(call => String(call.body?.messages?.[0]?.content || ""));
+  const synthesizerRan = groqSystemCalls.some(content => content.includes("research synthesizer"));
   check(
-    "no provider -> honest refusal without any model call",
-    refusal.startsWith("RESEARCH NOT AVAILABLE") &&
-      mock.state.groqChatCalls.length === groqBefore,
+    "no provider -> honest outcome, no fabrication, no synthesis",
+    (refusal.startsWith("RESEARCH NOT AVAILABLE") ||
+      refusal.startsWith("RESEARCH COMPLETED WITH NO RESULTS") ||
+      refusal.startsWith("RESEARCH FAILED")) &&
+      !synthesizerRan,
     refusal.slice(0, 80)
   );
   check("no research report row fabricated",

@@ -434,9 +434,10 @@ for (const [id, label] of SECTIONS) {
 
 // v10 — AI Control Center sub-tabs (each backed by real endpoints).
 const AI_TABS = [
-  ["overview","Overview"],["providers","Providers"],["keys","API Keys"],
+  ["overview","Overview"],["directory","All Providers"],["keys","API Keys"],
   ["models","Model Explorer"],["model-config","Model Config"],["routing","AI Routing"],
-  ["task-models","Task Models"],["free-models","Free Models"],["quotas","Quotas"],
+  ["task-models","Task Models"],["free-models","Free Models"],["search-providers","Search Providers"],
+  ["quotas","Quotas"],
   ["usage","Usage Analytics"],["logs","Request Logs"],["multi-model","Multi-Model"],
   ["health","Provider Health"],["playground","Playground"],["advanced","Advanced"]
 ];
@@ -512,6 +513,7 @@ function renderNav(){
     current === "ai" ? "AI Control Center — " + (AI_TABS.find(t => t[0] === aiTab) || ["","Overview"])[1] : label;
 }
 function esc(v){ return String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function slugify(v){ return String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40); }
 function toast(text, isError){
   const t = document.getElementById("toast");
   t.textContent = text;
@@ -1097,21 +1099,95 @@ function renderMonitoring(d){
 }
 
 // ---------------------------- forms ----------------------------
+let directoryCache = null;   // v20: provider directory for the form dropdown
 function keysForm(){
+  // v20 simple form: provider (directory dropdown) + model + key.
+  // Advanced fields (name, priority, test) stay visible but optional.
+  const options = (directoryCache || [])
+    .map(p => '<option value="' + esc(p.providerId) + '">' + esc(p.name) + (p.configured ? " ✓" : "") + '</option>')
+    .join("");
   return '<form class="card" id="addKeyForm">' +
     '<div class="row">' +
-    '<div><label for="kProvider">Provider</label><select id="kProvider" required><option value="groq">Groq</option><option value="openai">OpenAI</option></select></div>' +
-    '<div><label for="kName">Key name</label><input id="kName" maxlength="60" placeholder="Groq primary" required></div>' +
-    '<div><label for="kKey">API key</label><input id="kKey" type="password" autocomplete="off" placeholder="gsk_…" required></div>' +
+    '<div><label for="kProvider">Provider</label><select id="kProvider" required>' +
+      '<option value="" disabled selected>— select a provider —</option>' + options +
+      '<option value="__custom">Custom provider…</option>' +
+    "</select></div>" +
+    '<div><label for="kModel">Model name / ID</label><input id="kModel" maxlength="120" placeholder="gpt-4o-mini / gemini-2.0-flash / llama-3.3-70b" required></div>' +
+    '<div><label for="kKey">API key</label><input id="kKey" type="password" autocomplete="off" placeholder="paste your key" required></div>' +
     "</div>" +
     '<div class="row">' +
-    '<div><label for="kModel">Default model (optional)</label><input id="kModel" maxlength="120" placeholder="openai/gpt-oss-120b"></div>' +
-    '<div><label for="kPriority">Priority (0 = highest)</label><input id="kPriority" type="number" min="0" max="1000" value="100"></div>' +
+    '<div id="kBaseWrap" style="display:none"><label for="kBase">Base URL (custom providers)</label><input id="kBase" maxlength="300" placeholder="https://api.example.com/v1"></div>' +
     '<div><label for="kTest">Test after saving</label><select id="kTest"><option value="yes">Yes</option><option value="no">No</option></select></div>' +
+    '<div><label for="kDefault">Make default model</label><select id="kDefault"><option value="yes">Yes</option><option value="no">No</option></select></div>' +
     "</div>" +
-    '<button class="submit" type="submit">Add key (encrypted)</button>' +
-    '<p class="note">The key is encrypted with AES-256-GCM before it is stored and never displayed again. Nothing is sent through Telegram.</p>' +
+    '<button class="submit" type="submit">Save provider</button>' +
+    '<p class="note">1. select provider · 2. type the model ID · 3. paste the key — saved encrypted (AES-256-GCM), tested immediately, and usable by chat, research and automations. The key is never shown again.</p>' +
     "</form>";
+}
+function renderDirectory(d){
+  if (!d || !Array.isArray(d.providers) || !d.providers.length) {
+    return emptyNote("Provider directory unavailable — apply schema-upgrades-v19.sql + v20 to load the registry.");
+  }
+  const cats = {};
+  for (const p of d.providers) (cats[p.category] = cats[p.category] || []).push(p);
+  return Object.entries(cats).map(([cat, list]) =>
+    "<h4>" + esc(cat) + " (" + list.length + ")</h4>" +
+    table(["Provider","Endpoint","Setup","Docs"],
+      list.map(p => [
+        "<b>" + esc(p.name) + "</b><br><span class='note'>" + esc(p.providerId) + (p.apiProtocol ? " · " + esc(p.apiProtocol) : "") + "</span>",
+        "<span class='note'>" + esc((p.baseUrl || "—").slice(0, 60)) + "</span>",
+        p.configured
+          ? '<span class="badge b-ok">configured</span>'
+          : (p.requiresKey ? '<span class="badge b-muted">awaiting key</span>' : '<span class="badge b-ok">keyless</span>'),
+        p.docsUrl ? '<a href="' + esc(p.docsUrl) + '" target="_blank" rel="noopener">docs ↗</a>' : "—"
+      ])) + (p_isLocalNote(cat))
+  ).join("");
+  function p_isLocalNote(cat){ return cat === "local" ? "<p class='note'>Local endpoints (Ollama, vLLM, LM Studio…) must be reachable over https from the Worker — localhost on your computer is NOT reachable from Cloudflare.</p>" : ""; }
+}
+function renderSearchProviders(d){
+  if (!d || !Array.isArray(d.configured)) return emptyNote("Search providers unavailable.");
+  const configured = table(
+    ["Provider","Category","Key","Status","Priority","Requests","Errors","Last success","Actions"],
+    d.configured.map(p => [
+      "<b>" + esc(p.displayName) + "</b>" + (p.docsUrl ? "<br><span class='note'><a href='" + esc(p.docsUrl) + "' target='_blank' rel='noopener'>docs ↗</a></span>" : ""),
+      esc(p.category),
+      p.hasKey ? '<span class="badge b-ok">saved</span>' : '<span class="badge b-muted">no key</span>',
+      badge(p.status) + (p.statusDetail ? "<br><span class='note'>" + esc(String(p.statusDetail).slice(0, 80)) + "</span>" : ""),
+      esc(p.priority), esc(p.requestCount), esc(p.errorCount),
+      p.lastSuccessAt ? when(p.lastSuccessAt) : "—",
+      '<span class="rowbtns">' +
+      (p.hasKey
+        ? '<button class="r-accent" data-act="sptest" data-id="' + esc(p.id) + '">Test</button>' +
+          '<button class="r-bad" data-act="spdelete" data-id="' + esc(p.id) + '">Remove key</button>'
+        : '<button class="r-ok" data-act="spadd" data-id="' + esc(p.id) + '">Add key</button>') +
+      "</span>"
+    ])
+  );
+  const keyless = table(
+    ["Provider","Category","Auth","Note"],
+    (d.keyless || []).map(p => [
+      "<b>" + esc(p.displayName) + "</b>", esc(p.category),
+      '<span class="badge b-ok">keyless</span>',
+      "<span class='note'>" + esc(p.note || "Free public API — always-available fallback.") + "</span>"
+    ])
+  );
+  return "<h4>Configured (with API keys)</h4>" + configured +
+    "<h4>Always-on keyless fallbacks</h4>" +
+    "<p class='note'>These free public APIs (Wikipedia, OpenAlex, arXiv, Crossref, Europe PMC, GitHub) run with no key and no signup — research never fails for lack of a search key. They are tried after your configured providers.</p>" + keyless;
+}
+function renderResearchRuns(d){
+  if (!Array.isArray(d) || !d.length) return emptyNote("No research runs yet.");
+  return table(
+    ["Topic","Mode","Status","Stage","Sources","Pages ok/fail","Duration","Error","When"],
+    d.map(r => [
+      "<b>" + esc(r.topic) + "</b>", esc(r.mode), badge(r.status === "completed" ? "succeeded" : r.status),
+      esc(r.stage || "—"), esc(r.sources_found),
+      esc((r.pages_fetched || 0) + "/" + (r.pages_failed || 0)),
+      r.duration_ms ? Math.round(r.duration_ms / 1000) + "s" : "—",
+      r.error_kind ? "<span class='note'>" + esc(r.error_kind + (r.error_detail ? ": " + String(r.error_detail).slice(0, 80) : "")) + "</span>" : "—",
+      when(r.created_at)
+    ])
+  );
 }
 function automationForm(){
   return '<form class="card" id="addPlanForm">' +
@@ -1832,17 +1908,31 @@ async function loadAi(){
       const o = await api("ai/overview");
       return aiTabsStrip() + renderCcOverview(o.data);
     }
+    case "directory": {
+      // v20: the full provider directory (registry + configured state),
+      // also cached to power the simple API-key form dropdown.
+      const d = await api("ai/providers/directory");
+      directoryCache = (d.data && d.data.providers) || [];
+      return aiTabsStrip() + renderDirectory(d.data);
+    }
     case "providers": {
       const h = await api("ai/health");
       return aiTabsStrip() + renderCcProviders(h.data);
     }
     case "keys": {
-      const keys = await api("ai/keys");
+      // The simple form needs the directory dropdown even when the
+      // tab is opened directly — fetch it first (cached server-side).
+      const [keys, dir] = await Promise.all([api("ai/keys"), api("ai/providers/directory")]);
+      directoryCache = (dir.data && dir.data.providers) || [];
       return aiTabsStrip() + keysForm() + renderKeys(keys.data);
     }
     case "models": {
       const [cat, fav] = await Promise.all([api("ai/models"), api("ai/favorites")]);
       return aiTabsStrip() + renderCcModels(cat.data.catalog, fav.data.favorites);
+    }
+    case "search-providers": {
+      const sp = await api("research/providers");
+      return aiTabsStrip() + renderSearchProviders(sp.data);
     }
     case "model-config": {
       const h = await api("ai/health");
@@ -1934,7 +2024,13 @@ async function load(){
       case "knowledge": html = renderKnowledge(data.data); break;
       case "goals": html = renderGoals(data.data); break;
       case "tasks": html = renderTasks(data.data); break;
-      case "research": html = researchForm() + renderResearch(data.data); break;
+      case "research": {
+        // v20: reports + the diagnosable run trace (failures visible).
+        const [reports, runs] = await Promise.all([api("research"), api("research/runs")]);
+        html = researchForm() + "<h3>Reports</h3>" + renderResearch(reports.data) +
+          "<h3>Recent runs (diagnostics)</h3>" + renderResearchRuns(runs.data);
+        break;
+      }
       case "usage": html = renderUsage(data.data); break;
       case "alerts": {
         const [alerts, prefs] = await Promise.all([
@@ -2173,22 +2269,62 @@ function bindSection(){
   if (pagerNext) pagerNext.onclick = () => { page += 1; load(); };
 
   const addKeyForm = document.getElementById("addKeyForm");
-  if (addKeyForm) addKeyForm.onsubmit = async event => {
-    event.preventDefault();
-    const result = await post("ai/keys", {
-      providerId: document.getElementById("kProvider").value,
-      name: document.getElementById("kName").value,
-      apiKey: document.getElementById("kKey").value,
-      defaultModel: document.getElementById("kModel").value || null,
-      priority: Number(document.getElementById("kPriority").value) || 100,
-      testNow: document.getElementById("kTest").value === "yes"
-    });
-    if (result) {
-      document.getElementById("kKey").value = "";
-      toast(result.message || "Key stored (encrypted).");
+  if (addKeyForm) {
+    // v20 simple-setup form: base-URL row appears only for custom.
+    const kProvider = addKeyForm.querySelector("#kProvider");
+    const kBaseWrap = addKeyForm.querySelector("#kBaseWrap");
+    if (kProvider) kProvider.onchange = () => {
+      if (kBaseWrap) kBaseWrap.style.display = kProvider.value === "__custom" ? "" : "none";
+    };
+    addKeyForm.onsubmit = async event => {
+      event.preventDefault();
+      const selected = kProvider ? kProvider.value : "";
+      if (!selected || selected === "__custom" && !document.getElementById("kBase").value) {
+        toast("Select a provider (custom providers need a base URL).", true);
+        return;
+      }
+      const isCustom = selected === "__custom";
+      const result = await post("ai/setup/simple", {
+        providerId: isCustom ? "custom-" + slugify(document.getElementById("kBase").value) : selected,
+        model: document.getElementById("kModel").value,
+        apiKey: document.getElementById("kKey").value,
+        baseUrl: isCustom ? document.getElementById("kBase").value : undefined,
+        kind: "openai",
+        makeDefault: document.getElementById("kDefault").value === "yes"
+      });
+      if (result) {
+        document.getElementById("kKey").value = "";
+        toast(result.message || "Provider saved (encrypted).");
+        load();
+      }
+    };
+  }
+
+  // v20: search-provider key actions (Test / Add key / Remove key).
+  const spButtons = document.querySelectorAll("[data-act='sptest'],[data-act='spadd'],[data-act='spdelete']");
+  spButtons.forEach(btn => {
+    btn.onclick = async () => {
+      const id = btn.dataset.id;
+      if (btn.dataset.act === "spadd") {
+        const key = prompt("Paste the " + id + " API key (it will be encrypted; never shown again):");
+        if (!key) return;
+        const result = await post("research/keys", { providerId: id, apiKey: key });
+        if (result) toast(result.message);
+        load();
+        return;
+      }
+      if (btn.dataset.act === "spdelete") {
+        if (!confirm("Remove the stored key for " + id + "? (Keyless fallbacks keep research working.)")) return;
+        const result = await post("research/keys/delete", { providerId: id });
+        if (result) toast(result.message);
+        load();
+        return;
+      }
+      const result = await post("research/keys/test", { providerId: id });
+      if (result) toast(result.message);
       load();
-    }
-  };
+    };
+  });
 
   const addPlanForm = document.getElementById("addPlanForm");
   if (addPlanForm) addPlanForm.onsubmit = async event => {

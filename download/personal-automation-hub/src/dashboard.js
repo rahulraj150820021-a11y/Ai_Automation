@@ -8,7 +8,7 @@ import { ACTION_REGISTRY, AGENTS, TIME_PATTERN, approvePlanByOwner, backupRestor
 import { buildAgentActivity } from "./commands.js";
 import { LIMITS, checkRateLimit, generateId, logError, nowIso, randomHex } from "./core.js";
 import { dashboardHtml } from "./dashboard-html.js";
-import { ALERT_CATEGORIES, ROUTING_STRATEGIES, SELECTABLE_PROVIDER_KINDS, TASK_PROFILE_KEYS, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, envCacheGet, envCacheSet, getAiOverview, getAiRequestLogs, getMultiModelConfig, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listModelFavorites, listProviders, listTaskProfiles, loadCredential, monitoringSummary, parseOperatorIds, playgroundRun, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, reencryptAllCredentials, renameCredential, resolveTranscriptionModel, resolveVisionModel, askGroq, clearTaskAssignment, getConversationModelPref, isSafeProviderBaseUrl, listConversationModelPrefs, listTaskAssignments, setConversationModelPref, setCredentialStatus, setMultiModelConfig, setNotificationPref, setTaskProfile, testAllEnabledCredentials, testCredential, toggleModelFavorite, updateRoutingConfig } from "./gateway.js";
+import { ALERT_CATEGORIES, ROUTING_STRATEGIES, SELECTABLE_PROVIDER_KINDS, TASK_PROFILE_KEYS, addCredential, createBackup, credentialAudit, credentialPublicView, deleteCredential, envCacheDelete, envCacheGet, envCacheSet, getAiOverview, getAiRequestLogs, getMultiModelConfig, getProviderById, getRoutingConfig, isEncryptionConfigured, isOperator, listBackups, listModelFavorites, listProviders, listTaskProfiles, loadCredential, monitoringSummary, parseOperatorIds, playgroundRun, previewNextCredential, raiseAlert, recentSystemEvents, recordSecurityEvent, recordSystemEvent, reencryptAllCredentials, renameCredential, resolveTranscriptionModel, resolveVisionModel, askGroq, clearTaskAssignment, getConversationModelPref, isSafeProviderBaseUrl, listConversationModelPrefs, listTaskAssignments, maskApiKey, setConversationModelPref, setCredentialStatus, setMultiModelConfig, setNotificationPref, setTaskProfile, testAllEnabledCredentials, testCredential, toggleModelFavorite, updateRoutingConfig } from "./gateway.js";
 import { GOOGLE_OAUTH_SCOPES, disconnectGoogleAccount, googleConnectionHealth, listGoogleAccounts, startGoogleOAuth } from "./google.js";
 import { PROVIDER_QUOTA, getEmergencyStop, setEmergencyStop } from "./hardening.js";
 import { INTEGRATION_KINDS, addIntegration, checkIntegrationHealth, deleteIntegration, listIntegrations } from "./integrations.js";
@@ -22,7 +22,7 @@ import { retentionPreview, runRetentionCleanup, setRetentionPolicy, storageOverv
 import { analyticsSummary, escapeLikePattern, searchKnowledgeGraph } from "./memory.js";
 import { buildConversationContext, saveConversationMessage } from "./memory.js";
 import { decideRoute, executeRoutedTool } from "./router.js";
-import { fetchTavily } from "./research.js";
+import { fetchTavily, listSearchProviders, recordSearchProviderOutcome, searchProviderKey, testSearchProviderKey, KEYLESS_SEARCH_PROVIDERS, RESEARCH_MODE_CONFIG } from "./research.js";
 import { searxngSearch } from "./hardening.js";
 import { isWhatsAppEnabled, sendChannelMessage } from "./telegram.js";
 
@@ -358,6 +358,298 @@ export async function handleDashboardPost(env, identity, path, body, origin) {
     }
 
     // ---------------- AI key management ----------------
+    // ---------------- Simple provider setup (v20 Phase 3) ----------------
+    // ONE call: provider + model + key (+ optional baseUrl) → validate,
+    // encrypt, save, test, register the model in the catalog.
+    case "ai/setup/simple": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const providerId = typeof body.providerId === "string" ? body.providerId.trim() : "";
+      const model = typeof body.model === "string" ? body.model.trim() : "";
+      const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+      const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
+      const kind = typeof body.kind === "string" ? body.kind.trim() : "openai";
+      const makeDefault = body.makeDefault !== false; // default ON
+
+      if (!providerId || !model || !apiKey) {
+        return { status: 400, body: { ok: false, error: "providerId, model and apiKey are required." } };
+      }
+      if (!/^[A-Za-z0-9._\/:-]{1,120}$/.test(model)) {
+        return { status: 400, body: { ok: false, error: "Invalid model ID (allowed: letters, digits, . _ / - :)." } };
+      }
+      if (apiKey.length > 400) {
+        return { status: 400, body: { ok: false, error: "API key too long (max 400 chars)." } };
+      }
+
+      // Registry lookup: a directory provider brings its own base URL,
+      // protocol kind and docs link; anything else is a custom provider.
+      // The gateway appends /chat/completions to base_url, so the stored
+      // base is default_base_url + chat_endpoint_path MINUS the trailing
+      // /chat/completions that the adapter adds itself.
+      let registry = null;
+      try {
+        registry = await env.DB.prepare(
+          "SELECT provider_id, name, category, default_base_url, chat_endpoint_path, api_protocol, docs_url FROM ai_provider_registry WHERE provider_id = ?"
+        ).bind(providerId).first();
+      } catch { /* registry table may not exist yet on old DBs */ }
+
+      const isCustom = !registry;
+      let registryBase = "";
+      if (registry?.default_base_url) {
+        let path = String(registry.chat_endpoint_path || "");
+        if (path.endsWith("/chat/completions")) {
+          path = path.slice(0, -"/chat/completions".length);
+        }
+        registryBase = String(registry.default_base_url).replace(/\/$/, "") + path;
+      }
+      let effectiveBaseUrl = baseUrl || registryBase;
+      const registryKind =
+        registry?.api_protocol === "gemini_native" ? "gemini_native"
+        : registry?.api_protocol === "cloudflare_native" ? "cloudflare_native"
+        : "openai";
+      const effectiveKind = registry ? registryKind : kind;
+
+      if (!effectiveBaseUrl) {
+        return { status: 400, body: { ok: false, error: "A base URL is required for a custom provider." } };
+      }
+      if (!/^https:\/\/[^\s]+$/i.test(effectiveBaseUrl) || effectiveBaseUrl.length > 300) {
+        return { status: 400, body: { ok: false, error: "The base URL must be https and under 300 chars." } };
+      }
+      if (!isSafeProviderBaseUrl(effectiveBaseUrl)) {
+        return { status: 400, body: { ok: false, error: "Base URL rejected: https, no IP literals, no private hosts, no odd ports (SSRF protection)." } };
+      }
+      if (!SELECTABLE_PROVIDER_KINDS.includes(effectiveKind)) {
+        return { status: 400, body: { ok: false, error: `kind must be one of: ${SELECTABLE_PROVIDER_KINDS.join(", ")}.` } };
+      }
+
+      // Ensure the provider row exists in ai_providers (INSERT OR IGNORE —
+      // never touches an existing row, including the seeded groq/openai).
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO ai_providers (id, display_name, base_url, status, kind, created_at)
+         VALUES (?, ?, ?, 'unknown', ?, ?)`
+      ).bind(
+        providerId,
+        registry?.name || providerId,
+        effectiveBaseUrl.replace(/\/$/, ""),
+        effectiveKind,
+        nowIso()
+      ).run();
+      envCacheDelete(env, "ai:providers");
+
+      // Store the key through the EXISTING encrypted credential manager.
+      const result = await addCredential(env, {
+        providerId,
+        name: `${registry?.name || providerId} key`,
+        apiKey,
+        defaultModel: model,
+        priority: 1,
+        enabled: true
+      }, "dashboard-simple-setup");
+      if (!result.ok) {
+        return { status: 400, body: result };
+      }
+
+      // Register the model in the catalog (real columns: provider_id,
+      // model, seen_at, capabilities — the gateway discovers/updates it
+      // on later key tests; user-entered models start as 'text').
+      try {
+        await env.DB.prepare(
+          `INSERT INTO ai_model_catalog (provider_id, model, seen_at, capabilities)
+           VALUES (?, ?, ?, 'text')
+           ON CONFLICT (provider_id, model) DO UPDATE SET seen_at = excluded.seen_at`
+        ).bind(providerId, model, nowIso()).run();
+      } catch (error) {
+        logError("dashboard.setupSimple.catalog", error, { providerId });
+      }
+
+      // Test the connection with the just-saved key.
+      let testResult = null;
+      try {
+        testResult = await testCredential(env, result.credentialId, "dashboard-simple-setup");
+      } catch (error) {
+        logError("dashboard.setupSimple.test", error, { providerId });
+      }
+
+      // Optionally make it the global default model.
+      // Optionally make it the default model. There is no global
+      // "default model" column — the real switch the router consumes is
+      // the chat task profile (and the research profile for research).
+      let defaultUpdated = false;
+      if (makeDefault && testResult && ["ok", "valid"].includes(testResult.result)) {
+        try {
+          const profile = await setTaskProfile(env, "chat", { providerId, model }, "dashboard-simple-setup");
+          const researchProfile = await setTaskProfile(env, "research", { providerId, model }, "dashboard-simple-setup");
+          defaultUpdated = profile.ok === true;
+          if (!defaultUpdated) {
+            logError("dashboard.setupSimple.default", new Error(profile.error || "profile rejected"), { providerId });
+          }
+        } catch (error) {
+          logError("dashboard.setupSimple.default", error, { providerId });
+        }
+      }
+
+      await credentialAudit(env, "dashboard-simple-setup", "simple_setup", result.credentialId, providerId, {
+        model, registry: Boolean(registry), custom: isCustom, tested: testResult?.result || "not_tested"
+      });
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          providerId,
+          model,
+          custom: isCustom,
+          credentialId: result.credentialId,
+          maskedKey: maskApiKey(apiKey),
+          test: testResult
+            ? { result: testResult.result, label: testResult.label, error: testResult.sanitizedError || null }
+            : { result: "not_tested", label: "not tested" },
+          defaultModel: defaultUpdated,
+          message:
+            (testResult && ["ok", "valid"].includes(testResult.result) ? "Provider saved, encrypted, and the connection test succeeded." : "Provider saved (encrypted).") +
+            (testResult && testResult.result !== "ok" ? ` Connection test: ${testResult.label}.` : "") +
+            (defaultUpdated ? " Set as the default model for chat, research and automations." : "")
+        }
+      };
+    }
+
+    // ---------------- Search provider key management (v20) ----------------
+    case "research/keys": {
+      const denied = requireOperator();
+      if (denied) return denied;
+
+      const providerId = typeof body.providerId === "string" ? body.providerId.trim() : "";
+      const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+      if (!providerId || !apiKey) {
+        return { status: 400, body: { ok: false, error: "providerId and apiKey are required." } };
+      }
+      if (apiKey.length > 400) {
+        return { status: 400, body: { ok: false, error: "API key too long (max 400 chars)." } };
+      }
+
+      const row = await env.DB.prepare("SELECT * FROM search_providers WHERE id = ?").bind(providerId).first();
+      if (!row) {
+        return { status: 404, body: { ok: false, error: `Unknown search provider "${providerId}".` } };
+      }
+
+      const { encryptSecret } = await import("./gateway.js");
+      let envelope;
+      try {
+        envelope = await encryptSecret(env, apiKey);
+      } catch (error) {
+        return { status: 500, body: { ok: false, error: "Credential encryption is not configured (AI_CREDENTIAL_ENCRYPTION_KEY)." } };
+      }
+      await env.DB.prepare(
+        `UPDATE search_providers SET key_encrypted = ?, key_added_at = ?, status = 'unconfigured',
+           status_detail = NULL, updated_at = ? WHERE id = ?`
+      ).bind(envelope, nowIso(), nowIso(), providerId).run();
+
+      await credentialAudit(env, "dashboard", "search_key_saved", null, providerId, { provider: providerId });
+
+      // Test the key immediately with a minimal real query.
+      const test = await testSearchProviderKey(env, providerId);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          providerId,
+          maskedKey: maskApiKey(apiKey),
+          test: test.ok
+            ? { result: "ok", sources: test.sources.length }
+            : { result: test.reason || "failed", detail: test.detail || null },
+          message: test.ok
+            ? `Key saved (encrypted) and the live search test returned ${test.sources.length} real results.`
+            : `Key saved (encrypted), but the live test failed: ${test.reason || "unknown"} — check the key.`
+        }
+      };
+    }
+
+    case "research/keys/delete": {
+      const denied = requireOperator();
+      if (denied) return denied;
+      const providerId = typeof body.providerId === "string" ? body.providerId.trim() : "";
+      const row = await env.DB.prepare("SELECT id FROM search_providers WHERE id = ?").bind(providerId).first();
+      if (!row) return { status: 404, body: { ok: false, error: "Unknown search provider." } };
+      await env.DB.prepare(
+        `UPDATE search_providers SET key_encrypted = NULL, key_added_at = NULL,
+           status = 'unconfigured', status_detail = NULL, updated_at = ? WHERE id = ?`
+      ).bind(nowIso(), providerId).run();
+      await credentialAudit(env, "dashboard", "search_key_deleted", null, providerId, { provider: providerId });
+      return { status: 200, body: { ok: true, message: "Search provider key deleted. The keyless fallbacks (Wikipedia, OpenAlex, arXiv, …) keep research working." } };
+    }
+
+    case "research/keys/test": {
+      const denied = requireOperator();
+      if (denied) return denied;
+      const providerId = typeof body.providerId === "string" ? body.providerId.trim() : "";
+      const test = await testSearchProviderKey(env, providerId);
+      return {
+        status: 200,
+        body: {
+          ok: test.ok,
+          providerId,
+          sources: test.sources?.slice(0, 3) || [],
+          message: test.ok
+            ? `Live test ok — ${test.sources.length} results.`
+            : `Live test failed: ${test.reason || "unknown"}`
+        }
+      };
+    }
+
+    // ---------------- Search provider settings (v20) ----------------
+    case "research/providers/settings": {
+      const denied = requireOperator();
+      if (denied) return denied;
+      const providerId = typeof body.providerId === "string" ? body.providerId.trim() : "";
+      const row = await env.DB.prepare("SELECT id FROM search_providers WHERE id = ?").bind(providerId).first();
+      if (!row) return { status: 404, body: { ok: false, error: "Unknown search provider." } };
+
+      const updates = [];
+      const values = [];
+      if (typeof body.enabled === "boolean") { updates.push("enabled = ?"); values.push(body.enabled ? 1 : 0); }
+      if (Number.isInteger(body.priority) && body.priority >= 0 && body.priority <= 1000) {
+        updates.push("priority = ?"); values.push(body.priority);
+      }
+      if (!updates.length) {
+        return { status: 400, body: { ok: false, error: "Nothing to update (enabled and/or priority)." } };
+      }
+      values.push(nowIso(), providerId);
+      await env.DB.prepare(
+        `UPDATE search_providers SET ${updates.join(", ")}, updated_at = ? WHERE id = ?`
+      ).bind(...values).run();
+      return { status: 200, body: { ok: true } };
+    }
+
+    // ---------------- Provider directory (v20 Phase 2) ----------------
+    case "ai/providers/custom": {
+      const denied = requireOperator();
+      if (denied) return denied;
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
+      const kind = typeof body.kind === "string" ? body.kind.trim() : "openai";
+      if (!/^[\w -]{2,40}$/.test(name) || !/^https:\/\/[^\s]+$/i.test(baseUrl) || baseUrl.length > 300) {
+        return { status: 400, body: { ok: false, error: "A name (2-40 chars) and an https base URL are required." } };
+      }
+      if (!isSafeProviderBaseUrl(baseUrl)) {
+        return { status: 400, body: { ok: false, error: "Provider base URL rejected: https, no IP literals, no private hosts, non-standard ports (SSRF protection)." } };
+      }
+      if (!SELECTABLE_PROVIDER_KINDS.includes(kind)) {
+        return { status: 400, body: { ok: false, error: `kind must be one of: ${SELECTABLE_PROVIDER_KINDS.join(", ")}.` } };
+      }
+      const providerId = `custom-${slugify(name)}`;
+      if (await getProviderById(env, providerId)) {
+        return { status: 400, body: { ok: false, error: "A provider with this name already exists." } };
+      }
+      await env.DB.prepare(
+        `INSERT INTO ai_providers (id, display_name, base_url, status, kind, created_at)
+         VALUES (?, ?, ?, 'unknown', ?, ?)`
+      ).bind(providerId, name, baseUrl.replace(/\/$/, ""), kind, nowIso()).run();
+      envCacheDelete(env, "ai:providers");
+      await credentialAudit(env, "dashboard", "provider_added", null, providerId, { name, kind });
+      return { status: 200, body: { ok: true, providerId, kind } };
+    }
+
     case "ai/keys": {
       const denied = requireOperator();
       if (denied) return denied;
@@ -1558,6 +1850,94 @@ export async function dashboardApiSection(env, identity, section, url) {
          ORDER BY created_at DESC LIMIT 50`
       ).bind(identity.platform, identity.platformUserId).all();
       return rows.results || [];
+    }
+    // v20: research runs — the diagnosable execution trace.
+    case "research/runs": {
+      const rows = await env.DB.prepare(
+        `SELECT id, topic, mode, status, stage, sources_found, pages_fetched,
+                pages_failed, error_kind, error_detail, duration_ms, created_at
+         FROM research_runs
+         WHERE platform = ? AND platform_user_id = ?
+         ORDER BY created_at DESC LIMIT 50`
+      ).bind(identity.platform, identity.platformUserId).all();
+      return rows.results || [];
+    }
+    // v20: the search-provider directory (configured + keyless).
+    case "research/providers": {
+      const configured = await listSearchProviders(env).catch(() => []);
+      const providers = configured.map(p => ({
+        id: p.id, displayName: p.displayName, category: p.category,
+        docsUrl: p.docsUrl, freeTier: p.freeTier, rateLimitNote: p.rateLimitNote,
+        authKind: p.authKind, enabled: p.enabled, priority: p.priority,
+        status: p.keyEncrypted || p.keyEnvVar && env[p.keyEnvVar] ? p.status : "unconfigured",
+        hasKey: Boolean(p.keyEncrypted || (p.keyEnvVar && env[p.keyEnvVar])),
+        statusDetail: p.statusDetail, lastTestedAt: p.lastTestedAt,
+        lastSuccessAt: p.lastSuccessAt, lastErrorAt: p.lastErrorAt,
+        requestCount: p.requestCount, errorCount: p.errorCount
+      }));
+      const keyless = KEYLESS_SEARCH_PROVIDERS.map(p => ({
+        id: p.id, displayName: p.display, category: p.category,
+        docsUrl: p.docs, authKind: "none", hasKey: true, enabled: true,
+        priority: 900, status: "always_on", freeTier: "keyless",
+        note: "Free public API — no key, no signup. Always-available fallback."
+      }));
+      return { configured: providers, keyless, modes: Object.keys(RESEARCH_MODE_CONFIG) };
+    }
+    // v20: the full provider directory (v19 registry + configured state).
+    case "ai/providers/directory": {
+      // "Configured" means a usable credential exists — a seeded
+      // not_configured provider row alone does NOT count.
+      const [registryRows, providers, credentialRows] = await Promise.all([
+        env.DB.prepare(
+          `SELECT provider_id, name, category, default_base_url, chat_endpoint_path,
+                  models_endpoint_path, api_protocol, auth_scheme, discovery_method,
+                  docs_url, requires_key, supports_custom_endpoint, is_local, notes
+           FROM ai_provider_registry ORDER BY category ASC, name ASC`
+        ).all().catch(() => ({ results: [] })),
+        listProviders(env),
+        env.DB.prepare(
+          `SELECT provider_id, COUNT(*) c FROM ai_api_credentials WHERE enabled = 1 GROUP BY provider_id`
+        ).all().catch(() => ({ results: [] }))
+      ]);
+      const credentialCounts = new Map((credentialRows.results || []).map(r => [r.provider_id, r.c]));
+      const configuredMap = new Map((providers || []).map(p => [p.id, p]));
+      const directory = (registryRows.results || []).map(row => {
+        const providerRow = configuredMap.get(row.provider_id);
+        const hasKey = (credentialCounts.get(row.provider_id) || 0) > 0;
+        return {
+          providerId: row.provider_id,
+          name: row.name,
+          category: row.category,
+          baseUrl: row.default_base_url,
+          chatEndpoint: row.chat_endpoint_path,
+          modelsEndpoint: row.models_endpoint_path,
+          apiProtocol: row.api_protocol,
+          authScheme: row.auth_scheme,
+          discoveryMethod: row.discovery_method,
+          docsUrl: row.docs_url,
+          requiresKey: row.requires_key === 1,
+          supportsCustomEndpoint: row.supports_custom_endpoint === 1,
+          isLocal: row.is_local === 1,
+          notes: row.notes ? String(row.notes).slice(0, 300) : null,
+          configured: hasKey,
+          providerStatus: hasKey ? (providerRow?.status || "ok") : "unconfigured",
+          kind: providerRow?.kind || null
+        };
+      });
+      // Custom providers not in the registry come after registry entries.
+      const registryIds = new Set((registryRows.results || []).map(r => r.provider_id));
+      const customs = (providers || [])
+        .filter(p => !registryIds.has(p.id))
+        .map(p => ({
+          providerId: p.id, name: p.display_name, category: "custom",
+          baseUrl: p.base_url, chatEndpoint: null, modelsEndpoint: null,
+          apiProtocol: p.kind || "openai", authScheme: "bearer",
+          discoveryMethod: null, docsUrl: null, requiresKey: true,
+          supportsCustomEndpoint: false, isLocal: false, notes: null,
+          configured: (credentialCounts.get(p.id) || 0) > 0,
+          providerStatus: p.status, kind: p.kind
+        }));
+      return { providers: [...directory, ...customs], total: directory.length + customs.length };
     }
     case "usage":
       return buildUsageSummary(env);

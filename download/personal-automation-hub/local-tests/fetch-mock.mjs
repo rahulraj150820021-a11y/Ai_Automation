@@ -132,6 +132,8 @@ export function installFetchMock() {
   let nativeProviderHandler = null;
   let adapterHandler = null;
   let appsScriptHandler = null;
+  let keylessSearchHandler = null;
+  let catchAllHandler = null;
   const realFetch = globalThis.fetch;
 
   globalThis.fetch = (url, options = {}) => {
@@ -144,6 +146,14 @@ export function installFetchMock() {
 
       (async () => {
         const href = String(url);
+
+        // v20 generic catch-all handler: when a test sets it, it sees EVERY
+        // request before the normal routes; returning a Response wins,
+        // returning undefined falls through to the normal routes below.
+        if (catchAllHandler) {
+          const handled = await catchAllHandler(href, options);
+          if (handled) return resolve(handled);
+        }
 
         if (href.startsWith("https://api.groq.com/")) {
           // Multipart bodies (audio transcription) cannot be JSON.parsed.
@@ -459,6 +469,21 @@ export function installFetchMock() {
           return resolve(jsonResponse({ ok: true, fileId: "drive-file-1" }));
         }
 
+        // v20 keyless research endpoints (no auth, polite GETs).
+        if (href.startsWith("https://en.wikipedia.org/") ||
+            href.startsWith("https://api.openalex.org/") ||
+            href.startsWith("https://api.crossref.org/") ||
+            href.startsWith("https://www.ebi.ac.uk/") ||
+            href.startsWith("http://export.arxiv.org/")) {
+          state.keylessSearchCalls = state.keylessSearchCalls || [];
+          state.keylessSearchCalls.push({ url: href });
+          if (keylessSearchHandler) {
+            const handled = await keylessSearchHandler(String(href), options);
+            if (handled) return resolve(handled);
+          }
+          return resolve(jsonResponse({}));
+        }
+
         return resolve(await realFetch(url, options));
       })().catch(reject);
     });
@@ -504,6 +529,12 @@ export function installFetchMock() {
     },
     setAppsScriptHandler(fn) {
       appsScriptHandler = fn;
+    },
+    setKeylessSearchHandler(fn) {
+      keylessSearchHandler = fn;
+    },
+    setCatchAllHandler(fn) {
+      catchAllHandler = fn;
     },
     registerAppsScriptDeployment(url, secret, overrides = {}) {
       appsScriptDeployments.set(url, { secret, lastSeenTs: 0, failMode: null, actions: {}, ...overrides });

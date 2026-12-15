@@ -171,8 +171,11 @@ async function testOverview() {
   check("overview returns the real metric structure",
     result.response.status === 200 && o && o.providers && o.keys && o.models && o.usage && o.routing,
     JSON.stringify(result.body).slice(0, 120));
+  // v19/v20: the schema seeds 13 provider rows into ai_providers (groq,
+  // openai + the FreeGent registry's 11 keyed providers), plus this test's
+  // custom-x → total 14. The v10 check predates the v19 merge and expected 3.
   check("counts match the planted records",
-    o.providers.total === 3 && o.keys.total === 1 && o.keys.valid === 1 &&
+    o.providers.total === 14 && o.keys.total === 1 && o.keys.valid === 1 &&
     o.models.total === 2 && o.usage.today.requests === 1,
     JSON.stringify({ p: o.providers, k: o.keys, m: o.models }));
   check(":free naming counts as known-free; cost stays honestly unavailable",
