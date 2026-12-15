@@ -239,8 +239,13 @@ async function testBootExecution() {
 async function testDefectiveMainFails() {
   section("Regression proof: the defective origin/main script FAILS this suite");
   const wt = "/tmp/stage18-mainwt";
+  // The proof anchors to the actual pre-fix commit ae31298 (the comment
+  // below already documented it as the defect's home). Pinning to the
+  // moving origin/main ref stopped proving anything once the fix itself
+  // was pushed to origin/main — the pre-fix baseline must be a fixed SHA.
+  const PRE_FIX_REF = "ae31298";
   if (!existsSync(wt)) {
-    execSync(`git worktree add ${wt} origin/main --detach`, { cwd: join(HERE, "..") });
+    execSync(`git worktree add ${wt} ${PRE_FIX_REF} --detach`, { cwd: join(HERE, "..") });
   }
   // The git repo root is the workspace; the hub lives under download/.
   const { dashboardHtml: oldHtml } = await import(`${wt}/download/personal-automation-hub/src/dashboard-html.js`);
